@@ -54,6 +54,13 @@ POLICY_MODEL_OF = {
     "stepup_email_per_ip_per_hour": RateLimitPolicy,
     "survey_upload_per_ip_per_hour": RateLimitPolicy,
     "survey_upload_per_device_per_hour": RateLimitPolicy,
+    # 设备令牌与风控（ADR-0047）
+    "device_token_issue_per_ip_per_day": RateLimitPolicy,
+    "new_token_burst_per_ip_per_hour": RateLimitPolicy,
+    "device_ip_hop_per_day": RateLimitPolicy,
+    "device_risk_enforce_enabled": RateLimitPolicy,
+    "survey_respond_per_ip_per_hour": RateLimitPolicy,
+    "survey_respond_per_device_per_hour": RateLimitPolicy,
     # UploadPolicy
     "sync_upload_max_bytes": UploadPolicy,
     "tus_media_max_bytes": UploadPolicy,

@@ -28,6 +28,8 @@ from .policy import (
     DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR,
     DEFAULT_DEVICE_IP_HOP_PER_DAY,
     DEFAULT_DEVICE_RISK_ENFORCE_ENABLED,
+    DEFAULT_SURVEY_RESPOND_PER_IP_PER_HOUR,
+    DEFAULT_SURVEY_RESPOND_PER_DEVICE_PER_HOUR,
     DEFAULT_REGISTER_PER_IP_PER_DAY,
     DEFAULT_REGISTRATION_ENABLED,
     DEFAULT_RESEND_VERIFICATION_PER_IP_PER_HOUR,
@@ -471,6 +473,18 @@ class RateLimitPolicy(_SingletonPolicy):
         "风控拦截开关",
         default=DEFAULT_DEVICE_RISK_ENFORCE_ENABLED,
         help_text="关闭时只记录风险标记、不拦截；观察期结束后再打开。",
+    )
+    survey_respond_per_ip_per_hour = models.PositiveIntegerField(
+        "调研作答：每 IP 每小时次数",
+        default=DEFAULT_SURVEY_RESPOND_PER_IP_PER_HOUR,
+        validators=[MinValueValidator(1)],
+        help_text="防止同一出口的脚本高频提交；学校 NAT 整班同填时需调高。",
+    )
+    survey_respond_per_device_per_hour = models.PositiveIntegerField(
+        "调研作答：每设备每小时次数",
+        default=DEFAULT_SURVEY_RESPOND_PER_DEVICE_PER_HOUR,
+        validators=[MinValueValidator(1)],
+        help_text="按统一 device_token 计数；防换设备轮询不同问卷。",
     )
 
     class Meta:

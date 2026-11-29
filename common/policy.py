@@ -45,6 +45,11 @@ DEFAULT_DEVICE_TOKEN_ISSUE_PER_IP_PER_DAY = 10
 DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR = 5
 DEFAULT_DEVICE_IP_HOP_PER_DAY = 15
 DEFAULT_DEVICE_RISK_ENFORCE_ENABLED = False
+# 调研作答频控（issue #377）：「一人一份」由 dedupe_key 唯一约束保证；这一层防的是
+# 「换设备 / 换 IP 反复提交不同问卷」与「同一出口的脚本高频」。默认值足够一个班在
+# 同一 NAT 出口下填完，对脚本是硬上限。
+DEFAULT_SURVEY_RESPOND_PER_IP_PER_HOUR = 60
+DEFAULT_SURVEY_RESPOND_PER_DEVICE_PER_HOUR = 20
 # 问卷文件题上传（匿名可传，审计 #271）：按 IP / 设备号双维限流，
 # 另加每日全局字节配额兜住磁盘。一张问卷正常传 1–2 个附件，20/时
 # 足够一个班在同一 NAT 出口下填完；额度可在站点策略里按现场调。
@@ -89,6 +94,8 @@ class SitePolicy:
     new_token_burst_per_ip_per_hour: int
     device_ip_hop_per_day: int
     device_risk_enforce_enabled: bool
+    survey_respond_per_ip_per_hour: int
+    survey_respond_per_device_per_hour: int
     survey_upload_daily_bytes: int
     sync_upload_max_bytes: int
     tus_media_max_bytes: int
@@ -126,6 +133,8 @@ class SitePolicy:
             new_token_burst_per_ip_per_hour=DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR,
             device_ip_hop_per_day=DEFAULT_DEVICE_IP_HOP_PER_DAY,
             device_risk_enforce_enabled=DEFAULT_DEVICE_RISK_ENFORCE_ENABLED,
+            survey_respond_per_ip_per_hour=DEFAULT_SURVEY_RESPOND_PER_IP_PER_HOUR,
+            survey_respond_per_device_per_hour=DEFAULT_SURVEY_RESPOND_PER_DEVICE_PER_HOUR,
             survey_upload_daily_bytes=DEFAULT_SURVEY_UPLOAD_DAILY_BYTES,
             sync_upload_max_bytes=DEFAULT_SYNC_UPLOAD_MAX_BYTES,
             tus_media_max_bytes=DEFAULT_TUS_MEDIA_MAX_BYTES,
@@ -240,6 +249,13 @@ def _snapshot(rows) -> SitePolicy:
         ),
         device_risk_enforce_enabled=pick(
             rate, "device_risk_enforce_enabled", DEFAULT_DEVICE_RISK_ENFORCE_ENABLED,
+        ),
+        survey_respond_per_ip_per_hour=pick(
+            rate, "survey_respond_per_ip_per_hour", DEFAULT_SURVEY_RESPOND_PER_IP_PER_HOUR,
+        ),
+        survey_respond_per_device_per_hour=pick(
+            rate, "survey_respond_per_device_per_hour",
+            DEFAULT_SURVEY_RESPOND_PER_DEVICE_PER_HOUR,
         ),
         survey_upload_daily_bytes=pick(
             upload, "survey_upload_daily_bytes", DEFAULT_SURVEY_UPLOAD_DAILY_BYTES,
