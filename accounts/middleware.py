@@ -7,15 +7,13 @@ from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.urls import reverse
 from django.utils.html import escape
 
+from . import device_token
 from .devices import session_device_label, session_device_type, session_ip
 from .models import Profile, UserSession
 from .queries import must_change_password_q
 from .throttles import login_blocked_response
 from .utils import (
-    DEVICE_COOKIE_MAX_AGE,
-    DEVICE_COOKIE_NAME,
     device_id_from_request,
-    new_device_id,
     record_user_session,
     touch_user_session,
 )
@@ -177,6 +175,62 @@ class LoginThrottleMiddleware:
         return self.get_response(request)
 
 
+class DeviceTokenMiddleware:
+    """统一设备令牌（ADR-0047）：验签 / 签发 / 挂 ``request.device_token``。
+
+    只做标识层，不做限流：
+
+    * 读 ``device_token`` Cookie → 验签 → ``request.device_token``；
+    * 无 / 非法 → 生成新令牌 + 写台账 + 发号计数；
+    * 响应阶段 Set-Cookie（新建时）并删除旧的 ``club_device``；
+    * 挂 ``request.device_risk_flags``（观察期只记录，不拦截）。
+
+    **限流留在 DRF throttle 层**（per-view 粒度、动态配额、统一 429 形状）；
+    中间件只负责「让所有请求都拿到一个可信的设备号」。
+
+    必须在 ``MultiDeviceSessionMiddleware`` 之前：后者要读 ``request.device_token``。
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        if is_legacy_readonly_path(request.path):
+            return self.get_response(request)
+
+        token_id = device_token.verify_cookie_value(
+            request.COOKIES.get(device_token.COOKIE_NAME, "")
+        )
+        issued = False
+        if not token_id:
+            token_id = device_token.new_token_id()
+            issued = True
+            device_token.note_issue_burst(request)
+            request.device_token_over_limit = device_token.record_issue(token_id, request)
+
+        request.device_token = token_id
+        request.device_token_issued = issued
+        if not hasattr(request, "device_token_over_limit"):
+            request.device_token_over_limit = False
+        request.device_token_revoked = device_token.is_revoked(token_id)
+        request.device_risk_flags = device_token.assess_request(request, token_id)
+
+        response = self.get_response(request)
+
+        if issued:
+            response.set_cookie(
+                device_token.COOKIE_NAME,
+                device_token.build_cookie_value(token_id),
+                max_age=device_token.COOKIE_MAX_AGE,
+                httponly=True,
+                samesite="Lax",
+                secure=request.is_secure(),
+            )
+        if device_token.LEGACY_COOKIE_NAME in request.COOKIES:
+            response.delete_cookie(device_token.LEGACY_COOKIE_NAME, path="/")
+        return response
+
+
 class MultiDeviceSessionMiddleware:
     """多端登录（ADR-0028）：同一账号最多 ``MAX_ACTIVE_SESSIONS``（3）台设备同时在线。
 
@@ -185,10 +239,10 @@ class MultiDeviceSessionMiddleware:
     * 本会话没有记录（早于本功能的老会话）→ 补登记（占用一个名额）；
     * 本会话已下线 → ``flush()`` + 401（浏览器导航给 HTML 下线页，SPA / API 给
       JSON 契约 ``session_superseded`` + ``revoked_reason`` + 接管设备信息）；
-    * 在线 → 补设备 Cookie、节流刷新 ``last_seen_at``。
+    * 在线 → 节流刷新 ``last_seen_at``。
 
-    同时给每位访客下发 ``club_device`` Cookie（HttpOnly，2 年）：同一台设备重新登录时
-    复用自己的名额，不会因为「重新登录」多占一个名额。
+    设备 Cookie 的下发已交给 ``DeviceTokenMiddleware``（ADR-0047）；本类只读
+    ``request.device_token`` 来复用「同一台设备」的名额。
     """
 
     def __init__(self, get_response):
@@ -200,15 +254,6 @@ class MultiDeviceSessionMiddleware:
         response = self._guard(request)
         if response is None:
             response = self.get_response(request)
-        if not getattr(request, "_club_device_cookie_set", False) and not device_id_from_request(request):
-            response.set_cookie(
-                DEVICE_COOKIE_NAME,
-                new_device_id(),
-                max_age=DEVICE_COOKIE_MAX_AGE,
-                httponly=True,
-                samesite="Lax",
-                secure=request.is_secure(),
-            )
         # 让 Chromium 后续请求带上机型 / 平台版本（账号安全中心的设备展示用，
         # 解析在 accounts/devices.py:parse_device；拿不到就留空，不猜）。
         if "Accept-CH" not in response:

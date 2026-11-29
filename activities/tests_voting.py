@@ -183,7 +183,7 @@ class MaybeCloseDeliberationTest(TestCase):
 class GuestBallotTest(TestCase):
     """公开受众：游客按设备标识判重（记录 IP 与设备），成员受众仍拦游客。"""
 
-    DEVICE = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    DEVICE = "aaaaaaaabbbb4ccc8dddeeeeeeeeeeee"
 
     def setUp(self):
         self.author = grant_verification(User.objects.create_user(username="gauthor", password="x"))

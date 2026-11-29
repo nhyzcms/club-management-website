@@ -42,6 +42,7 @@ from .models import (
     AdminAccessLog,
     AuthCode,
     AuthCodeRedemption,
+    DeviceToken,
     IdentityImportBatch,
     IdentityProof,
     LoginEvent,
@@ -1162,6 +1163,47 @@ class AccountDeviceAdmin(admin.ModelAdmin):
             actor=request.user, target=None, scope="devices", ip=get_client_ip(request),
         )
         return super().changelist_view(request, extra_context)
+
+
+@admin.register(DeviceToken)
+class DeviceTokenAdmin(admin.ModelAdmin):
+    """设备令牌签发台账（ADR-0047）：只读 + 封禁。
+
+    字段全部只读（签发即事实）；唯一可做的动作是封禁。封禁写 ``revoked_at``
+    与缓存镜像，消费端（限流 / 风控）读 ``request.device_token_revoked`` 决定
+    是否拒绝——不在中间件里直接拦截，避免全站误伤。
+    """
+
+    list_display = (
+        "token_id", "issued_at", "issued_ip", "over_limit", "risk_flags", "revoked_at",
+    )
+    list_filter = ("over_limit", "revoked_at")
+    search_fields = ("token_id", "issued_ip")
+    date_hierarchy = "issued_at"
+    ordering = ("-issued_at", "-id")
+    list_per_page = 50
+    actions = ("revoke_tokens",)
+
+    def get_readonly_fields(self, request, obj=None):
+        return [f.name for f in self.model._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    @admin.action(description="封禁所选设备令牌")
+    def revoke_tokens(self, request, queryset):
+        from .device_token import mark_revoked
+
+        rows = list(queryset.filter(revoked_at__isnull=True))
+        now = timezone.now()
+        for row in rows:
+            row.revoked_at = now
+            row.save(update_fields=["revoked_at"])
+            mark_revoked(row.token_id)
+        self.message_user(request, f"已封禁 {len(rows)} 个设备令牌。", messages.SUCCESS)
 
 
 @admin.register(AccountDeletionLog)

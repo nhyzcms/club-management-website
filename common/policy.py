@@ -39,6 +39,12 @@ DEFAULT_MEMBER_LOOKUP_PER_IP_PER_HOUR = 300
 # 安全验证（ADR-0026）：邮箱验证码每小时上限（按账号 / 按 IP）
 DEFAULT_STEPUP_EMAIL_PER_USER_PER_HOUR = 5
 DEFAULT_STEPUP_EMAIL_PER_IP_PER_HOUR = 10
+# 设备令牌与风控（ADR-0047）：发号配额 + 两条交叉信号阈值 + 拦截总开关。
+# 只是默认值；观察期结束后按实测 P95 调，不写死在代码里。
+DEFAULT_DEVICE_TOKEN_ISSUE_PER_IP_PER_DAY = 10
+DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR = 5
+DEFAULT_DEVICE_IP_HOP_PER_DAY = 15
+DEFAULT_DEVICE_RISK_ENFORCE_ENABLED = False
 # 问卷文件题上传（匿名可传，审计 #271）：按 IP / 设备号双维限流，
 # 另加每日全局字节配额兜住磁盘。一张问卷正常传 1–2 个附件，20/时
 # 足够一个班在同一 NAT 出口下填完；额度可在站点策略里按现场调。
@@ -78,6 +84,11 @@ class SitePolicy:
     stepup_email_per_ip_per_hour: int
     survey_upload_per_ip_per_hour: int
     survey_upload_per_device_per_hour: int
+    # 设备令牌与风控（ADR-0047）
+    device_token_issue_per_ip_per_day: int
+    new_token_burst_per_ip_per_hour: int
+    device_ip_hop_per_day: int
+    device_risk_enforce_enabled: bool
     survey_upload_daily_bytes: int
     sync_upload_max_bytes: int
     tus_media_max_bytes: int
@@ -111,6 +122,10 @@ class SitePolicy:
             stepup_email_per_ip_per_hour=DEFAULT_STEPUP_EMAIL_PER_IP_PER_HOUR,
             survey_upload_per_ip_per_hour=DEFAULT_SURVEY_UPLOAD_PER_IP_PER_HOUR,
             survey_upload_per_device_per_hour=DEFAULT_SURVEY_UPLOAD_PER_DEVICE_PER_HOUR,
+            device_token_issue_per_ip_per_day=DEFAULT_DEVICE_TOKEN_ISSUE_PER_IP_PER_DAY,
+            new_token_burst_per_ip_per_hour=DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR,
+            device_ip_hop_per_day=DEFAULT_DEVICE_IP_HOP_PER_DAY,
+            device_risk_enforce_enabled=DEFAULT_DEVICE_RISK_ENFORCE_ENABLED,
             survey_upload_daily_bytes=DEFAULT_SURVEY_UPLOAD_DAILY_BYTES,
             sync_upload_max_bytes=DEFAULT_SYNC_UPLOAD_MAX_BYTES,
             tus_media_max_bytes=DEFAULT_TUS_MEDIA_MAX_BYTES,
@@ -211,6 +226,20 @@ def _snapshot(rows) -> SitePolicy:
         survey_upload_per_device_per_hour=pick(
             rate, "survey_upload_per_device_per_hour",
             DEFAULT_SURVEY_UPLOAD_PER_DEVICE_PER_HOUR,
+        ),
+        device_token_issue_per_ip_per_day=pick(
+            rate, "device_token_issue_per_ip_per_day",
+            DEFAULT_DEVICE_TOKEN_ISSUE_PER_IP_PER_DAY,
+        ),
+        new_token_burst_per_ip_per_hour=pick(
+            rate, "new_token_burst_per_ip_per_hour",
+            DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR,
+        ),
+        device_ip_hop_per_day=pick(
+            rate, "device_ip_hop_per_day", DEFAULT_DEVICE_IP_HOP_PER_DAY,
+        ),
+        device_risk_enforce_enabled=pick(
+            rate, "device_risk_enforce_enabled", DEFAULT_DEVICE_RISK_ENFORCE_ENABLED,
         ),
         survey_upload_daily_bytes=pick(
             upload, "survey_upload_daily_bytes", DEFAULT_SURVEY_UPLOAD_DAILY_BYTES,

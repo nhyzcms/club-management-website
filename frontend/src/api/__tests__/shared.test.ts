@@ -162,7 +162,7 @@ describe("createRequest", () => {
   const okJson = (data: unknown) =>
     ({ status: 200, ok: true, json: async () => data }) as unknown as Response;
 
-  it("拼接 base+path，带 credentials / CSRF / 设备头，JSON 成功返回数据", async () => {
+  it("拼接 base+path，带 credentials / CSRF，JSON 成功返回数据", async () => {
     document.cookie = "csrftoken=tok1";
     const fetchMock = vi.fn(async () => okJson({ hello: "world" }));
     vi.stubGlobal("fetch", fetchMock);
@@ -177,7 +177,9 @@ describe("createRequest", () => {
     const headers = init.headers as Record<string, string>;
     expect(headers["Content-Type"]).toBe("application/json");
     expect(headers["X-CSRFToken"]).toBe("tok1");
-    expect(typeof headers["X-Device-Id"]).toBe("string");
+    // 设备标识改由服务端签发的 device_token Cookie 承载（ADR-0044），
+    // 前端不再手写设备头。
+    expect(headers["X-Device-Id"]).toBeUndefined();
   });
 
   it("FormData 请求不设 Content-Type（交给浏览器带 boundary）", async () => {

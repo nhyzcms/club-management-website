@@ -1,5 +1,4 @@
 import re
-import secrets
 import time
 
 from django.contrib.sessions.models import Session
@@ -12,9 +11,9 @@ SESSION_HISTORY_LIMIT = 20  # 每用户保留的登录记录条数（含在线�
 # 同时保持登录态的设备上限（多端登录，ADR-0028）。全局名额，不区分客户端类型：
 # 网页 / 手机浏览器 / App 各登录一次，正好占满 3 台。
 MAX_ACTIVE_SESSIONS = 3
-# 设备标识 Cookie：同一台设备重新登录时复用自己的名额，避免一台手机占掉多个名额。
-DEVICE_COOKIE_NAME = "club_device"
-DEVICE_COOKIE_MAX_AGE = 2 * 365 * 24 * 3600
+# 设备标识统一到 ``device_token``（ADR-0047）：服务端签发、HMAC 签名、HttpOnly
+# Cookie，定义在 ``accounts/device_token.py``。旧的 ``club_device`` Cookie 已弃用，
+# 只在响应阶段被主动删除。
 # 在线设备的「最后活跃」写库节流（秒）：正常浏览时每 2 分钟最多一次 UPDATE。
 TOUCH_INTERVAL_SECONDS = 120
 APP_UA_TOKEN = "NhyzClubApp/"  # App 壳 UA（见 App 仓库 WebShellClient）
@@ -101,11 +100,25 @@ def detect_client_kind(ua, device_type=None):
 
 
 def new_device_id():
-    return secrets.token_hex(16)
+    """生成一个新的设备号（32 位 hex）。
+
+    保留旧名做兼容：调用点（登录挑战、测试）只关心「一个新的设备号」，
+    与它由谁签发无关。
+    """
+    from .device_token import new_token_id
+
+    return new_token_id()
 
 
 def device_id_from_request(request):
-    return (request.COOKIES.get(DEVICE_COOKIE_NAME) or "").strip()[:40]
+    """当前请求的设备号（``device_token`` 的 id 部分）。
+
+    由 ``DeviceTokenMiddleware`` 在请求阶段挂到 ``request.device_token``，
+    所以即使本次请求还没收到 Cookie，视图也能拿到一个有效值。
+    """
+    from .device_token import device_token_from_request
+
+    return device_token_from_request(request)[:64]
 
 
 def _activity_at(row):

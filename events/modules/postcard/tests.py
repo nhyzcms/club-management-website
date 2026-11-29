@@ -27,6 +27,7 @@ from PIL import Image
 from rest_framework.test import APIClient
 
 from events.models import Event
+from accounts.testing import set_device_token
 
 from . import ai as ai_mod
 from . import barcode as barcode_mod
@@ -414,7 +415,7 @@ class RegisterFlowTest(TestCase):
         _barcodes(self.event, ["1000001", "1000002", "1000003"])
         _add_sample(self.event)  # PR2：样例门禁
         self.client = APIClient()
-        self.client.cookies["club_device"] = DEVICE_A
+        set_device_token(self.client, DEVICE_A)
 
     def _post(self, data, files=None):
         # DRF 测试客户端：文件必须并进 data 字典（files= 关键字会被静默丢弃）
@@ -568,7 +569,7 @@ class MyRecordsAndIDORTest(TestCase):
         _barcodes(self.event, ["1000001", "1000002"])
         _add_sample(self.event)  # PR2：样例门禁
         self.client = APIClient()
-        self.client.cookies["club_device"] = DEVICE_A
+        set_device_token(self.client, DEVICE_A)
         resp = self.client.post(
             "/events/postcard/register/",
             {**_register_payload(["1000001", "1000002"]), **_register_files(2)},
@@ -600,27 +601,27 @@ class MyRecordsAndIDORTest(TestCase):
 
     def test_my_list_fingerprint_with_device(self):
         client = APIClient()
-        client.cookies["club_device"] = DEVICE_A
+        set_device_token(client, DEVICE_A)
         resp = client.get("/events/postcard/my/?fingerprint=aabbccdd00112233")
         self.assertEqual(len(resp.json()["results"]), 1)
 
     def test_other_device_sees_nothing(self):
         client = APIClient()
-        client.cookies["club_device"] = DEVICE_B
+        set_device_token(client, DEVICE_B)
         resp = client.get("/events/postcard/my/")
         self.assertEqual(resp.json()["results"], [])
 
     def test_detail_by_code_any_device(self):
         """2026-11-08 起：登记码即凭证——换设备凭码可查（用户要求）。"""
         client = APIClient()
-        client.cookies["club_device"] = DEVICE_B
+        set_device_token(client, DEVICE_B)
         resp = client.get(f"/events/postcard/my/{self.reg_code}/")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["reg_code"], self.reg_code)
 
     def test_detail_unknown_code_404(self):
         client = APIClient()
-        client.cookies["club_device"] = DEVICE_B
+        set_device_token(client, DEVICE_B)
         resp = client.get("/events/postcard/my/000000/")
         self.assertEqual(resp.status_code, 404)  # 不泄露存在性
 
@@ -637,7 +638,7 @@ class MyRecordsAndIDORTest(TestCase):
     def test_edit_by_code_any_device(self):
         """换设备凭码可改（登记码即凭证）。"""
         client = APIClient()
-        client.cookies["club_device"] = DEVICE_B
+        set_device_token(client, DEVICE_B)
         resp = client.patch(f"/events/postcard/my/{self.reg_code}/", {"sender_name": "李四"})
         self.assertEqual(resp.status_code, 200, resp.content)
         self.reg.refresh_from_db()
@@ -645,7 +646,7 @@ class MyRecordsAndIDORTest(TestCase):
 
     def test_edit_unknown_code_404(self):
         client = APIClient()
-        client.cookies["club_device"] = DEVICE_B
+        set_device_token(client, DEVICE_B)
         resp = client.patch("/events/postcard/my/000000/", {"sender_name": "黑客"})
         self.assertEqual(resp.status_code, 404)
         self.reg.refresh_from_db()
@@ -665,7 +666,7 @@ class MyRecordsAndIDORTest(TestCase):
         self.assertEqual(APIClient().get(url).status_code, 403)
         # 他人设备 + 正确登记码 → 200（登记码即凭证）
         client = APIClient()
-        client.cookies["club_device"] = DEVICE_B
+        set_device_token(client, DEVICE_B)
         self.assertEqual(client.get(f"{url}?reg_code={self.reg_code}").status_code, 200)
         # 他人设备 + 错误登记码 → 403
         self.assertEqual(client.get(f"{url}?reg_code=000000").status_code, 403)
@@ -691,9 +692,9 @@ class LookupTest(TestCase):
         _add_sample(self.event)
         self.reg = _make_registration(self.event, ["1000001"])
         self.client = APIClient()
-        # 预置设备 Cookie：否则首个请求计入 IP 轨、之后计入设备轨（限流计数
+        # 预置设备令牌：否则首个请求计入 IP 轨、之后计入设备轨（限流计数
         # 会多放行 1 次），测试对不上；真实浏览器同理（首访响应才种 Cookie）。
-        self.client.cookies["club_device"] = DEVICE_A
+        set_device_token(self.client, DEVICE_A)
 
     def test_lookup_by_code_full_summary(self):
         resp = self.client.post("/events/postcard/lookup/", {"q": self.reg.reg_code})
@@ -709,7 +710,7 @@ class LookupTest(TestCase):
 
     def test_lookup_by_code_from_any_device(self):
         client = APIClient()
-        client.cookies["club_device"] = DEVICE_B
+        set_device_token(client, DEVICE_B)
         resp = client.post("/events/postcard/lookup/", {"q": self.reg.reg_code})
         self.assertEqual(len(resp.json()["results"]), 1)
 
@@ -918,7 +919,7 @@ class AdminRecordsAndOpsTest(TestCase):
         _barcodes(self.event, ["1000001", "1000002"])
         _add_sample(self.event)  # PR2：样例门禁
         self.client = APIClient()
-        self.client.cookies["club_device"] = DEVICE_A
+        set_device_token(self.client, DEVICE_A)
         resp = self.client.post(
             "/events/postcard/register/",
             {**_register_payload(["1000001", "1000002"]), **_register_files(2)},
@@ -1067,7 +1068,7 @@ class AISampleGateTest(TestCase):
         self.event, _ = _config_event()
         _barcodes(self.event, ["1000001"])
         self.client = APIClient()
-        self.client.cookies["club_device"] = DEVICE_A
+        set_device_token(self.client, DEVICE_A)
 
     def test_no_sample_blocks_register(self):
         data = self.client.get("/events/postcard/portal/").json()
@@ -1281,7 +1282,7 @@ class AIReviewFlowTest(TestCase):
         self.assertNotEqual(photo.file, "")  # 失败保留（用户可申请复核）
         # 用户侧能看到「哪里填错」
         client = APIClient()
-        client.cookies["club_device"] = DEVICE_A
+        set_device_token(client, DEVICE_A)
         data = client.get(f"/events/postcard/my/{self.reg.reg_code}/").json()
         mismatched = [it["mismatched"] for it in data["items"]]
         self.assertIn("寄达校与照片不一致", mismatched[0])
@@ -1513,7 +1514,7 @@ class UserReviewRequestTest(TestCase):
             verdict=_verdict(matched=False, mismatched=["寄达区不符"]),
         )
         self.client = APIClient()
-        self.client.cookies["club_device"] = DEVICE_A
+        set_device_token(self.client, DEVICE_A)
 
     def test_request_moves_to_manual(self):
         resp = self.client.post(f"/events/postcard/my/{self.reg.reg_code}/review-request/")
@@ -1533,13 +1534,13 @@ class UserReviewRequestTest(TestCase):
     def test_code_authorizes_any_device(self):
         """登记码即凭证：换设备凭码可申请复核。"""
         client = APIClient()
-        client.cookies["club_device"] = DEVICE_B
+        set_device_token(client, DEVICE_B)
         resp = client.post(f"/events/postcard/my/{self.reg.reg_code}/review-request/")
         self.assertEqual(resp.status_code, 200, resp.content)
 
     def test_unknown_code_404(self):
         client = APIClient()
-        client.cookies["club_device"] = DEVICE_B
+        set_device_token(client, DEVICE_B)
         resp = client.post("/events/postcard/my/000000/review-request/")
         self.assertEqual(resp.status_code, 404)
 
@@ -1554,7 +1555,7 @@ class PhotoPurgeAndGCTest(TestCase):
         _add_sample(self.event)
         self.reg = _make_registration(self.event, ["1000001", "1000002"])
         self.client = APIClient()
-        self.client.cookies["club_device"] = DEVICE_A
+        set_device_token(self.client, DEVICE_A)
 
     def _photo(self, code, side="front"):
         return PostcardPhoto.objects.get(
@@ -1578,7 +1579,7 @@ class PhotoPurgeAndGCTest(TestCase):
             self.reg.items.first(), PostcardPhoto.REVIEW_MANUAL_FAILED,
         )
         strict = APIClient(enforce_csrf_checks=True)
-        strict.cookies["club_device"] = DEVICE_A
+        set_device_token(strict, DEVICE_A)
         resp = strict.post(
             f"/events/postcard/my/{self.reg.reg_code}/purge-photos/",
             data=json.dumps({"fingerprint": "aabbccdd00112233"}),
@@ -1592,13 +1593,13 @@ class PhotoPurgeAndGCTest(TestCase):
             self.reg.items.first(), PostcardPhoto.REVIEW_AI_FAILED,
         )
         client = APIClient()
-        client.cookies["club_device"] = DEVICE_B
+        set_device_token(client, DEVICE_B)
         resp = client.post(f"/events/postcard/my/{self.reg.reg_code}/purge-photos/")
         self.assertEqual(resp.status_code, 200, resp.content)
 
     def test_unknown_code_404(self):
         client = APIClient()
-        client.cookies["club_device"] = DEVICE_B
+        set_device_token(client, DEVICE_B)
         resp = client.post("/events/postcard/my/000000/purge-photos/")
         self.assertEqual(resp.status_code, 404)
 
@@ -1665,7 +1666,7 @@ class SharedCodeAndGrantTest(TestCase):
         _barcodes(self.event, ["1000001", "1000002", "1000003"])
         _add_sample(self.event)
         self.client = APIClient()
-        self.client.cookies["club_device"] = DEVICE_A
+        set_device_token(self.client, DEVICE_A)
 
     def _register(self, codes, **overrides):
         return self.client.post(
@@ -1694,7 +1695,7 @@ class SharedCodeAndGrantTest(TestCase):
     def test_cross_track_reuse_is_audited(self):
         self._register(["1000001"])
         other = APIClient()
-        other.cookies["club_device"] = DEVICE_B
+        set_device_token(other, DEVICE_B)
         resp = other.post(
             "/events/postcard/register/",
             {**_register_payload(["1000002"], fingerprint="ffffffffffffffff"), **_register_files(1)},
@@ -2223,7 +2224,7 @@ class RegisterBarcodeRaceTest(TestCase):
         _barcodes(self.event, ["1000001"])
         _add_sample(self.event)
         self.client = APIClient()
-        self.client.cookies["club_device"] = DEVICE_A
+        set_device_token(self.client, DEVICE_A)
 
     def test_integrity_error_returns_400(self):
         from django.db import IntegrityError
