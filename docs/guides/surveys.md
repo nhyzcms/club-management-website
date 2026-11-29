@@ -90,7 +90,7 @@ Activity(type=survey)  ──OneToOne──▶  Questionnaire(kind=survey)
 | 已登录用户 | `q<问卷id>:u<用户id>` | 列级 `unique=True`（nullable：历史行 / 加入问卷留 `NULL`） |
 | 访客 | `q<问卷id>:d<设备id>` | 同上；`user` 为空且 `device_id` 非空时写入 |
 
-- **设备标识 (Device ID)**：门户在 localStorage 生成 UUID（`frontend/src/utils/deviceId.ts`），每个请求带 `X-Device-Id` 头；后端按标准 UUID 正则校验（`activities/device.py`），**缺失或格式非法一律视为未提供**，访客作答会被 400「缺少设备标识」拒绝。
+- **设备令牌 (device_token)**：服务端签发、HMAC 签名、HttpOnly Cookie 承载（ADR-0047），浏览器随请求自动携带，前端不需要任何设备标识代码。中间件在**请求阶段**就挂上 `request.device_token`，所以首访即提交也能拿到值。**本次请求是新签发的令牌**（客户端没先加载页面、或禁用了 Cookie）时，匿名写端点返回 400「请刷新页面后重试」——这是旧「缺 `X-Device-Id` → 400」的等价替代，防止每次换一个新令牌绕过次数上限。
 - 已登录用户作答时 `device_id` 落空串，不参与设备去重。
 - 重复提交：视图先查一次，落库时再由 `dedupe_key` 唯一约束兜底（`IntegrityError` → 400「你已经提交过了」）。判重键只由调研 `respond` 写入；**加入（自我介绍）问卷允许同一人最多 5 次、不写该键**（多个 `NULL` 不冲突）。
 - **设备标识不是硬件 ID**：清 localStorage 或换浏览器仍可再交——这是 Web 侧去重能做到的上限（ADR-0014 决策 3），不要把它当防刷的强保证。
@@ -104,7 +104,7 @@ Activity(type=survey)  ──OneToOne──▶  Questionnaire(kind=survey)
 
 `answers` 的键名按 SurveyJS 规则完整枚举后与 Schema 对照，落库前必须过 `common/survey_answers.validate_answers()`（审计 M-2）：`answers` 须为 JSON 对象且 ≤ 64KB；合法键包括题目 `name`（有 `valueName` 时以 `valueName` 为准）、**选项内子题**（`choices[i].elements`，选中父选项后就地展开）、`showOtherItem` / `showCommentArea` 产生的 `<key>-Comment`、`calculatedValues`（`includeIntoResult`）与 trigger 的 `setToName`，`showOtherItem` / `showNoneItem` 追加的 `other` / `none` 视为合法选项。**认不出的键保留并记 warning**（统计 / 导出只按 Schema 取列，多余键不会展示，但不再整份拒绝——此前「未知题名 400」会误伤合法的 SurveyJS 特性）。必填题不得为空（选项内子题的必填只在父选项被选中时要求）；`checkbox` / `tagbox` 必须是数组、选项须属于该题；`radiogroup` / `dropdown` / `buttongroup` 须是单值且选项合法；`boolean` 必须是布尔；文本单值 ≤ 20000 字；矩阵题须为对象 / 数组；文件题项须是字符串或对象；题型白名单只对已知单值题型断言单值，新题型不误拒。**不解释表达式**：`visibleIf` 隐藏的必填题允许为空（前端按同一 Schema 跳过），空 Schema 的历史问卷直接放行。作答被拒时后端记 warning（活动 / 问卷 / 用户 / 原因），不再静默。需要更强的业务约束时，仍应在 Schema 之外另设校验或人工核查。
 
-**文件题上传**（`POST /activities/activities/survey_upload/`）：匿名可传，只收图片（JPG / PNG / GIF / WebP）或 PDF；按 IP 与 `X-Device-Id` 各 20 次/小时限流（登录用户也计数），另有全局 200MB / 24h 字节配额，超限 `429` 且**不落盘**。每次成功上传写一行 `SurveyUpload` 台账；上传超过 7 天、且未被任何作答引用的文件由 `manage.py sweep_survey_uploads` 回收（默认预演，`--apply` 才删）。
+**文件题上传**（`POST /activities/activities/survey_upload/`）：匿名可传，只收图片（JPG / PNG / GIF / WebP）或 PDF；按 IP 与 `device_token` 各 20 次/小时限流（登录用户也计数），另有全局 200MB / 24h 字节配额，超限 `429` 且**不落盘**。每次成功上传写一行 `SurveyUpload` 台账；上传超过 7 天、且未被任何作答引用的文件由 `manage.py sweep_survey_uploads` 回收（默认预演，`--apply` 才删）。
 
 **历史作答按提交时的 Schema 解释**：新建作答时自动快照当时的问卷 Schema（`QuestionnaireResponse.schema_snapshot`），之后改题 / 删题不会让旧作答错位——统计、只读查看与导出都按提交时的题目结构读取（快照为空的历史行回退当前 Schema）。
 

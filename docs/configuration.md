@@ -136,7 +136,7 @@ news, reviews, tutorials, recruitment, attachments, rest_framework_tus
 |---|---|---|
 | `CORS_ALLOWED_ORIGINS` | `http://localhost:3000`、`http://127.0.0.1:3000` | 硬编码的开发态来源；生产为同源部署（Django 直接托管前端），不需要额外来源 |
 | `CORS_ALLOW_CREDENTIALS` | `True` | 允许携带 Cookie（session 认证依赖） |
-| `CORS_ALLOW_HEADERS` | `corsheaders.defaults.default_headers` + `x-device-id` | `X-Device-Id` 由前端 `utils/deviceId.ts` 生成（访客问卷去重与统计） |
+| `CORS_ALLOW_HEADERS` | `corsheaders.defaults.default_headers` | 设备标识改由 `device_token` Cookie 承载（ADR-0047），不再有自定义设备头 |
 | CSRF | Django 默认 `CsrfViewMiddleware` + `csrftoken` Cookie | 前端启动时显式 `GET /auth/csrf/`（`@ensure_csrf_cookie`）拉取 Cookie——dev 态 webpack 直接服务模板、不经 Django 渲染，无法依赖 `{% csrf_token %}` 下发 |
 
 ### 2.6 邮件 / Turnstile / 旧更新器凭据
@@ -201,7 +201,11 @@ B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy
 | `stepup_email_per_user_per_hour` | `5` | 安全验证邮箱验证码每小时上限（按账号） |
 | `stepup_email_per_ip_per_hour` | `10` | 安全验证邮箱验证码每小时上限（按 IP） |
 | `survey_upload_per_ip_per_hour` | `20` | 问卷文件题上传：每 IP 每小时次数（匿名端点，登录用户也计数） |
-| `survey_upload_per_device_per_hour` | `20` | 问卷文件题上传：每设备（`X-Device-Id`）每小时次数 |
+| `survey_upload_per_device_per_hour` | `20` | 问卷文件题上传：每设备（`device_token`）每小时次数 |
+| `device_token_issue_per_ip_per_day` | `10` | 设备令牌：每 IP 每日新签发上限；超限仍签发但标 `over_limit` |
+| `new_token_burst_per_ip_per_hour` | `5` | 风控：同 IP 每小时新令牌数达到该值即标 `new_token_burst` |
+| `device_ip_hop_per_day` | `15` | 风控：同令牌每天 IP 跳变数超过该值即标 `ip_hop` |
+| `device_risk_enforce_enabled` | `False` | 风控拦截总开关；关闭时只记录不拦 |
 | `sync_upload_max_bytes` | `52428800`（50MB） | 同步上传单文件上限 |
 | `tus_media_max_bytes` | `524288000`（500MB） | tus 图 / 视频上限 |
 | `survey_upload_daily_bytes` | `209715200`（200MB） | 问卷文件题上传的全局每日字节配额（24h 内台账求和；防匿名端点写满磁盘） |

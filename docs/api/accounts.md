@@ -105,7 +105,7 @@
 改密 / 退出」外的请求（403 `{"reason": "password_change_required", "url": "/change-password-required"}`）。
 未认证账号照常登录（登录与认证解耦）；停用账号被拒，普通停用与「超期未认证被系统停用」返回不同的错误提示（见下表）。
 
-**陌生设备挑战 `202 Accepted`**（`settings.LOGIN_CHALLENGE_ENABLED` 开启时；设备未验证且账号有可用二次验证方式）。**客户端未带 `club_device` Cookie 视同「设备未验证」**——不能因为拿不到设备号就跳过挑战。
+**陌生设备挑战 `202 Accepted`**（`settings.LOGIN_CHALLENGE_ENABLED` 开启时；设备未验证且账号有可用二次验证方式）。**客户端未带 `device_token` Cookie 视同「设备未验证」**——不能因为拿不到设备号就跳过挑战。
 
 ```json
 {

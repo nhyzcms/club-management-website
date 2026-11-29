@@ -18,7 +18,7 @@
   - **长期活动**（`is_permanent=true`）：不设截止，`end_at` 恒为 `null`，永不被时间自动结算；只能由发起人或持 `activities.manage_activity` 者调用 `close` 手动终结。`is_permanent` 与 `end_at` 二选一（勾选长期时传 `end_at` 会 400）。征集的 `max_submissions` 满额自动收口仍然生效（数量上限是显式配置，与时间无关）。
 - **审核轴**（`reviews` app，[ADR-0017](../adr/0017-unified-moderation-system.md)）：`review_status` ∈ `pending` / `approved` / `rejected` / `removed` / `null`（尚无审核行），只门控「公开展示」，不阻断活动自身状态机。列表 / 详情只出已过审（或无审核行）的活动；自己发起的全部活动（含待审 / 驳回 / 下架）走 `mine` 预览。
 - **`owed`**（列表 / 详情字段）：`vote` / `submit` / `null`——已认证成员在「投票中且未投」「收件中且未投」「展示中启用投票且未投」时欠的行动；仅对已认证成员计算。
-- **`X-Device-Id`**：访客调研作答 / 公开受众投票的设备标识（门户写入 localStorage 的 UUID）；缺失或非法按无标识处理。
+- **`device_token`**：访客调研作答 / 公开受众投票 / 问卷上传的设备标识，由服务端签发并存在 HttpOnly Cookie 里（ADR-0047），随请求自动携带。**本次请求为新签发**（客户端没先加载页面）时，匿名写端点返回 400「请刷新页面后重试」。
 
 ## 端点一览
 
@@ -217,7 +217,7 @@
 
 **请求体**：`{"option_ids": [31, 32], "turnstile_token": "..."}`——选项 id 数组：至少 1 项、不得重复、不得超过 `max_choices_per_voter`，且都须属于本活动。一人一张选票，投出后不可更改；全部已认证成员投完时众议自动结算（转 `closed`；公开受众下游客票不参与结算）。`turnstile_token` 仅在站点启用了 Turnstile 且请求来自未登录游客时必填（每次投票一个、单次有效）；成员投票不需要。
 
-**判重与留痕**：登录用户按账号一人一张；`audience=public` 的游客按 `X-Device-Id` 头（UUID）一设备一张，未带合法标识返回 400；游客票记录 IP（取 `X-Forwarded-For` 末段，即 Nginx 追加的真实来源）与设备标识备查。设备号由客户端生成、可轮换，因此游客票另按 **（IP + 活动）每小时 N 票**限流兜底（`SiteSettings.public_vote_per_ip_per_hour`，默认 120）；超出返回 `429`。
+**判重与留痕**：登录用户按账号一人一张；`audience=public` 的游客按 `device_token` 一设备一张，本次请求新签发的令牌不算数（400「请刷新页面后重试」）；游客票记录 IP（取 `X-Forwarded-For` 末段，即 Nginx 追加的真实来源）与设备标识备查。设备号由客户端生成、可轮换，因此游客票另按 **（IP + 活动）每小时 N 票**限流兜底（`SiteSettings.public_vote_per_ip_per_hour`，默认 120）；超出返回 `429`。
 
 **响应 `200 OK`**：活动详情（`options[].vote_count`、`ballots`、`my_selections`、`total_ballots` 随票数更新；游客的 `my_selections` 按设备标识回显）。
 
@@ -227,11 +227,11 @@
 
 `POST /activities/activities/{id}/respond/`
 
-**认证**：公开（`AllowAny`）；**权限**：—。`audience=public` 任何人可答；`audience=members` 仅登录成员；`audience=member_only` 须登录且账号已绑定社员名册（否则 403「该活动仅社员可参与，你的账号尚未绑定社员身份。」）。活动须 `open`，审核轴须为 `approved` 或无审核行（否则 400「调研尚未公开」）。已登录用户每份调研一次；访客按 `X-Device-Id` 头（UUID）一次，未带合法标识返回 400。
+**认证**：公开（`AllowAny`）；**权限**：—。`audience=public` 任何人可答；`audience=members` 仅登录成员；`audience=member_only` 须登录且账号已绑定社员名册（否则 403「该活动仅社员可参与，你的账号尚未绑定社员身份。」）。活动须 `open`，审核轴须为 `approved` 或无审核行（否则 400「调研尚未公开」）。已登录用户每份调研一次；访客按 `device_token` 一次，本次请求新签发的令牌不算数（400「请刷新页面后重试」）。
 
 **请求体**：`{"answers": {"grade": "高一", "intro": "你好"}}`——`answers` 须为 JSON 对象（问卷题目的 `name` → 作答值，有 `valueName` 时以 `valueName` 为准）。服务端按 `Questionnaire.schema` 校验：必填题、题型（单值 / 多值 / 布尔 / 评分）、选项归属与总体积（64KB）；合法键按 SurveyJS 规则完整枚举（`valueName`、选项内子题、`<key>-Comment`、`calculatedValues`、trigger `setToName`、`other` / `none`），认不出的键保留并记 warning、不再整份拒绝；空 Schema 的历史问卷保持原行为。
 
-**判重**：已登录用户每份调研一次；访客按 `X-Device-Id` 头（UUID）一次，未带合法标识返回 400。DB 级 `QuestionnaireResponse.dedupe_key` 唯一约束兜底并发窗口（加入问卷允许 5 次，不写该键）。
+**判重**：已登录用户每份调研一次；访客按 `device_token` 一次，本次请求新签发的令牌不算数（400「请刷新页面后重试」）。DB 级 `QuestionnaireResponse.dedupe_key` 唯一约束兜底并发窗口（加入问卷允许 5 次，不写该键）。
 
 **响应 `201 Created`**：活动详情（`my_response` 为本次作答）。
 
@@ -412,7 +412,7 @@
 
 **限流与配额**（审计 #271 之后）：
 
-- 按 IP 与 `X-Device-Id` 各计一道，**登录用户也计数**（换账号绕不过）；默认各 20 次/小时，额度由站点策略 `survey_upload_per_ip_per_hour` / `survey_upload_per_device_per_hour` 控制。超限 → `429` + `{"detail": "上传过于频繁，请约 N 分钟后再试。"}`
+- 按 IP 与 `device_token` 各计一道，**登录用户也计数**（换账号绕不过）；默认各 20 次/小时，额度由站点策略 `survey_upload_per_ip_per_hour` / `survey_upload_per_device_per_hour` 控制。超限 → `429` + `{"detail": "上传过于频繁，请约 N 分钟后再试。"}`
 - 全局每日字节配额 `survey_upload_daily_bytes`（默认 200MB / 24h）。超限 → `429` + `{"detail": "今日问卷附件上传总量已达上限…"}`，**且不落盘**。
 - 每次成功上传写一行 `SurveyUpload` 台账（IP / 设备 / 用户 / 大小 / sha256）；未被任何作答引用的文件由 `manage.py sweep_survey_uploads` 在 7 天后回收（默认 dry-run，`--apply` 才删）。
 

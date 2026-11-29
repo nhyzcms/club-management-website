@@ -1,0 +1,128 @@
+# ADR-0047：统一设备令牌（device_token）与发号风控
+
+- **状态**：已采纳（2026-11-29）
+- **取代**：`X-Device-Id`（前端 UUID）与 `club_device`（服务端 Cookie）两套并行标识
+- **相关**：ADR-0014（问卷独立）、ADR-0019（公开受众投票）、ADR-0028（多端登录）、ADR-0029（账号安全中心）
+- **实现**：PR #405
+
+## 背景
+
+同一件事（「这台设备是谁」）此前有两套互不兼容的实现：
+
+| | `X-Device-Id` | `club_device` |
+|---|---|---|
+| 生成方 | 浏览器 JS | 服务端 |
+| 存储 | `localStorage` | Cookie（HttpOnly） |
+| 格式 | UUID（36 字符，带连字符） | 32 位小写 hex |
+| 校验 | `activities/device.py` UUID 正则 | `accounts/devices.py` `^[0-9a-f]{32}$` |
+| 用途 | 匿名问卷去重 / 投票判重 / 报名次数 | 多端登录名额 / `AccountDevice` / 陌生设备挑战 |
+
+后果：
+
+1. **两边的正则互不兼容**——同一个值无法在两侧通用，历史数据也无法映射。
+2. **`X-Device-Id` 由客户端任意构造**：脚本每次换一个 UUID 就能绕开「一人一份」，XSS 也能读走。
+3. **限流没有统一的设备维度**：`RateLimitPolicy` 里多数键是 `per_ip` / `per_user`，只有问卷上传一处按 `X-Device-Id` 计数。
+4. 新增一个需要「设备身份」的功能时，作者必须二选一，选错就会在另一侧失效。
+
+## 决策
+
+1. **全站只保留一个设备标识 `device_token`**，由服务端签发、HMAC 签名、HttpOnly Cookie 承载。
+2. **`X-Device-Id` 与 `club_device` 全部弃用**：前端不再生成、不再发送设备头；服务端不再读取旧 Cookie（仅在响应阶段主动删除）。
+3. **接受一次性的「全部设备变陌生」**：旧设备记录标 `retired_at` 退出信任判定，用户下次登录按陌生设备处理（有二次验证方式的会挑战一次；没有的豁免放行并保持陌生）。
+4. **发号本身纳入风控**：每 IP 每日新签发数量有上限，超限仍签发但标记 `over_limit`，交业务层加严。
+5. **风控先观察后拦截**：上线首周只记录风险标记，不改变响应。
+
+### 令牌形状
+
+```
+device_token = <id>.<sig>
+id  : 32 位小写 hex（secrets.token_hex(16)，128 bit）
+sig : 16 位小写 hex（HMAC-SHA256(key, "device-token:v1:" + id) 的前 8 字节）
+cookie 总长 49 字符
+```
+
+- DB 只存 **id 部分**：`UserSession.device_id` / `AccountDevice.device_id` 均已有 64 字符容量，签名不落库。
+- 不用 `django.core.signing.dumps()`：它把时间戳编进值里，同一设备每次重签都不同，设备身份会漂移。分段拼接在 id 不变时签名稳定。
+- 签名密钥独立于 `SECRET_KEY`（`DEVICE_TOKEN_SIGNING_KEY`）；缺失时从 `SECRET_KEY` 派生作回退，避免「升级忘了加 env」直接变成整站不可用。
+
+### 中间件
+
+`accounts.middleware.DeviceTokenMiddleware`，位置在 `MultiDeviceSessionMiddleware` 之前：
+
+- 读 Cookie → 验签 → `request.device_token`（**请求阶段**赋值，首访即提交也能拿到）
+- 无 / 非法 → 生成 + 写台账 + 发号计数 → 响应阶段 `Set-Cookie`
+- 删除旧 `club_device` Cookie
+- 挂 `request.device_token_issued` / `device_token_over_limit` / `device_token_revoked` / `device_risk_flags`
+
+**限流不放在中间件**：DRF throttle 有 per-view 粒度、动态配额与统一 429 形状；中间件只负责「让每个请求都有一个可信的设备号」。
+
+### 匿名写端点的稳定性检查
+
+`request.device_token_issued` 为真（本次请求刚签发）时，匿名写端点返回 400「请刷新页面后重试」。
+
+这是旧行为「缺 `X-Device-Id` → 400」的等价替代：正常用户先加载页面（响应种下 Cookie）再提交；脚本直接 POST 拿不到稳定令牌。没有这条，每次换一个新令牌就能绕过「一人一份 / 最多 5 次」。
+
+覆盖的端点：`activities` 的 `respond` / `vote` / `survey_upload`，`recruitment` 的提交。
+
+### 数据模型
+
+新表 `accounts.DeviceToken`：`token_id` / `issued_at` / `issued_ip` / `issued_ua_hash` / `over_limit` / `risk_flags` / `revoked_at`。
+
+只记**签发**，不记每次请求（活跃度走缓存）。台账写入有硬上限（`2 × 日配额`），防止爬虫每次清 Cookie 把表灌满。
+
+### 风控信号
+
+| 规则 | 判据 | 标记 |
+|---|---|---|
+| R1 同 IP 新令牌爆发 | 同 IP 每小时签发数 ≥ 阈值 | `new_token_burst` |
+| R2 同令牌 IP 跳变 | 同令牌每天出现的 IP 数 > 阈值 | `ip_hop` |
+| R3 同 IP + 同令牌高频 | 由 throttle 层计数 | 直接 429 |
+
+阈值在 `RateLimitPolicy`：`device_token_issue_per_ip_per_day`（默认 10）、`new_token_burst_per_ip_per_hour`（5）、`device_ip_hop_per_day`（15）、`device_risk_enforce_enabled`（默认 `False`）。
+
+## 后果
+
+### 正面
+
+- 前端不再有设备标识代码（删 `deviceId.ts` 与请求头注入），CORS 白名单少一项。
+- HttpOnly：XSS 读不到、也伪造不了稳定令牌。
+- Safari ITP 的 7 天清理只针对 script-writable storage（`localStorage` / `document.cookie`），服务端 `Set-Cookie` 不受影响——匿名额度在 iOS 上更稳。
+- 设备维度限流自动统一：所有消费点都调 `device_id_from_request()`，改一处实现即可。
+- 发号台账让「批量获取身份」第一次变得可观测。
+
+### 负面 / 已接受
+
+- **一次性的全校设备重验**：有 2FA 的用户下次登录要挑战一次；没有的豁免放行但设备保持陌生。
+- **匿名额度重置一次**：历史 `Ballot.device_id` / `QuestionnaireResponse.dedupe_key` 是 UUID 格式，无法映射到新 id。
+- **`AccountDevice` 旧行退役**：保留审计，但不再出现在设备列表与信任判定里。
+- **iOS「阻止所有 Cookie」/ 部分隐私模式**下令牌不可用，只能靠 IP 维度。
+
+### 不做的事（硬边界）
+
+- 不绑定 IP：校园网是单一 NAT 出口、手机切网即换 IP，绑定等于误伤全部正常用户。
+- 不把签名当作防刷银弹：令牌可丢弃，只有发号限流能抬高成本，而它也能被代理池绕过。
+- 不替代 Turnstile / 业务硬约束 / 人工审核。
+
+## 替代方案
+
+**A. 换名不换值（沿用 `club_device` 的值）**——零打扰，但匿名侧 UUID 与账号侧 hex 格式不兼容，本来就要断一次；留着旧值会让两套语义继续纠缠。
+
+**B. 只统一载体、保留两个 cookie**——隐私分层更干净（匿名行为与账号身份不共享标识），但用户明确要求「全部弃用、重新设计」，且两个标识仍要在每个消费点二选一。
+
+**C. 用 `django.core.signing.dumps()`**——时间戳进值，设备身份漂移，「同设备重登不占名额」会失效。
+
+## 迁移
+
+`accounts/migrations/0041` 的 `RunPython`：
+
+1. `UserSession.device_id` 清空（下次请求由中间件回填，否则「同设备重登不占名额」失效）
+2. 未消费的 `LoginChallenge` 删除（绑定的是旧值，TTL 仅 10 分钟）
+3. `AccountDevice` 全量标 `retired_at`
+
+回滚：代码回滚 + 数据库备份恢复。已签发的令牌在新密钥下全部失效，用户重验一次。
+
+## 验证
+
+- `accounts/tests_device_token.py`：格式 / 验签 / 篡改 / 密钥轮换 / 台账 / 配额 / 硬上限
+- 反证：删掉 `DeviceTokenMiddleware` 的 `request.device_token` 赋值 → 匿名写端点的稳定性检查与设备判重用例变红
+- 全量：`manage.py test`（2331 条）

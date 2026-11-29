@@ -250,7 +250,7 @@ URL 查询参数约定（hash 部分之后）：tab 状态用查询参数（如 
 
 `shared.ts` 是唯一的 HTTP 适配器（组件不直接 `fetch`），约定：
 
-1. **fetch 出口唯一**：`createRequest(base)` 返回的 `request(path, options)` 统一 `credentials: "include"`；非 `FormData` 请求默认 `Content-Type: application/json`；每个请求带 `X-CSRFToken`（读 `csrftoken` Cookie）与 `X-Device-Id`（`utils/deviceId.ts` 的 localStorage UUID，供访客问卷去重与统计）。
+1. **fetch 出口唯一**：`createRequest(base)` 返回的 `request(path, options)` 统一 `credentials: "include"`；非 `FormData` 请求默认 `Content-Type: application/json`；每个请求带 `X-CSRFToken`（读 `csrftoken` Cookie）。设备标识不再由前端发送：`device_token` 由服务端签发并存在 HttpOnly Cookie 里（ADR-0047），浏览器自动携带。
 2. **响应 → 类型化结果**：`readResponse` 解析响应体，`classifyHttpResponse(status, data)` 把后端 `reason` 串/状态码映射为判别联合 `ApiError`：`session_superseded`（含 `takeover` 载荷）、`login_protection`、`login_throttled`、`account_disabled`、`email_not_verified`、`network`（断网或响应非 JSON）、`auth`(401)、`forbidden`(403)、`not_found`(404)、`http`（其余非 2xx）。`reason → kind` 的映射只发生在这一处，后端改字段名只改这一个函数。
 3. **抛错约定**：失败时抛 `Error`，并挂载 `err.status` 与 `err.apiError`（类型化）；调用方按 `apiError.kind` 分支而不是匹配中文字符串。`humanizeApiError` 用穷尽 switch 做 kind → 中文文案映射（新增 kind 时 TS 在 default 报错，强制补分支）。
 4. **挤号回调**：`session_superseded` 结果先交给注册的 `supersedeHandler`（由 `SessionGuard` 注册），再照常抛错。

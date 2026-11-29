@@ -24,7 +24,7 @@
 
 ## 设备与信任原则
 
-**设备身份 = 服务端签发的随机 ID**（`club_device` Cookie，HttpOnly、2 年），与硬件标识无关。浏览器没有任何 API 能读 MAC；品牌 / 型号只能从 UA 与 User-Agent Client Hints 尽力推断：
+**设备身份 = 服务端签发的随机令牌**（`device_token` Cookie，HttpOnly、2 年、HMAC 签名，ADR-0047），与硬件标识无关。浏览器没有任何 API 能读 MAC；品牌 / 型号只能从 UA 与 User-Agent Client Hints 尽力推断：
 
 - Android Chromium：UA 可能带机型（如 `SM-S918B`），服务端下发 `Accept-CH` 后还能拿到 `Sec-CH-UA-Model`；
 - iOS Safari：只能到「iPhone / iPad」，拿不到具体型号；
@@ -40,7 +40,7 @@
 
 ## 陌生设备登录挑战
 
-密码正确后，服务端按 `(账号, 设备 ID)` 找设备记录。**客户端没带 `club_device` Cookie（清过 Cookie / 换浏览器 / 客户端不传）= 陌生设备**——与「设备记录不存在」等价，必须走挑战，不能当成「无需挑战」放行：
+密码正确后，服务端按 `(账号, 设备 ID)` 找设备记录。**客户端没带 `device_token` Cookie（清过 Cookie / 换浏览器 / 客户端不传）= 陌生设备**——与「设备记录不存在」等价，必须走挑战，不能当成「无需挑战」放行：
 
 ```
 密码正确

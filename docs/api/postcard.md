@@ -72,7 +72,7 @@
 
 \* 照片端点对匿名开放，但必须满足「持 `events.review_postcard` / `events.manage_postcard` / 超管」或「URL 携带本条的 6 位登记码」；否则 403。
 
-公开写端点按 **IP + 设备**双轨限流（设备标识取 `club_device` cookie，缺省退回 IP）：
+公开写端点按 **IP + 设备**双轨限流（设备标识取 `device_token` cookie，缺省退回 IP）：
 
 | 端点 | IP 轨 | 设备轨 |
 |---|---|---|
@@ -159,7 +159,7 @@
 
 `GET /events/postcard/my/?fingerprint=<hash>`
 
-**认证**：公开。按 `club_device` 设备号 + 指纹哈希 + 登录用户三轨并集归集当前活动下的登记单，`-created_at` 排序。返回 `{"results": [...]}`（不分页）；每条附 `access_token` 供本人轮询。
+**认证**：公开。按 `device_token` 设备号 + 指纹哈希 + 登录用户三轨并集归集当前活动下的登记单，`-created_at` 排序。返回 `{"results": [...]}`（不分页）；每条附 `access_token` 供本人轮询。
 
 ### 查询（登记码 / 姓名）
 
