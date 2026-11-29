@@ -4,6 +4,25 @@
 
 _（下个版本待归类；发版时整段移到版本小节下。）_
 
+## [1.3.0] - 2026-11-29
+
+### Added
+
+- **ui**: 生产页脚加测试环境入口，test 环境显示 TEST 横幅 (#401) (446bb24)
+- **routing**: 干净链接 302 到 hash 路由，未知路径仍 404 (aa2feab)
+- **test**: test 环境整栈容器化 + HTTP Basic，e2e 只在 main 收敛 (e23d70c)
+
+### Fixed
+
+- **api**: HTTP 非安全上下文下 device id 生成失败，所有请求发不出去 (#402) (0a46ca7)
+- **routing**: 移除 SPA catch-all，未知路径回归 404 (3db51f0)
+- **release**: 调试包剔除运行期媒体目录 (d0901fd)
+- **ci**: test-env 同步一并下发部署脚本 (7a02ba1)
+
+### Docs
+
+- **release**: 调试包命令补 --env-file (4421779)
+
 ## [1.2.2] - 2026-11-25
 
 ### Fixed
