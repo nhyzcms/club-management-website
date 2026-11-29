@@ -11,14 +11,12 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.test import RequestFactory, TestCase
 
+from .device_token import COOKIE_MAX_AGE as DEVICE_COOKIE_MAX_AGE
+from .device_token import COOKIE_NAME as DEVICE_COOKIE_NAME
+from .device_token import verify_cookie_value
 from .devices import is_valid_device_id, parse_device
-# 设备 Cookie 由多端登录（#188）统一下发，常量住在 utils
-from .utils import (
-    DEVICE_COOKIE_MAX_AGE,
-    DEVICE_COOKIE_NAME,
-    get_client_ip,
-    new_device_id,
-)
+from .testing import set_device_token
+from .utils import get_client_ip, new_device_id
 from .models import AccountDevice, LoginEvent
 
 
@@ -27,14 +25,15 @@ class DeviceCookieTests(TestCase):
         resp = self.client.get("/auth/csrf/")
         self.assertEqual(resp.status_code, 200)
         cookie = resp.cookies[DEVICE_COOKIE_NAME]
-        self.assertTrue(is_valid_device_id(cookie.value))
+        # Cookie 值是 <32hex>.<16hex hmac>，库里只存 id 部分
+        self.assertTrue(is_valid_device_id(verify_cookie_value(cookie.value)))
         self.assertTrue(cookie["httponly"])
         self.assertEqual(cookie["samesite"], "Lax")
         self.assertEqual(int(cookie["max-age"]), DEVICE_COOKIE_MAX_AGE)
 
     def test_existing_cookie_is_reused(self):
         fixed = new_device_id()
-        self.client.cookies[DEVICE_COOKIE_NAME] = fixed
+        set_device_token(self.client, fixed)
         resp = self.client.get("/auth/csrf/")
         self.assertNotIn(DEVICE_COOKIE_NAME, resp.cookies)
 
@@ -98,7 +97,7 @@ class LoginEventTests(TestCase):
 
     def _login(self, device_id=None, password="Passw0rd!2026", **meta):
         if device_id:
-            self.client.cookies[DEVICE_COOKIE_NAME] = device_id
+            set_device_token(self.client, device_id)
         payload = {"username": "dev_u", "password": password}
         return self.client.post(
             "/auth/login/", data=json.dumps(payload), content_type="application/json", **meta

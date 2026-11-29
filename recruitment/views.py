@@ -105,8 +105,11 @@ class JoinResponseView(ListCreateAPIView):
         user = request.user if request.user.is_authenticated else None
         device_id = device_id_from_request(request)
         if user is None:
-            if not device_id:
-                return Response({"detail": "缺少设备标识"}, status=status.HTTP_400_BAD_REQUEST)
+            # 同投票 / 作答：要求令牌已存在，不能用「本次新签发」的令牌刷次数。
+            if getattr(request, "device_token_issued", False):
+                return Response(
+                    {"detail": "请刷新页面后重试。"}, status=status.HTTP_400_BAD_REQUEST,
+                )
             count = questionnaire.responses.filter(
                 user__isnull=True, device_id=device_id,
             ).count()

@@ -24,6 +24,10 @@ from .policy import (
     DEFAULT_SURVEY_UPLOAD_DAILY_BYTES,
     DEFAULT_SURVEY_UPLOAD_PER_DEVICE_PER_HOUR,
     DEFAULT_SURVEY_UPLOAD_PER_IP_PER_HOUR,
+    DEFAULT_DEVICE_TOKEN_ISSUE_PER_IP_PER_DAY,
+    DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR,
+    DEFAULT_DEVICE_IP_HOP_PER_DAY,
+    DEFAULT_DEVICE_RISK_ENFORCE_ENABLED,
     DEFAULT_REGISTER_PER_IP_PER_DAY,
     DEFAULT_REGISTRATION_ENABLED,
     DEFAULT_RESEND_VERIFICATION_PER_IP_PER_HOUR,
@@ -442,7 +446,31 @@ class RateLimitPolicy(_SingletonPolicy):
         "问卷上传：每设备每小时次数",
         default=DEFAULT_SURVEY_UPLOAD_PER_DEVICE_PER_HOUR,
         validators=[MinValueValidator(1)],
-        help_text="按客户端 X-Device-Id 计数；未带设备号的请求只受 IP 维度约束。",
+        help_text="按统一 device_token 计数；无设备号的请求只受 IP 维度约束。",
+    )
+    # —— 设备令牌与风控（ADR-0047）——
+    device_token_issue_per_ip_per_day = models.PositiveIntegerField(
+        "设备令牌：每 IP 每日新签发数",
+        default=DEFAULT_DEVICE_TOKEN_ISSUE_PER_IP_PER_DAY,
+        validators=[MinValueValidator(1)],
+        help_text="超过后仍然签发，但会标记 over_limit 交业务层加严，不直接拒绝。",
+    )
+    new_token_burst_per_ip_per_hour = models.PositiveIntegerField(
+        "风控：每 IP 每小时新令牌爆发阈值",
+        default=DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR,
+        validators=[MinValueValidator(1)],
+        help_text="同 IP 每小时新签发数达到该值即标记 new_token_burst。",
+    )
+    device_ip_hop_per_day = models.PositiveIntegerField(
+        "风控：每令牌每日 IP 跳变阈值",
+        default=DEFAULT_DEVICE_IP_HOP_PER_DAY,
+        validators=[MinValueValidator(1)],
+        help_text="手机在校园 WiFi / 4G / 家庭 WiFi 间切换属正常，阈值应高于日常上限。",
+    )
+    device_risk_enforce_enabled = models.BooleanField(
+        "风控拦截开关",
+        default=DEFAULT_DEVICE_RISK_ENFORCE_ENABLED,
+        help_text="关闭时只记录风险标记、不拦截；观察期结束后再打开。",
     )
 
     class Meta:

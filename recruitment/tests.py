@@ -4,6 +4,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from activities.models import Questionnaire, QuestionnaireResponse
+from accounts.testing import device_cookie_header
 from recruitment.models import RecruitmentNotice
 
 
@@ -13,12 +14,12 @@ def _editor():
     return user
 
 
-DEVICE = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+DEVICE = "a" * 32
 
 
 class RecruitmentLandingTest(TestCase):
     def test_anon_reads_notice_and_schema(self):
-        resp = APIClient().get("/recruitment/", HTTP_X_DEVICE_ID=DEVICE)
+        resp = APIClient().get("/recruitment/", HTTP_COOKIE=device_cookie_header(DEVICE))
         self.assertEqual(resp.status_code, 200)
         self.assertIn("notice", resp.data)
         self.assertIn("schema", resp.data)
@@ -36,7 +37,7 @@ class NoticeAckGateTest(TestCase):
             "/recruitment/responses/",
             {"answers": {"grade": "高一"}, "notice_acknowledged": False},
             format="json",
-            HTTP_X_DEVICE_ID=DEVICE,
+            HTTP_COOKIE=device_cookie_header(DEVICE),
         )
         self.assertEqual(resp.status_code, 400)
 
@@ -45,7 +46,7 @@ class NoticeAckGateTest(TestCase):
             "/recruitment/responses/",
             {"answers": {"grade": "高一", "intro": "你好"}, "notice_acknowledged": True},
             format="json",
-            HTTP_X_DEVICE_ID=DEVICE,
+            HTTP_COOKIE=device_cookie_header(DEVICE),
         )
         self.assertEqual(resp.status_code, 201)
         self.assertTrue(resp.data["ok"])
@@ -58,9 +59,9 @@ class NoticeAckGateTest(TestCase):
         payload = {"answers": {"grade": "高一", "intro": "你好"}, "notice_acknowledged": True}
         client = APIClient()
         for i in range(5):
-            resp = client.post("/recruitment/responses/", payload, format="json", HTTP_X_DEVICE_ID=DEVICE)
+            resp = client.post("/recruitment/responses/", payload, format="json", HTTP_COOKIE=device_cookie_header(DEVICE))
             self.assertEqual(resp.status_code, 201, f"第 {i + 1} 次应成功")
-        again = client.post("/recruitment/responses/", payload, format="json", HTTP_X_DEVICE_ID=DEVICE)
+        again = client.post("/recruitment/responses/", payload, format="json", HTTP_COOKIE=device_cookie_header(DEVICE))
         self.assertEqual(again.status_code, 400)
         self.assertEqual(Questionnaire.get_join().responses.count(), 5)
 
@@ -80,13 +81,13 @@ class NoticeAckGateTest(TestCase):
         """landing 返回已提交次数与上限（前端据此显示提示与限流）。"""
         payload = {"answers": {"grade": "高一"}, "notice_acknowledged": True}
         client = APIClient()
-        client.post("/recruitment/responses/", payload, format="json", HTTP_X_DEVICE_ID=DEVICE)
-        resp = client.get("/recruitment/", HTTP_X_DEVICE_ID=DEVICE)
+        client.post("/recruitment/responses/", payload, format="json", HTTP_COOKIE=device_cookie_header(DEVICE))
+        resp = client.get("/recruitment/", HTTP_COOKIE=device_cookie_header(DEVICE))
         self.assertEqual(resp.data["responded_count"], 1)
         self.assertEqual(resp.data["max_submissions"], 5)
         self.assertTrue(resp.data["already_responded"])
 
-    def test_guest_missing_device_id_rejected(self):
+    def test_guest_without_stable_token_rejected(self):
         resp = APIClient().post(
             "/recruitment/responses/",
             {"answers": {"grade": "高一", "intro": "你好"}, "notice_acknowledged": True},
@@ -99,7 +100,7 @@ class NoticeAckGateTest(TestCase):
             "/recruitment/responses/",
             {"answers": {}, "notice_acknowledged": True},
             format="json",
-            HTTP_X_DEVICE_ID=DEVICE,
+            HTTP_COOKIE=device_cookie_header(DEVICE),
         )
         self.assertEqual(resp.status_code, 400)
 
@@ -157,7 +158,7 @@ class JoinAnswerThrottleTest(TestCase):
                 "/recruitment/responses/",
                 {"answers": {"grade": "高一"}, "notice_acknowledged": True},
                 format="json",
-                HTTP_X_DEVICE_ID=f"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeee{i:02d}",
+                HTTP_COOKIE=device_cookie_header(f"{'a' * 30}{i:02d}"),
                 REMOTE_ADDR="203.0.113.30",
             )
             self.assertIn(resp.status_code, (201, 400))
@@ -165,7 +166,7 @@ class JoinAnswerThrottleTest(TestCase):
             "/recruitment/responses/",
             {"answers": {"grade": "高一"}, "notice_acknowledged": True},
             format="json",
-            HTTP_X_DEVICE_ID="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeee99",
+            HTTP_COOKIE=device_cookie_header("a" * 30 + "99"),
             REMOTE_ADDR="203.0.113.30",
         )
         self.assertEqual(resp.status_code, 429)

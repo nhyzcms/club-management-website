@@ -136,7 +136,8 @@ def parse_device(ua: str, sec_ch_model: str = "", sec_ch_platform: str = "") -> 
 def get_or_create_device(user, request):
     """按 (user, device_id) 认设备；返回 (device | None, created)。
 
-    没有合法 ``club_device``（如脚本直连 API）时不建设备记录——设备 ID 只能由浏览器 cookie 提供。
+    设备号来自 ``DeviceTokenMiddleware``（ADR-0047），正常请求永远合法；这里的
+    校验只是防御性兜底（例如中间件被移除、或直接构造请求对象调用的测试）。
     """
     device_id = device_id_from_request(request)
     if not is_valid_device_id(device_id):

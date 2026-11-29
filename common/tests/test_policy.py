@@ -28,6 +28,7 @@ from common.models import (
     UploadPolicy,
 )
 from common.policy import (
+    SitePolicy,
     DEFAULT_AUTHCODE_REDEEM_PER_USER_PER_HOUR,
     DEFAULT_COMMENT_MAX_DEPTH,
     DEFAULT_FEEDBACK_ANON_PER_IP_PER_DAY,
@@ -180,15 +181,25 @@ class PolicyFieldOwnershipTest(TestCase):
             self.assertIn(f, names)
         self.assertNotIn("registration_enabled", names)
 
-    def test_all_twenty_nine_fields_are_covered_once(self):
-        """29 个字段一个不落、也不重复。漏一个会让它悄悄回到默认值。"""
+    def test_every_policy_field_is_owned_exactly_once(self):
+        """每个字段一个不落、也不重复，且与 ``SitePolicy`` 投影的键集完全一致。
+
+        漏一个会让它悄悄回到默认值；投影里有、表里没有（拼错名字）同样会
+        静默回落默认值——两种都在这条断言里。
+        """
         seen = []
         for model in POLICY_MODELS:
             for f in model._meta.get_fields():
                 if f.concrete and not f.auto_created and f.name != "id":
                     seen.append(f.name)
-        self.assertEqual(len(seen), 29, f"实际 {len(seen)} 个：{sorted(seen)}")
-        self.assertEqual(len(set(seen)), 29, "有字段被放进了两张表")
+        self.assertEqual(
+            len(seen), len(set(seen)), f"有字段被放进了两张表：{sorted(seen)}"
+        )
+        self.assertEqual(
+            set(seen),
+            set(SitePolicy.__dataclass_fields__),
+            "策略表字段与 SitePolicy 投影不一致",
+        )
 
 
 class PolicyAdminTest(TestCase):

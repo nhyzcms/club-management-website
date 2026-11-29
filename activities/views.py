@@ -304,6 +304,13 @@ class ActivityViewSet(viewsets.ModelViewSet):
         elif user is None:
             # 游客投票：设备号可轮换（ADR-0019），配置了 Turnstile 时逐票校验，
             # 把脚本刷票的成本抬到「每票解一次挑战」。
+            # 本次请求刚签发令牌 = 客户端没先加载页面（脚本直连 / 禁 Cookie）：
+            # 旧方案在这里报「缺少 X-Device-Id」，新方案等价地要求令牌已在上一
+            # 个响应里种下，否则每次换一个新令牌就能反复投。
+            if getattr(request, "device_token_issued", False):
+                return Response(
+                    {"detail": "请刷新页面后重试。"}, status=status.HTTP_400_BAD_REQUEST,
+                )
             token = request.data.get("turnstile_token") if hasattr(request.data, "get") else ""
             if not passes_turnstile(request, token or ""):
                 return turnstile_error_response(drf=True)
@@ -363,8 +370,13 @@ class ActivityViewSet(viewsets.ModelViewSet):
         user = request.user if request.user.is_authenticated else None
         device_id = device_id_from_request(request)
         if user is None:
-            if not device_id:
-                return Response({"detail": "缺少设备标识"}, status=status.HTTP_400_BAD_REQUEST)
+            # 本次请求刚签发令牌 = 客户端没先加载页面（脚本直连 / 禁 Cookie）。
+            # 旧方案在这里报「缺少 X-Device-Id」，新方案等价地要求令牌已在上一
+            # 个响应里种下，否则每次换一个令牌就能反复作答。
+            if getattr(request, "device_token_issued", False):
+                return Response(
+                    {"detail": "请刷新页面后重试。"}, status=status.HTTP_400_BAD_REQUEST,
+                )
             dedupe_key = f"q{questionnaire.pk}:d{device_id}"
         else:
             dedupe_key = f"q{questionnaire.pk}:u{user.pk}"
@@ -671,6 +683,10 @@ class ActivityViewSet(viewsets.ModelViewSet):
 
         类型判定与扩展名仍由服务端按真实内容决定，这一层不变。
         """
+        # 匿名可写端点：要求设备令牌已存在（同投票 / 作答），不能靠每次新签发的
+        # 令牌绕过节流配额。
+        if not request.user.is_authenticated and getattr(request, "device_token_issued", False):
+            return Response({"detail": "请刷新页面后重试。"}, status=status.HTTP_400_BAD_REQUEST)
         file = request.FILES.get("file")
         if not file:
             return Response({"detail": "请选择文件。"}, status=status.HTTP_400_BAD_REQUEST)
