@@ -110,3 +110,55 @@ class SurveyUploadDeviceThrottle(_SurveyUploadThrottle):
         if not device_id:
             return None
         return self.cache_format % {"scope": self.scope, "ident": device_id}
+
+
+class _SurveyRespondThrottle(SimpleRateThrottle):
+    """调研作答限流基类：对**所有**请求计数（含登录用户）。
+
+    「一人一份」由 ``QuestionnaireResponse.dedupe_key`` 唯一约束保证；这一层防的是
+    「换设备 / 换 IP 反复提交不同问卷」与「同一出口的脚本高频」——issue #377 的
+    第二半（第一半「``X-Device-Id`` 可伪造」已由统一 ``device_token`` 消除）。
+    """
+
+    scope = "survey_respond"
+
+    def get_cache_key(self, request, view):  # pragma: no cover - 子类实现
+        raise NotImplementedError
+
+    def throttle_failure(self):
+        wait = self.wait()
+        minutes = max(1, math.ceil(wait / 60))
+        raise Throttled(
+            wait=wait,
+            detail=f"作答请求过于频繁，请约 {minutes} 分钟后再试。",
+        )
+
+
+class SurveyRespondIPThrottle(_SurveyRespondThrottle):
+    """调研作答：每 IP 每小时 N 次（学校 NAT 整班同填时需调高）。"""
+
+    scope = "survey_respond_ip"
+
+    def get_rate(self):
+        return f"{get_policy().survey_respond_per_ip_per_hour}/hour"
+
+    def get_cache_key(self, request, view):
+        ip = client_ip_from_request(request)
+        if not ip:
+            return None
+        return self.cache_format % {"scope": self.scope, "ident": ip}
+
+
+class SurveyRespondDeviceThrottle(_SurveyRespondThrottle):
+    """调研作答：每设备每小时 N 次。无设备号时不计数（交给 IP 维度）。"""
+
+    scope = "survey_respond_device"
+
+    def get_rate(self):
+        return f"{get_policy().survey_respond_per_device_per_hour}/hour"
+
+    def get_cache_key(self, request, view):
+        device_id = device_id_from_request(request)
+        if not device_id:
+            return None
+        return self.cache_format % {"scope": self.scope, "ident": device_id}
