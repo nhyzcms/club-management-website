@@ -2430,3 +2430,56 @@ class ExpiredVerificationBallotQuorumTest(TestCase):
             self.client, "post", f"/activities/activities/{self.aid}/vote/",
             user, {"option_ids": [self.oa]},
         )
+
+class SurveyRespondThrottleTest(SurveyActivityTest):
+    """调研作答频控（issue #377 第二半）：IP 与设备双维，任一触发即 429。
+
+    反证：撤掉 ``ActivityViewSet.get_throttles`` 的 ``respond`` 分支 → 三条全变红。
+    """
+
+    def setUp(self):
+        super().setUp()
+        cache.clear()
+
+    def _public_survey(self):
+        created = self._create(self.author, audience="public")
+        self.assertEqual(created.status_code, 201, created.content)
+        return created.data["id"]
+
+    def _post(self, aid, device, ip):
+        self.client.force_authenticate(None)
+        return self.client.post(
+            f"/activities/activities/{aid}/respond/",
+            data=json.dumps({"answers": {"q1": "ok"}}),
+            content_type="application/json",
+            HTTP_COOKIE=device_cookie_header(device),
+            REMOTE_ADDR=ip,
+        )
+
+    def test_device_throttle_blocks_rotating_ips(self):
+        """换 IP 但同一设备 → 设备额度用完后 429。"""
+        set_policy(survey_respond_per_ip_per_hour=1000, survey_respond_per_device_per_hour=2)
+        aid = self._public_survey()
+        device = "c" * 32
+        for ip in ("10.0.0.1", "10.0.0.2"):
+            self.assertIn(self._post(aid, device, ip).status_code, (201, 400))
+        blocked = self._post(aid, device, "10.0.0.3")
+        self.assertEqual(blocked.status_code, 429, blocked.content)
+        self.assertIn("作答请求过于频繁", str(blocked.data["detail"]))
+
+    def test_ip_throttle_blocks_many_devices(self):
+        """换设备但同一 IP → IP 额度用完后 429。"""
+        set_policy(survey_respond_per_ip_per_hour=2, survey_respond_per_device_per_hour=1000)
+        aid = self._public_survey()
+        ip = "10.9.9.9"
+        for i in range(2):
+            self.assertIn(self._post(aid, f"{i:032d}", ip).status_code, (201, 400))
+        blocked = self._post(aid, "9" * 32, ip)
+        self.assertEqual(blocked.status_code, 429, blocked.content)
+
+    def test_within_quota_passes(self):
+        """额度内正常提交（默认 60/20 足够一个班）。"""
+        set_policy(survey_respond_per_ip_per_hour=60, survey_respond_per_device_per_hour=20)
+        aid = self._public_survey()
+        resp = self._post(aid, "e" * 32, "10.1.1.1")
+        self.assertEqual(resp.status_code, 201, resp.content)
