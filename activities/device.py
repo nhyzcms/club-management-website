@@ -1,25 +1,21 @@
-"""访客标识：设备标识（ADR 0014）与客户端 IP。
+"""访客标识：统一设备令牌（ADR-0047）与客户端 IP。
 
-浏览器没有稳定硬件 ID；门户生成 UUID 写入 localStorage，请求带 ``X-Device-Id``。
-未登录作答/投票按 (对象, 设备标识) 一人一份，防刷单/刷票；游客投票另记录 IP 备查。
+2026-11 起全站只有一个设备标识 ``device_token``：服务端签发、HMAC 签名、
+HttpOnly Cookie 承载，由 ``accounts.middleware.DeviceTokenMiddleware`` 在
+请求阶段挂到 ``request.device_token``。
+
+旧的 ``X-Device-Id``（前端 UUID）已弃用：它由客户端任意构造，脚本每次换一个
+就能绕开「一人一份」，而且 XSS 可读。新令牌的 HttpOnly 属性挡掉了后者；
+前者仍只能靠发号限流与 IP 维度压制。
 """
-import re
-
 from rest_framework.request import Request
 
-DEVICE_ID_HEADER = "HTTP_X_DEVICE_ID"
-DEVICE_ID_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
-    re.IGNORECASE,
-)
+from accounts.device_token import device_token_from_request
 
 
 def device_id_from_request(request: Request) -> str:
-    """读 ``X-Device-Id``；缺或非法返回空串。"""
-    raw = (request.META.get(DEVICE_ID_HEADER) or "").strip()
-    if not raw or not DEVICE_ID_RE.fullmatch(raw):
-        return ""
-    return raw.lower()
+    """当前请求的设备号（32 位 hex），永远非空。"""
+    return device_token_from_request(request)
 
 
 def client_ip_from_request(request: Request) -> str:

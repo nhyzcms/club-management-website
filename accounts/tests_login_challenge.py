@@ -7,7 +7,10 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from . import totp
-from .utils import DEVICE_COOKIE_NAME, new_device_id
+from .device_token import COOKIE_NAME as DEVICE_COOKIE_NAME
+from .device_token import verify_cookie_value
+from .testing import set_device_token
+from .utils import new_device_id
 from .models import AccountDevice, LoginChallenge, LoginEvent, RecoveryCode, TotpDevice
 
 
@@ -16,7 +19,7 @@ class LoginChallengeTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_user(username="ch_u", password="Passw0rd!2026")
         self.device_id = new_device_id()
-        self.client.cookies[DEVICE_COOKIE_NAME] = self.device_id
+        set_device_token(self.client, self.device_id)
         self.secret = totp.generate_secret()
         TotpDevice.objects.create(
             user=self.user,
@@ -46,7 +49,7 @@ class LoginChallengeTests(TestCase):
         self.assertEqual(LoginEvent.objects.get().status, "challenge")
 
     def test_login_without_device_cookie_still_challenges(self):
-        """S-1 回归：脚本直连不带 club_device Cookie，不得跳过二次验证。
+        """S-1 回归：脚本直连不带 device_token Cookie，不得跳过二次验证。
 
         反证：views.py 里把 `device is None or not device.is_trusted` 改回
         `device is not None and not device.is_trusted`，本条立即变红（返回 200）。
@@ -69,7 +72,7 @@ class LoginChallengeTests(TestCase):
         """无 Cookie 登录 → 挑战通过 → 设备记录补建并标记信任。"""
         self.client.cookies.pop(DEVICE_COOKIE_NAME, None)
         data = self._login().json()
-        issued = self.client.cookies[DEVICE_COOKIE_NAME].value
+        issued = verify_cookie_value(self.client.cookies[DEVICE_COOKIE_NAME].value)
         resp = self._verify(data["challenge"], method="totp", code=totp.code_at(self.secret))
         self.assertEqual(resp.status_code, 200, resp.content)
         device = AccountDevice.objects.get(user=self.user, device_id=issued)
@@ -128,7 +131,7 @@ class LoginChallengeTests(TestCase):
         self.assertIsNotNone(RecoveryCode.objects.get().used_at)
 
         # 同一张码不能再用：新挑战 + 再用 → 400
-        self.client.cookies[DEVICE_COOKIE_NAME] = new_device_id()
+        set_device_token(self.client, new_device_id())
         again = self._login().json()
         resp = self._verify(again["challenge"], method="recovery", code=codes[0])
         self.assertEqual(resp.status_code, 400)

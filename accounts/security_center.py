@@ -114,7 +114,9 @@ def security_overview_view(request):
     confirmed_totp = TotpDevice.objects.filter(user=user, confirmed_at__isnull=False).count()
     pending_totp = TotpDevice.objects.filter(user=user, confirmed_at__isnull=True).count()
     remaining_codes = RecoveryCode.objects.filter(user=user, used_at__isnull=True).count()
-    devices = AccountDevice.objects.filter(user=user, revoked_at__isnull=True)
+    devices = AccountDevice.objects.filter(
+        user=user, revoked_at__isnull=True, retired_at__isnull=True,
+    )
     session_keys = set(
         UserSession.objects.filter(user=user, revoked_at__isnull=True).values_list("device_id", flat=True)
     )
@@ -158,7 +160,9 @@ def devices_view(request):
         ).values_list("device_id", flat=True)
         if device_id
     }
-    devices = AccountDevice.objects.filter(user=request.user, revoked_at__isnull=True).order_by("-last_seen")
+    devices = AccountDevice.objects.filter(
+        user=request.user, revoked_at__isnull=True, retired_at__isnull=True,
+    ).order_by("-last_seen")
     active_sessions = UserSession.objects.filter(
         user=request.user, revoked_at__isnull=True
     ).count()

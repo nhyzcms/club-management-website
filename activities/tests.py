@@ -24,6 +24,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient, APIRequestFactory
 
 from accounts.test_helpers import grant_verification
+from accounts.testing import device_cookie_header, set_device_token
 from accounts.models import MemberIdentity
 from common.testing import set_policy
 from reviews.test_helpers import approve_activity
@@ -322,34 +323,38 @@ class SurveyUploadTest(_TempMediaMixin, TestCase):
         # 节流按 IP / 设备计数，缓存跨用例共享——不清会让前一个用例的额度
         # 算到后一个头上，症状是「第一条就 429」。
         cache.clear()
+        # 真实流程是先加载问卷页（响应种下 device_token）再上传；这里预置一个
+        # 令牌，否则请求会被「本次刚签发」的稳定性检查拒掉（那测的就不是类型了）。
+        self.api = APIClient()
+        set_device_token(self.api)
 
     def _file(self, name="a.png", content_type="image/png", data=None):
         return SimpleUploadedFile(name, data or PNG_BYTES, content_type=content_type)
 
     def _post(self, client=None, **extra):
-        return (client or APIClient()).post(self.URL, {"file": self._file()}, **extra)
+        return (client or self.api).post(self.URL, {"file": self._file()}, **extra)
 
     def test_guest_can_upload_image(self):
-        resp = APIClient().post("/activities/activities/survey_upload/", {"file": self._file()})
+        resp = self.api.post("/activities/activities/survey_upload/", {"file": self._file()})
         self.assertEqual(resp.status_code, 200)
         self.assertIn("url", resp.data)
 
     def test_guest_can_upload_pdf(self):
-        resp = APIClient().post(
+        resp = self.api.post(
             "/activities/activities/survey_upload/",
             {"file": self._file("a.pdf", "application/pdf", b"%PDF-1.4")},
         )
         self.assertEqual(resp.status_code, 200)
 
     def test_rejects_non_image_pdf(self):
-        resp = APIClient().post(
+        resp = self.api.post(
             "/activities/activities/survey_upload/",
             {"file": self._file("a.txt", "text/plain", b"hi")},
         )
         self.assertEqual(resp.status_code, 400)
 
     def test_rejects_missing_file(self):
-        resp = APIClient().post("/activities/activities/survey_upload/", {})
+        resp = self.api.post("/activities/activities/survey_upload/", {})
         self.assertEqual(resp.status_code, 400)
 
     def test_guest_html_disguised_as_image_rejected(self):
@@ -357,7 +362,7 @@ class SurveyUploadTest(_TempMediaMixin, TestCase):
 
         反证：把 survey_upload 的 Pillow 校验换成旧的 content_type 白名单，本条变红。
         """
-        resp = APIClient().post(
+        resp = self.api.post(
             "/activities/activities/survey_upload/",
             {"file": self._file("xss.html", "image/png", b"<html><script>alert(1)</script></html>")},
         )
@@ -369,7 +374,7 @@ class SurveyUploadTest(_TempMediaMixin, TestCase):
         文件名直接叫 .html 的情况在更前一层（upload_error 的扩展名黑名单）就被拒，
         见 attachments/tests.py::test_browser_executable_extensions_rejected。
         """
-        resp = APIClient().post(
+        resp = self.api.post(
             "/activities/activities/survey_upload/",
             {"file": self._file("looks-like.png", "text/plain")},
         )
@@ -378,7 +383,7 @@ class SurveyUploadTest(_TempMediaMixin, TestCase):
 
     def test_guest_html_filename_rejected(self):
         """文件名本身就是 .html：即使内容是真图片也直接拒（扩展名黑名单）。"""
-        resp = APIClient().post(
+        resp = self.api.post(
             "/activities/activities/survey_upload/",
             {"file": self._file("xss.html", "image/png")},
         )
@@ -399,6 +404,8 @@ class SurveyUploadHardeningTest(_TempMediaMixin, TestCase):
     def setUp(self):
         super().setUp()
         cache.clear()
+        self.api = APIClient()
+        set_device_token(self.api)
 
     def _file(self, name="a.png"):
         return SimpleUploadedFile(name, PNG_BYTES, content_type="image/png")
@@ -406,8 +413,8 @@ class SurveyUploadHardeningTest(_TempMediaMixin, TestCase):
     def _post(self, client=None, device=None, ip="127.0.0.1"):
         extra = {"REMOTE_ADDR": ip}
         if device:
-            extra["HTTP_X_DEVICE_ID"] = device
-        return (client or APIClient()).post(
+            extra["HTTP_COOKIE"] = device_cookie_header(device)
+        return (client or self.api).post(
             self.URL, {"file": self._file()}, **extra,
         )
 
@@ -418,14 +425,14 @@ class SurveyUploadHardeningTest(_TempMediaMixin, TestCase):
 
     def test_upload_writes_ledger_row(self):
         """每次落盘都写一行归属记录——配额、审计、回收全靠它。"""
-        resp = self._post(device="11111111-1111-4111-8111-111111111111")
+        resp = self._post(device="11111111111141118111111111111111")
         self.assertEqual(resp.status_code, 200, resp.content)
         row = SurveyUpload.objects.get()
         self.assertEqual(row.path, self._path_of(resp))
         self.assertEqual(row.size, len(PNG_BYTES))
         self.assertEqual(len(row.sha256), 64)
         self.assertIsNone(row.user_id)
-        self.assertEqual(row.device_id, "11111111-1111-4111-8111-111111111111")
+        self.assertEqual(row.device_id, "11111111111141118111111111111111")
         self.assertEqual(row.owner_ip, "127.0.0.1")
 
     def test_upload_ledger_records_user_when_logged_in(self):
@@ -452,7 +459,7 @@ class SurveyUploadHardeningTest(_TempMediaMixin, TestCase):
     def test_device_throttle_blocks_rotating_ips(self):
         """换 IP 但带同一设备号 → 仍被拦；设备号可伪造，所以这是第二道而非唯一一道。"""
         set_policy(survey_upload_per_ip_per_hour=1000, survey_upload_per_device_per_hour=2)
-        device = "22222222-2222-4222-8222-222222222222"
+        device = "22222222222242228222222222222222"
         for ip in ("10.0.0.1", "10.0.0.2"):
             resp = self._post(device=device, ip=ip)
             self.assertEqual(resp.status_code, 200, resp.content)
@@ -477,6 +484,7 @@ class SurveyUploadHardeningTest(_TempMediaMixin, TestCase):
 
     def test_sweep_removes_unreferenced_keeps_referenced(self):
         client = APIClient()
+        set_device_token(client)
         kept_path = self._path_of(self._post(client))
         orphan_path = self._path_of(self._post(client))
         questionnaire = Questionnaire.objects.create(kind=Questionnaire.KIND_SURVEY)
@@ -1559,11 +1567,11 @@ class SurveyActivityTest(TestCase):
         self.client.force_authenticate(None)
         return self.client.get(path)
 
-    def _guest_respond(self, aid, answers=None, device_id="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"):
+    def _guest_respond(self, aid, answers=None, device_id="aaaaaaaabbbb4ccc8dddeeeeeeeeeeee"):
         self.client.force_authenticate(None)
         extra = {}
         if device_id:
-            extra["HTTP_X_DEVICE_ID"] = device_id
+            extra["HTTP_COOKIE"] = device_cookie_header(device_id)
         return self.client.post(
             f"/activities/activities/{aid}/respond/",
             data=json.dumps({"answers": answers if answers is not None else {"q1": "ok"}}),
@@ -1676,7 +1684,7 @@ class SurveyActivityTest(TestCase):
 
     def test_guest_same_device_second_post_400(self):
         aid = self._create(self.author, audience="public").data["id"]
-        device = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        device = "aaaaaaaabbbb4ccc8dddeeeeeeeeeeee"
         self.assertEqual(self._guest_respond(aid, {"q1": "a"}, device).status_code, 201)
         again = self._guest_respond(aid, {"q1": "b"}, device)
         self.assertEqual(again.status_code, 400)
@@ -1685,8 +1693,8 @@ class SurveyActivityTest(TestCase):
 
     def test_guest_different_devices_each_once(self):
         aid = self._create(self.author, audience="public").data["id"]
-        self.assertEqual(self._guest_respond(aid, {"q1": "a"}, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee").status_code, 201)
-        self.assertEqual(self._guest_respond(aid, {"q1": "b"}, "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff").status_code, 201)
+        self.assertEqual(self._guest_respond(aid, {"q1": "a"}, "aaaaaaaabbbb4ccc8dddeeeeeeeeeeee").status_code, 201)
+        self.assertEqual(self._guest_respond(aid, {"q1": "b"}, "bbbbbbbbcccc4ddd8eeeffffffffffff").status_code, 201)
         q = Activity.objects.get(pk=aid).questionnaire
         self.assertEqual(QuestionnaireResponse.objects.filter(questionnaire=q, user__isnull=True).count(), 2)
 
@@ -1697,12 +1705,12 @@ class SurveyActivityTest(TestCase):
 
     def test_guest_my_response_follows_device(self):
         aid = self._create(self.author, audience="public").data["id"]
-        device = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        device = "aaaaaaaabbbb4ccc8dddeeeeeeeeeeee"
         self.assertEqual(self._guest_respond(aid, {"q1": "访客"}, device).status_code, 201)
         self.client.force_authenticate(None)
         retrieve = self.client.get(
             f"/activities/activities/{aid}/",
-            HTTP_X_DEVICE_ID=device,
+            HTTP_COOKIE=device_cookie_header(device),
         )
         self.assertEqual(retrieve.data["my_response"], {"q1": "访客"})
 
@@ -1868,8 +1876,8 @@ class SurveyResponsesViewTest(TestCase):
 class PublicVotingGuestTest(TestCase):
     """公开受众投票：游客按设备标识判重（记录 IP），成员行为不变。"""
 
-    DEV1 = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
-    DEV2 = "11111111-2222-4333-8444-555555555555"
+    DEV1 = "aaaaaaaabbbb4ccc8dddeeeeeeeeeeee"
+    DEV2 = "11111111222243338444555555555555"
 
     def setUp(self):
         self.author = grant_verification(User.objects.create_user(username="pauthor", password="x"))
@@ -1894,7 +1902,7 @@ class PublicVotingGuestTest(TestCase):
         self.client.force_authenticate(None)
         extra = {}
         if device is not None:
-            extra["HTTP_X_DEVICE_ID"] = device
+            extra["HTTP_COOKIE"] = device_cookie_header(device)
         if xff is not None:
             extra["HTTP_X_FORWARDED_FOR"] = xff
         return self.client.post(
@@ -1950,7 +1958,8 @@ class PublicVotingGuestTest(TestCase):
         a = self._create()
         resp = self._guest_vote(a.data["id"], [a.data["options"][0]["id"]])
         self.assertEqual(resp.status_code, 400)
-        self.assertEqual(resp.data["detail"], "缺少设备标识")
+        # 无 Cookie 的直连请求会由中间件当场签发令牌 → 视为「不稳定设备」拒绝
+        self.assertEqual(resp.data["detail"], "请刷新页面后重试。")
 
     def test_same_device_cannot_vote_twice(self):
         a = self._create()
@@ -1987,9 +1996,9 @@ class PublicVotingGuestTest(TestCase):
         aid, oid = a.data["id"], a.data["options"][0]["id"]
         self._guest_vote(aid, [oid], device=self.DEV1)
         self.client.force_authenticate(None)
-        r1 = self.client.get(f"/activities/activities/{aid}/", HTTP_X_DEVICE_ID=self.DEV1)
+        r1 = self.client.get(f"/activities/activities/{aid}/", HTTP_COOKIE=device_cookie_header(self.DEV1))
         self.assertEqual(r1.data["my_selections"], [oid])
-        r2 = self.client.get(f"/activities/activities/{aid}/", HTTP_X_DEVICE_ID=self.DEV2)
+        r2 = self.client.get(f"/activities/activities/{aid}/", HTTP_COOKIE=device_cookie_header(self.DEV2))
         self.assertIsNone(r2.data["my_selections"])
 
     def test_guest_ballot_listed_with_null_voter(self):
@@ -2059,7 +2068,7 @@ class PublicVotingGuestTest(TestCase):
 class PublicExhibitionGuestVoteTest(TestCase):
     """公开展示（启用投票）：游客可对展品投票。"""
 
-    DEV1 = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    DEV1 = "aaaaaaaabbbb4ccc8dddeeeeeeeeeeee"
 
     def setUp(self):
         self.curator = grant_verification(User.objects.create_user(username="xcurator", password="x"))
@@ -2086,7 +2095,7 @@ class PublicExhibitionGuestVoteTest(TestCase):
         resp = self.client.post(
             f"/activities/activities/{aid}/vote/",
             data=json.dumps({"option_ids": [oid]}),
-            content_type="application/json", HTTP_X_DEVICE_ID=self.DEV1,
+            content_type="application/json", HTTP_COOKIE=device_cookie_header(self.DEV1),
         )
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["my_selections"], [oid])
@@ -2315,7 +2324,7 @@ class PublicVoteThrottleTest(TestCase):
     反证：去掉 ``vote`` 上的 ``throttle_classes``，第三条用例变红（200）。
     """
 
-    DEF_DEV = "aaaaaaaa-bbbb-4ccc-8ddd-{:012d}"
+    DEF_DEV = "aaaaaaaabbbb4ccc8ddd{:012d}"
 
     def setUp(self):
         cache.clear()
@@ -2340,7 +2349,7 @@ class PublicVoteThrottleTest(TestCase):
             f"/activities/activities/{self.act.pk}/vote/",
             data=json.dumps({"option_ids": [self.opt.pk]}),
             content_type="application/json",
-            HTTP_X_DEVICE_ID=self.DEF_DEV.format(dev_seq),
+            HTTP_COOKIE=device_cookie_header(self.DEF_DEV.format(dev_seq)),
             HTTP_X_FORWARDED_FOR=ip,
         )
 

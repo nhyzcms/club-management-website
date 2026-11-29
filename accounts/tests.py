@@ -1,5 +1,4 @@
 import json
-import uuid
 from common.targets import target_of
 from datetime import timedelta
 from django.test import TestCase, Client, RequestFactory, override_settings
@@ -7,7 +6,10 @@ from django.contrib.auth.models import Group, User
 from django.utils import timezone
 from . import stepup
 from .models import UserSession
-from .utils import DEVICE_COOKIE_NAME, get_client_ip, parse_user_agent, record_user_session
+from .device_token import COOKIE_NAME as DEVICE_COOKIE_NAME
+from .device_token import verify_cookie_value
+from .testing import set_device_token
+from .utils import get_client_ip, new_device_id, parse_user_agent, record_user_session
 
 
 class LoginViewTest(TestCase):
@@ -311,7 +313,7 @@ class UserSessionModelTest(TestCase):
     def test_create_session_defaults(self):
         s = UserSession.objects.create(user=self.user, session_key="abc")
         self.assertTrue(s.is_active)
-        # B6：设备展示信息在 AccountDevice 上；没有 club_device cookie 的会话不关联设备
+        # B6：设备展示信息在 AccountDevice 上；没有 device_token 的会话不关联设备
         self.assertIsNone(s.account_device)
 
     def test_str_contains_username(self):
@@ -366,9 +368,10 @@ class RecordUserSessionTest(TestCase):
             REMOTE_ADDR="9.9.9.9",
             HTTP_USER_AGENT="Mozilla/5.0 (Windows NT 10.0) Chrome/120.0",
         )
-        # B6：设备记录由 club_device cookie 触发。默认每次不同——否则多设备用例
+        # B6：设备记录由 device_token 触发。默认每次不同——否则多设备用例
         # 会全被认成同一台，触发「同设备重登让位」而不是「名额顶替」。
-        req.COOKIES[DEVICE_COOKIE_NAME] = device_id or uuid.uuid4().hex
+        # RequestFactory 直连不经过中间件，手动挂上令牌。
+        req.device_token = device_id or new_device_id()
         return req
 
     def test_creates_online_row(self):
@@ -413,8 +416,9 @@ class RecordUserSessionTest(TestCase):
         self.assertTrue(UserSession.objects.get(session_key="keyA").is_active)
 
     def test_same_device_relogin_reuses_its_slot(self):
-        # 同一台设备（相同 club_device Cookie）重新登录：旧会话让位，不额外占名额。
-        req = self.factory.get("/", HTTP_COOKIE="club_device=dev-1")
+        # 同一台设备（相同 device_token）重新登录：旧会话让位，不额外占名额。
+        req = self.factory.get("/")
+        req.device_token = "dev-1"
         record_user_session(req, self.user, "keyA")
         record_user_session(req, self.user, "keyB")
         active = list(
@@ -450,8 +454,8 @@ class LoginSignalIntegrationTest(TestCase):
 
     def test_login_records_device_info(self):
         c = Client()
-        # B6：设备信息挂在 AccountDevice 上，由 club_device cookie 触发创建
-        c.cookies[DEVICE_COOKIE_NAME] = "b" * 32
+        # B6：设备信息挂在 AccountDevice 上，由 device_token 触发创建
+        set_device_token(c, "b" * 32)
         c.post(
             "/auth/login/",
             data=json.dumps({"username": "u", "password": "secret123"}),
@@ -485,8 +489,8 @@ class MultiDeviceSessionMiddlewareTest(TestCase):
 
     def _login(self, ua=DESKTOP_UA):
         c = Client()
-        # B6：设备记录由 club_device cookie 触发，每次登录用新设备 ID
-        c.cookies[DEVICE_COOKIE_NAME] = uuid.uuid4().hex
+        # B6：设备记录由 device_token 触发，每次登录用新设备 ID
+        set_device_token(c)
         resp = c.post(
             "/auth/login/",
             data=json.dumps({"username": "u", "password": "secret123"}),
@@ -627,8 +631,9 @@ class MultiDeviceSessionMiddlewareTest(TestCase):
     def test_device_cookie_issued_and_reused(self):
         c = Client()
         resp = c.get("/auth/csrf/")  # 任意匿名响应都会下发设备 Cookie
-        self.assertIn("club_device", resp.cookies)
-        cookie = resp.cookies["club_device"].value
+        self.assertIn(DEVICE_COOKIE_NAME, resp.cookies)
+        cookie = resp.cookies[DEVICE_COOKIE_NAME].value
+        token_id = verify_cookie_value(cookie)
         self._login()  # 另一台设备，确保不影响下面的断言
         UserSession.objects.all().delete()
         c.post(
@@ -638,7 +643,7 @@ class MultiDeviceSessionMiddlewareTest(TestCase):
             HTTP_USER_AGENT=self.DESKTOP_UA,
         )
         first = UserSession.objects.get(user=self.user, revoked_at__isnull=True)
-        self.assertEqual(first.device_id, cookie)
+        self.assertEqual(first.device_id, token_id)
         # 同一设备重新登录 → 仍然只占一个名额
         c.post(
             "/auth/login/",
@@ -740,8 +745,8 @@ class SessionsViewTest(TestCase):
 
     def _login(self):
         c = Client()
-        # B6：设备记录由 club_device cookie 触发
-        c.cookies[DEVICE_COOKIE_NAME] = uuid.uuid4().hex
+        # B6：设备记录由 device_token 触发
+        set_device_token(c)
         c.post(
             "/auth/login/",
             data=json.dumps({"username": "testuser", "password": "secret123"}),

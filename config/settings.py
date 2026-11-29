@@ -103,6 +103,11 @@ SITE_ENV = os.environ.get("SITE_ENV", "production").strip().lower() or "producti
 # 测试运行没有 .env 也要能起：仅测试期允许公开占位密钥（测试库每次清空）。
 SECRET_KEY = _secret_key(os.environ.get("SECRET_KEY"), debug=DEBUG or TESTING)
 
+# 设备令牌签名密钥（ADR-0047）。独立于 SECRET_KEY：轮换 SECRET_KEY 不会让所有
+# 设备令牌失效（后者只影响会话与 signing 临时凭证）。留空时由
+# ``accounts/device_token.py`` 从 SECRET_KEY 派生作回退——生产应显式配置。
+DEVICE_TOKEN_SIGNING_KEY = (os.environ.get("DEVICE_TOKEN_SIGNING_KEY") or "").strip()
+
 ALLOWED_HOSTS = _parse_allowed_hosts(os.environ.get("ALLOWED_HOSTS", ""))
 
 
@@ -147,7 +152,6 @@ MIDDLEWARE = [
     'common.middleware.MaintenanceModeMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
-    # 设备 ID（cookie ncdid）：只发牌，不判信任；须早于 AuthenticationMiddleware。
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.locale.LocaleMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -159,6 +163,9 @@ MIDDLEWARE = [
     'accounts.middleware.ValidityEnforcementMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    # 统一设备令牌（ADR-0047）：请求阶段挂 request.device_token，响应阶段发 Cookie。
+    # 须早于 MultiDeviceSessionMiddleware（后者要读它）。
+    'accounts.middleware.DeviceTokenMiddleware',
     'accounts.middleware.MultiDeviceSessionMiddleware',
     'accounts.middleware.LoginThrottleMiddleware',
     # tus 数字头格式闸门：须早于 TusMiddleware（后者裸 int()，畸形值即 500，审计 #273）。
@@ -300,10 +307,7 @@ CORS_ALLOWED_ORIGINS = [
     "http://127.0.0.1:3000",
 ]
 CORS_ALLOW_CREDENTIALS = True
-CORS_ALLOW_HEADERS = (
-    *default_headers,
-    "x-device-id",
-)
+CORS_ALLOW_HEADERS = default_headers
 
 # Django default is DENY, which makes Chrome render same-origin admin preview
 # iframes as "127.0.0.1 refused to connect". SAMEORIGIN still blocks third-party
