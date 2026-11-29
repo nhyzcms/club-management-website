@@ -642,6 +642,9 @@ class AccountDevice(models.Model):
     last_country = models.CharField("最近国家/地区", max_length=64, blank=True, default="")
     trusted_at = models.DateTimeField("通过二次验证的时间", null=True, blank=True)
     revoked_at = models.DateTimeField("撤销时间", null=True, blank=True)
+    #: 旧标识体系退役（ADR-0047）：该行对应 ``club_device`` 时代的设备号，与新
+    #: ``device_token`` 无法对应。行保留做审计，但设备列表 / 信任判定只看未退役的。
+    retired_at = models.DateTimeField("标识退役时间", null=True, blank=True)
 
     class Meta:
         verbose_name = "账号设备"
@@ -657,7 +660,11 @@ class AccountDevice(models.Model):
 
     @property
     def is_trusted(self) -> bool:
-        return self.trusted_at is not None and self.revoked_at is None
+        return (
+            self.trusted_at is not None
+            and self.revoked_at is None
+            and self.retired_at is None
+        )
 
 
 class LoginEvent(models.Model):
@@ -843,7 +850,7 @@ class UserSession(models.Model):
         blank=True,
         on_delete=models.SET_NULL,
         related_name="sessions",
-        help_text="无 club_device cookie 的会话（脚本直连 API）为空。",
+        help_text="无设备令牌的会话为空（正常请求由 DeviceTokenMiddleware 保证有值）。",
     )
     created_at = models.DateTimeField(auto_now_add=True)
     last_seen_at = models.DateTimeField(null=True, blank=True)
@@ -864,6 +871,43 @@ class UserSession(models.Model):
     def is_active(self):
         """是否仍保持登录态（``revoked_at`` 为空的派生值，不落库）。"""
         return self.revoked_at is None
+
+
+class DeviceToken(models.Model):
+    """设备令牌签发台账（ADR-0047）。
+
+    只记**签发**，不记每次请求——活跃度走缓存，避免每请求一次 UPDATE。
+    ``token_id`` 与 ``AccountDevice.device_id`` / ``UserSession.device_id`` 同值
+    （32 位 hex），但**不做外键**：设备记录可能被用户删除，台账要留审计。
+
+    这张表回答两个问题：这个令牌什么时候、从哪个 IP 发的；它是不是在某个 IP
+    的日配额已经用完之后才发出来的（``over_limit``）。
+    """
+
+    token_id = models.CharField("令牌 ID", max_length=32, unique=True)
+    issued_at = models.DateTimeField("签发时间", auto_now_add=True, db_index=True)
+    issued_ip = models.GenericIPAddressField("签发 IP", null=True, blank=True)
+    #: UA 摘要（SHA-256 前 32 位），不存原文：够识别「同一 UA 批量发号」，不扩大隐私面。
+    issued_ua_hash = models.CharField("UA 摘要", max_length=64, blank=True, default="")
+    over_limit = models.BooleanField(
+        "签发时已超配额", default=False,
+        help_text="该 IP 当日的发号配额已用完，仍然签发但交业务层加严。",
+    )
+    risk_flags = models.JSONField("风险标记", default=dict, blank=True)
+    last_seen_at = models.DateTimeField("最后活跃", null=True, blank=True)
+    revoked_at = models.DateTimeField("封禁时间", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "设备令牌"
+        verbose_name_plural = "设备令牌"
+        ordering = ["-issued_at", "-id"]
+        indexes = [
+            models.Index(fields=["issued_ip", "issued_at"], name="device_token_ip_idx"),
+            models.Index(fields=["over_limit"], name="device_token_over_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.token_id[:8]} @ {self.issued_at:%Y-%m-%d %H:%M}"
 
 
 class AuthCode(models.Model):

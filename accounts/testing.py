@@ -75,3 +75,42 @@ def _drop_cache(user):
         return
     for name in ("identity_record", "lifecycle", "profile"):
         cache.pop(name, None)
+
+
+# ---------------------------------------------------------------------------
+# 设备令牌（ADR-0047）
+# ---------------------------------------------------------------------------
+
+
+def device_cookie_value(token_id: str) -> str:
+    """把裸令牌 id 变成可直接塞进 Cookie 的合法值（带 HMAC 签名）。"""
+    from .device_token import build_cookie_value
+
+    return build_cookie_value(token_id)
+
+
+def set_device_token(client, token_id=None) -> str:
+    """给 Django / DRF 测试客户端设置一个合法 ``device_token`` Cookie。
+
+    返回实际使用的 token id。测试里想表达「同一台设备」就传同一个 id，
+    「换一台设备」就传新的——不要手写 Cookie 值，签名会过期。
+    """
+    from .device_token import COOKIE_NAME, new_token_id
+
+    token_id = token_id or new_token_id()
+    client.cookies[COOKIE_NAME] = device_cookie_value(token_id)
+    return token_id
+
+
+def device_cookie_kwarg(token_id: str) -> dict:
+    """给 ``Client(...)`` / ``get(...)`` 的 kwargs 用：``HTTP_COOKIE=device_cookie_kwarg(x)``。"""
+    from .device_token import COOKIE_NAME
+
+    return {f"{COOKIE_NAME}": device_cookie_value(token_id)}
+
+
+def device_cookie_header(token_id: str) -> str:
+    """``HTTP_COOKIE`` 的值（单条）。用于一次性请求，不污染 client 的 cookie jar。"""
+    from .device_token import COOKIE_NAME
+
+    return f"{COOKIE_NAME}={device_cookie_value(token_id)}"
