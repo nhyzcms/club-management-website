@@ -67,6 +67,8 @@ from .permissions import (
 from .serializers import ActivityDetailSerializer, ActivityListSerializer
 from .throttles import (
     PublicVoteThrottle,
+    SurveyRespondDeviceThrottle,
+    SurveyRespondIPThrottle,
     SurveyUploadDeviceThrottle,
     SurveyUploadIPThrottle,
 )
@@ -175,13 +177,18 @@ class ActivityViewSet(viewsets.ModelViewSet):
         return ActivityDetailSerializer
 
     def get_throttles(self):
-        """问卷文件题上传：IP + 设备双维限流（审计 #271）。
+        """按动作挂限流。
 
-        其余动作沿用默认（空）——投票的限流挂在 action 自己的
-        ``throttle_classes`` 上。
+        - ``survey_upload``：IP + 设备双维（审计 #271）。
+        - ``respond``：IP + 设备双维（issue #377）——去重靠 ``dedupe_key`` 唯一
+          约束，这一层防「换设备 / 换 IP 反复提交不同问卷」与脚本高频。
+        - 其余动作沿用默认（空）；投票的限流挂在 action 自己的
+          ``throttle_classes`` 上。
         """
         if self.action == "survey_upload":
             return [SurveyUploadIPThrottle(), SurveyUploadDeviceThrottle()]
+        if self.action == "respond":
+            return [SurveyRespondIPThrottle(), SurveyRespondDeviceThrottle()]
         return super().get_throttles()
 
     def get_permissions(self):
