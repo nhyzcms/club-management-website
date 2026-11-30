@@ -112,6 +112,8 @@ frontend/
 
 全部在 `src/App.tsx` 声明（`HashRouter`）。所有页面组件一律 `React.lazy(() => import(...))` 懒加载，统一 `Suspense` 兜底（渲染「加载中...」）。「登录守卫」列 ✅ 表示路由元素外包 `ProtectedRoute`（未登录时打开登录弹窗并渲染空）。绝大多数页面经 `AppShell`（详情页经等价的 `PageChrome`，embed 模式下跳过全站外壳）包裹。
 
+**服务端路由**：HashRouter 的站内路径都在 `#` 之后，服务端只认四个入口——`/`、`/index`、`/index.html`（后两者 302 回 `/`）。`config/urls.py` 的 `SPA_PATH_PREFIXES` 白名单把 `/news/123` 这类站内干净链接 **302 到 `/#/news/123`**（query 原样保留）；白名单之外一律 Django 404——**没有 catch-all**，拼错的 URL 不会变成「200 + 首页」的软 404。新增站内一级页面要同时改 `SPA_PATH_PREFIXES` 与 `App.tsx` 的 Route。
+
 | 路径 | 页面（文件） | 登录守卫 | 说明 |
 |------|--------------|:---:|------|
 | `/` | `HomePage` |  | 首页；`HomeRoute` 对手机 UA 渲染 `<Navigate to="/m" replace />` |
@@ -369,7 +371,8 @@ Django admin 用 iframe 内嵌 SPA 页面（如审核对象预览 `/#/news/5?emb
 - **命名与组织**：页面 `pages/*Page.tsx`（PascalCase 组件）；共享组件 `components/`（按域分子目录）；API 模块导出 `xxxApi` 对象、端点路径带尾斜杠；类型集中在 `types/<domain>.ts`；纯逻辑放 `utils/` 或域目录（如 `examBoard/validate.ts`、`examBoard/prefs.ts` 独立于 React，便于单测与复用）。
 - **样式**：不用 CSS 框架；共享设计层 `cobalt.css` 提供 `.cs` reset 与 token，业务样式就近 import（组件专属 CSS 与组件同目录；跨页域样式放 `styles/`）。移动版样式类前缀 `m-`，移动页统一 `import "../styles/mobile.css"`。
 - **数据访问**：组件不直接 `fetch`，一律经 `api/` 模块；错误展示优先按 `err.apiError.kind` 分支 + `humanizeApiError`（登录弹窗内的登录专用英文串例外，走 `LOGIN_ERROR_ZH` 映射）。
-- **路由**：新页面在 `App.tsx` 声明并 lazily import；需要登录的包 `ProtectedRoute`；新增后端 API 前缀时同步在 `config/urls.py` 的 catch-all 排除清单与 `webpack.config.js` 的 `devServer.proxy` 两处登记（否则前端路径会被 SPA 捕获 / 开发态 404）。站内导航用 `navigate`/`NavLink`/`Link`，跳 `/admin/` 或外链用 `window.location.href`。
+- **路由**：新页面在 `App.tsx` 声明并 lazily import；需要登录的包 `ProtectedRoute`；站内一级页面前缀同步在 `config/urls.py` 的 `SPA_PATH_PREFIXES` 白名单登记（干净链接 302 到 `/#/…`；白名单外 404，没有 catch-all），新增后端 API 前缀时在 `webpack.config.js` 的 `devServer.proxy` 登记（开发态直连）。站内导航用 `navigate`/`NavLink`/`Link`，跳 `/admin/` 或外链用 `window.location.href`。
+- **环境标识**：`SITE_ENV=test` 时 `TestEnvBanner` 在页面顶部常驻 TEST 横幅（由 `/version/` 的 `environment` 字段驱动）；生产页脚版本条有「测试环境」入口（仅 production 显示）。环境标识走运行时，不写进构建期常量。
 - **页面元信息**：各页在 `useEffect` 里设置 `document.title`（如「待办 · 传媒社」）；列表页优先 `Pagination` + `usePagedList`（数据量小、需一次拉全的列表在 api 模块里逐页拉全亦可）。
 - **组件外壳**：页面默认套 `AppShell`（详情页用 `PageChrome`，等价但在 `?embed=1` 时跳过）；确需独立布局的页面（任务表单、考试看板、移动版）自持布局根类，并在本文件「路由与页面」的布局例外中登记。
 - **兼容与类型**：`strict` TypeScript；跨模块的响应形状允许先 `as Promise<T>` 收口，再在 `types/` 中补精确类型；不新增未使用的依赖，第三方库的使用方式（懒加载、按需注入）以现有模块为范本。

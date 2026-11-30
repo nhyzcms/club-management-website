@@ -17,6 +17,7 @@
 | 变量 | 用途 | 必填 | 默认 / 示例 |
 |---|---|---|---|
 | `SECRET_KEY` | Django 签名密钥（session cookie、密码重置 token 等） | 生产必填 | 空。留空且 `DEBUG` 开时回退 `settings.py` 里的公开占位；`DJANGO_DEBUG=0` 且留空则 **拒绝启动**（`ImproperlyConfigured`） |
+| `DEVICE_TOKEN_SIGNING_KEY` | 统一设备令牌（`device_token`）的 HMAC 签名密钥（[ADR-0047](adr/0047-unified-device-token.md)） | 生产建议显式配置 | 空 = 从 `SECRET_KEY` 派生（仅作回退）。与 `SECRET_KEY` 分开轮换，不会让所有设备令牌失效 |
 | `DJANGO_DEBUG` | 调试模式开关 | 否 | `0`（关）。只有显式写 `1/true/yes/on`（不区分大小写）才开；留空 / 无法识别一律按关。本地开发在 `.env` 里改 `1` |
 | `ALLOWED_HOSTS` | 允许的 Host 头，逗号分隔 | 生产必填 | 空 → `[]`（本地由 DEBUG 兜底）。示例：`media-club.example.com,api.example.com` |
 | `FRONTEND_URL` | 前端来源，用于拼接发给用户的邮件链接（邮箱认证、密码重置） | 生产建议填 | `http://localhost:3000`。示例：`https://media-club.example.com` |
@@ -52,6 +53,8 @@
 | `LOGIN_CHALLENGE` | `config/settings.py` | 陌生设备二次验证开关；`=0` 关闭挑战（设备与登录事件照常记录，应急回滚用）。默认开启；`manage.py test` 下自动关闭 |
 | `IP2REGION_DB` | `config/settings.py` | 离线 IP 库路径；默认 `<项目>/data/ip2region_v4.xdb`。文件缺失 / 损坏 / 依赖缺失时静默降级为只记 IP |
 | `AMAP_KEY` | `frontend/webpack.config.js`（**构建期**） | 高德地图 JS API key；`AMAP_KEY=… npm run build` 经 `DefinePlugin` 注入。未设置时登录记录页降级为城市文字 |
+| `SITE_ENV` | `config/settings.py` | 环境标识，`production`（缺省）/ `test`；`test` 时前端顶部显示 **TEST 横幅**，并经 `GET /version/` 的 `environment` 字段下发。不要写进构建期常量——生产与 test 跑同一镜像 |
+| `TEST_BASIC_AUTH_USER` / `TEST_BASIC_AUTH_PASSWORD` | `common/middleware.py: BasicAuthGateMiddleware` | test 环境整站 HTTP Basic 凭据；**两项都配置才启用**，生产不配即 no-op（只配一半也按未启用）。`/healthz/` 豁免。凭据只放服务器 `/opt/club-test/.env` |
 
 ## 二、Django settings（`config/settings.py`）
 
@@ -89,6 +92,7 @@ news, reviews, tutorials, recruitment, attachments, rest_framework_tus
 
 | 中间件 | 说明 |
 |---|---|
+| `common.middleware.BasicAuthGateMiddleware` | test 环境整站 HTTP Basic 闸门；只在 `TEST_BASIC_AUTH_USER` / `TEST_BASIC_AUTH_PASSWORD` 都配置时启用，生产 no-op；`/healthz/` 豁免。放在最前，连维护页 / 静态 / 媒体一起挡 |
 | `common.middleware.MaintenanceModeMiddleware` | 维护旗标 `run/MAINTENANCE` 存在时返回 503 HTML；不碰 DB / session，**必须**先于 Session/CSRF/Tus |
 | `django.middleware.security.SecurityMiddleware` | HSTS 等安全头 |
 | `django.contrib.sessions.middleware.SessionMiddleware` | Session 认证基础 |
@@ -101,6 +105,7 @@ news, reviews, tutorials, recruitment, attachments, rest_framework_tus
 | `accounts.middleware.ValidityEnforcementMiddleware` | 身份有效期惰性执行（响应后、按会话节流 300 秒；须在 AuthenticationMiddleware 之后） |
 | `django.contrib.messages.middleware.MessageMiddleware` | |
 | `django.middleware.clickjacking.XFrameOptionsMiddleware` | |
+| `accounts.middleware.DeviceTokenMiddleware` | 统一设备令牌（`device_token`，ADR-0047）：请求阶段挂 `request.device_token`、响应阶段种 HttpOnly Cookie；须早于 `MultiDeviceSessionMiddleware`（后者读它） |
 | `accounts.middleware.MultiDeviceSessionMiddleware` | 多端登录（最多 3 台设备，ADR-0028）；内容协商：浏览器导航给 HTML 下线页，SPA/API 给 JSON 契约 |
 | `accounts.middleware.LoginThrottleMiddleware` | 登录失败限流（额度来自站点策略） |
 | `attachments.middleware.TusHeaderValidationMiddleware` | tus 数字头格式闸门：`Upload-Length` / `Upload-Offset` 必须是非负十进制整数（≤20 位），畸形值直接 400；**必须早于 `TusMiddleware`**（后者裸 `int()`，畸形值即 500，审计 #273） |
@@ -202,6 +207,8 @@ B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy
 | `stepup_email_per_ip_per_hour` | `10` | 安全验证邮箱验证码每小时上限（按 IP） |
 | `survey_upload_per_ip_per_hour` | `20` | 问卷文件题上传：每 IP 每小时次数（匿名端点，登录用户也计数） |
 | `survey_upload_per_device_per_hour` | `20` | 问卷文件题上传：每设备（`device_token`）每小时次数 |
+| `survey_respond_per_ip_per_hour` | `60` | 调研作答：每 IP 每小时次数（登录用户也计数；学校 NAT 整班同填时需调高） |
+| `survey_respond_per_device_per_hour` | `20` | 调研作答：每设备（`device_token`）每小时次数（防换设备轮询不同问卷） |
 | `device_token_issue_per_ip_per_day` | `10` | 设备令牌：每 IP 每日新签发上限；超限仍签发但标 `over_limit` |
 | `new_token_burst_per_ip_per_hour` | `5` | 风控：同 IP 每小时新令牌数达到该值即标 `new_token_burst` |
 | `device_ip_hop_per_day` | `15` | 风控：同令牌每天 IP 跳变数超过该值即标 `ip_hop` |
@@ -247,7 +254,7 @@ B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy
 | `devServer.historyApiFallback.index` | `/static/index.html` | SPA 兜底 |
 | `devServer.proxy` | 两条规则 | WebSocket：`/ws/messaging`、`/ws/exam-board`（`ws: true`）；HTTP：`/auth`、`/admin`、`/media`、`/tasks`、`/messaging`、`/news`、`/attachments`、`/uploads`、`/activities`、`/reviews`、`/about`、`/exam_board`、`/tutorials`、`/recruitment`、`/site-policy` —— 目标均为 `http://localhost:8000` |
 
-**环境差异如何抹平**：webpack 配置里**没有** `DefinePlugin`，`frontend/src/` 里也**没有**任何 `process.env` 读取。开发态与生产态的差异全部靠两点消化：① 所有请求走相对路径 + `/static/`、`/media/` 前缀；② 开发态由 `devServer.proxy` 把后端前缀转发到 `:8000`，生产态由 nginx / Django 直接服务同一批路径。因此新增后端 API 前缀时，`devServer.proxy` 的清单与 `config/urls.py` 的 catch-all 排除清单必须**两处同步登记**。
+**环境差异如何抹平**：webpack 配置里**没有** `DefinePlugin`，`frontend/src/` 里也**没有**任何 `process.env` 读取。开发态与生产态的差异全部靠两点消化：① 所有请求走相对路径 + `/static/`、`/media/` 前缀；② 开发态由 `devServer.proxy` 把后端前缀转发到 `:8000`，生产态由 nginx / Django 直接服务同一批路径。因此新增后端 API 前缀时要在 `devServer.proxy` 登记；`config/urls.py` 已**没有** catch-all，API 前缀不会被 SPA 吞掉（站内一级页面另见 `SPA_PATH_PREFIXES` 白名单）。
 
 ### 4.3 构建产物与断言
 

@@ -214,7 +214,7 @@ sudo ./scripts/install-docker-host.sh --yes --deploy-key-file /root/deploy.pub
 sudo ./scripts/install-docker-host.sh --yes --cutover sha-<要上线的 sha>
 ```
 
-切流会先 `stop` + `disable` 旧的 `club.service`（旧 unit 与容器抢同一个 unix socket），再拉起容器。旧的裸机安装路径（`scripts/install.sh`）仍保留在仓库里；每个版本发布时 Release 会附一份 `club-<sha>.tar.gz` + `.sha256`（供裸机 / 离线安装），但生产现行路径是容器。
+切流会先 `stop` + `disable` 旧的 `club.service`（旧 unit 与容器抢同一个 unix socket），再拉起容器。旧的裸机安装路径（`scripts/install.sh`）仍保留在仓库里；每个版本发布时 Release 会附一份 `club-<sha>.tar.gz` + `.sha256`（供裸机 / 离线安装）与 `club-<version>-debug.tar.gz`（源码 + 便携 test 编排），但生产现行路径是容器。
 
 ### 3.2 CI 侧凭据
 
@@ -239,6 +239,7 @@ sudo -u clubdeploy /opt/club/scripts/deploy.sh now <记下的 tag>  # 用同一�
 | 变量 | 用途 | 生产 |
 |---|---|---|
 | `SECRET_KEY` | Django 签名密钥 | **必填**；`DJANGO_DEBUG=0` 且留空时进程拒绝启动（`ImproperlyConfigured`） |
+| `DEVICE_TOKEN_SIGNING_KEY` | 统一设备令牌的 HMAC 签名密钥（ADR-0047） | 建议显式配置；留空从 `SECRET_KEY` 派生（仅回退）。与 `SECRET_KEY` 分开轮换不会让全部设备令牌失效 |
 | `DJANGO_DEBUG` | 调试开关 | 设 `0`（`.env` 由部署时填写 / 从旧部署沿用） |
 | `ALLOWED_HOSTS` | 允许的 Host，逗号分隔 | **必填**（同上） |
 | `FRONTEND_URL` | 邮件链接来源 | 建议填站点域名 |
@@ -396,15 +397,18 @@ tag / Release / Milestone 都不会自动发生——用 `gh workflow run releas
 
 合并 PR 到 `main` 之后，流水线自动执行三步：
 
-1. **CI** — 四道闸：`backend` / `frontend` / `frontend-test` / `e2e`。`e2e` 在 push `main` /
-   `develop`、目标为 `main` 的 PR、`ci:full` 标签、以及涉前端的 PR→`develop` 时真跑；
-   其余 PR 走 no-op（job 仍报 success，避免必需检查停在 skipped）。
+1. **CI** — `source-guard`（`main` 只收 `release/*` / `hotfix/*` 来源的 PR）+ 四道测试闸：
+   `backend` / `frontend` / `frontend-test` / `e2e`。`e2e` **只在 PR→`main`
+   与 push `main` 真跑**；其余（PR→`develop`、push `develop`、`ci:full` 标签）走 no-op
+   （job 仍报 success，避免必需检查停在 skipped）。develop 的集成验证交给预演环境（§6.7）。
 2. **Image** — 多阶段构建镜像，跑冒烟（布局守卫 / `migrate` / `/site-policy/` 返回 JSON /
    SPA 入口含 `id="root"`），推 `ghcr.io/nhyzcms/club-management-website:sha-<sha>` 与 `:latest`。
 3. **Deploy** — 通过 SSH 执行 `deploy.sh stage sha-<sha>`，**只拉镜像并登记，不切换**。
 
 若这次提交正是版本发布（HEAD 带 `v*` tag），还会多一步：`ci.yml` 的 `release` job 打包
 `club-<sha>.tar.gz` + `.sha256` 并挂到该版本 Release（每个版本一份；非版本提交只留一个 90 天的 workflow artifact）。
+`release.yml` 另给同一个 Release 附一份 `club-<version>-debug.tar.gz` 调试包（源码 + 便携 test 编排；
+打包失败为 `continue-on-error`，看该步骤日志与 job summary）。
 
 服务器上的 `club-deploy.timer` 每 5 分钟 tick 一次，只有落在窗口内才真正应用：
 
@@ -478,6 +482,7 @@ token——权限不足时会得到 `manifest 403` / `pull denied`。
 
 ```bash
 curl -s https://<站点>/version/ | python3 -m json.tool     # 线上实际版本（channel / commit）
+curl -fsS https://<站点>/healthz/                          # 进程探活：只回 {"status":"ok"}，不查库
 sudo -u clubdeploy /opt/club/scripts/deploy.sh status
 sudo docker ps                                            # club-app 是否 healthy
 sudo docker logs club-app --tail 100                       # 应用日志
@@ -490,19 +495,40 @@ sudo journalctl -u club-deploy.timer -n 50 --no-pager      # 定时器
 
 ### 6.7 预演环境（test）
 
-在合并进 `main` 之前点一遍真实页面，用容器化预演环境，不另开分支。它跑的是 `develop` 的镜像，
-数据面与生产隔离（库 `club_test`、Redis db 1、`/opt/club-test/{data,staticfiles,run}`）。
+在合并进 `main` 之前点一遍真实页面。它**自动跟 `develop`**：push `develop` 后
+`.github/workflows/test-env.yml` 把 `develop` 合并进长期部署分支 `test-env`、构建
+`:test-<sha12>` 镜像、同步编排到服务器并部署（默认关闭，仓库变量 `TEST_ENV_ENABLED=true`
+才跑；开关顺序必须是「先合并应用层闸门 → 再建 `test-env` 分支 → 配服务器 → 最后开变量」）。
+
+**结构**：应用 + PostgreSQL + Redis **全部在独立 compose 项目 `club-test` 里**（bridge 网络，
+只发布 `52603`），不碰宿主机的 PG / pgbouncer / Redis / nginx，数据在 `/opt/club-test/`
+（`data/`、`staticfiles/`、`pgdata/`）。`DEBUG=1` 由 compose 强制；因为错误页会带 traceback
+与 settings 片段，访问控制放在应用层：整站 HTTP Basic（`common.middleware.BasicAuthGateMiddleware`，
+仅 `TEST_BASIC_AUTH_USER` / `TEST_BASIC_AUTH_PASSWORD` 都配置时启用，生产不配即 no-op），
+`/healthz/` 豁免给容器探活。凭据只在服务器 `/opt/club-test/.env`，不进仓库。
+`SITE_ENV=test` 让页面顶部常驻 **TEST 横幅**；生产页脚的版本条另有「测试环境」入口。
+
+**服务器运维**（`test-env` 分支的 `deploy/test/` 是这套环境的唯一真源）：
 
 ```bash
-sudo scripts/test-env.sh init              # 一次性：建目录 / 派生 .env / 建 club_test 库 / 装 nginx 站点
-sudo scripts/test-env.sh up sha-<sha>      # 拉起某个 develop 提交的镜像
-ssh -N -L 8080:127.0.0.1:8080 nhyz-prod    # 另开终端；浏览器 http://127.0.0.1:8080/
-sudo scripts/test-env.sh status|logs|down  # down 停掉保数据；reset --yes 停掉并清空
+sudo -u clubdeploy /opt/club-test/scripts/deploy.sh status         # last-good / 容器 / 探活
+sudo -u clubdeploy /opt/club-test/scripts/deploy.sh logs           # 跟日志
+sudo -u clubdeploy /opt/club-test/scripts/deploy.sh deploy test-<sha12>   # 手动部署（排查用）
+sudo -u clubdeploy /opt/club-test/scripts/deploy.sh down           # 停栈，数据保留
 ```
 
-容器绑 `127.0.0.1:18080`，nginx 在 `127.0.0.1:8080` 反代，**不进安全组、不需要证书**——
-该环境 `DJANGO_DEBUG=1`，debug 页会带 traceback 与 settings 片段，只应通过 SSH 隧道访问。
-已知取舍与四个踩过的坑见 `deploy/README.md` 与 `CONTRIBUTING.md`。
+部署失败会自动回滚到 `/opt/club-test/.last-good` 的上一版。首次搭建、隔离面与冲突处理见
+[`test-env` 分支的 `deploy/test/README.md`](https://github.com/nhyzcms/club-management-website/blob/test-env/deploy/test/README.md)（main 上的 `deploy/README.md` 有摘要）。
+`test-env` 只放 `deploy/test/`，**不要往里提交功能代码**；它也不承载测试代码——
+测试文件跟功能代码一起进 `main`。
+
+**本地复现**：版本 Release 附 `club-<version>-debug.tar.gz`（源码 + 便携 test 编排）。
+解压后先删运行期目录（`media/ private_media/ data/ staticfiles/ backups/ run/ db.sqlite3 pgdata/`），
+再 `cp deploy/test/.env.example .env` 填 `SECRET_KEY` / `DB_PASSWORD` / Basic 凭据；
+便携 compose 的命令**必须带 `--env-file .env`**（compose 只在编排文件所在目录找 `.env`）。
+
+> 这是 `DEBUG=1` 的环境：Basic 只决定「谁能看」，**HTTP 明文不加密凭据**；只给内部测试用，
+> 别放真实敏感数据。`e2e` 只在 PR→`main` / push `main` 真跑，develop 的集成验证就靠这套环境。
 
 ## 7. 备份与恢复
 
@@ -655,7 +681,7 @@ sudo journalctl -u club-deploy.timer -f    # 定时器 tick 日志
 sudo tail -f /var/log/nginx/error.log      # Nginx 错误
 ```
 
-建议关注：容器健康（`sudo docker ps --filter name=club-app` / `deploy.sh status`）、`run/applied-release` 是否与预期版本一致、`backups/db/` 占用与快照新鲜度、登录失败与限流命中、磁盘余量、`/admin/` 操作记录。
+建议关注：容器健康（`sudo docker ps --filter name=club-app` / `deploy.sh status`）、`/healthz/` 探活、`run/applied-release` 是否与预期版本一致、`backups/db/` 占用与快照新鲜度、登录失败与限流命中、磁盘余量、`/admin/` 操作记录。
 
 ## 10. 发布前 / 定期检查清单
 
@@ -665,6 +691,7 @@ sudo tail -f /var/log/nginx/error.log      # Nginx 错误
 - [ ] `ALLOWED_HOSTS` 含真实域名（含即将启用的新域名）
 - [ ] Nginx 上游为 HTTP/1.1 + `Upgrade` / `Connection`；有 TLS 的 443 块同样具备
 - [ ] `deploy.sh status` 正常（容器 healthy、无异常待发布）
+- [ ] `/healthz/` 返回 `{"status": "ok"}`
 - [ ] 镜像冒烟通过（CI 已断言 SPA 入口含 `id="root"`、`/site-policy/` 返回 JSON）
 - [ ] 关键页面可开；登录后 `/ws/messaging/` 能握手；教室看板 `/ws/exam-board/` 能连
 

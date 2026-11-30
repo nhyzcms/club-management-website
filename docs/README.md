@@ -75,7 +75,7 @@
 
 ### 设计记录与方案
 
-- [ADR（架构决策记录）](adr/) —— 0001–0029、0041–0046，重要决策的来龙去脉
+- [ADR（架构决策记录）](adr/) —— 0001–0029、0041–0047，重要决策的来龙去脉
 - [实施方案（plans）](plans/) —— 大功能的权威方案与交接文档（含进度看板）；当前：[明信片互寄](plans/postcard-exchange.md)（已交付）
 - [AI 协作约定](agents/) —— issue 流程、triage 标签、领域文档约定
 - 领域术语：[CONTEXT.md](https://github.com/nhyzcms/club-management-website/blob/main/CONTEXT.md)

@@ -252,7 +252,7 @@ reviews/      统一审核队列（六张桌）
 tasks/        任务与标签
 tutorials/    教程
 frontend/     React SPA（src/ · e2e/ · dist/）
-scripts/      install.sh / install-docker-host.sh / deploy.sh / test-env.sh / release_notes.py
+scripts/      install.sh / install-docker-host.sh / deploy.sh / pack-release.sh / pack-debug.sh / release_notes.py
 ```
 
 更细的目录说明与开发命令见 [快速开始](getting-started.md)。

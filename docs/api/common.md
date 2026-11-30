@@ -18,11 +18,18 @@
 | 方法 | 路径 | 认证 | 权限 | 说明 |
 |---|---|---|---|---|
 | GET | `/site-policy/` | 公开 | — | 站点策略公开子集（allowlist）+ Turnstile 公开字段 |
+| GET | `/healthz/` | 公开 | — | 进程探活：不查库、不读 session，只回 `{"status": "ok"}`；test 环境的 Basic 闸门豁免 |
 | GET | `/version/` | 公开 | — | 运行版本快照（镜像内 `build_info.json`；本地回落到源码版本） |
 | GET | `/changelog/` | 公开 | — | 当前版本的发行说明（前端更新弹窗数据源） |
 | GET | `/file/{path}` | 公开 | — | `media/file/` 目录静态服务 |
 
 ## 端点详情
+
+### 探活
+
+`GET /healthz/`
+
+只证明「进程能响应」，**不暴露版本、依赖状态或任何配置**（容器 / 反代探活用）。test 环境整站套 HTTP Basic 时它是唯一豁免路径——healthcheck 命令拿不到用户密码。
 
 ### 站点策略快照
 
@@ -100,11 +107,12 @@ curl -I http://localhost:8000/file/ClassIsland快速使用指南.pdf
   "commits_since_tag": 0,
   "built_at": "2026-11-21T05:25:00Z",
   "built_by": "allenjin-login",
-  "source": "build_info.json"
+  "source": "build_info.json",
+  "environment": "production"
 }
 ```
 
-`channel` 只有两个值：`release`（tag 构建，或提交本身改了 `pyproject.toml` 的 `version`）与 `dev`（其余分支构建，版本形如 `1.1.0-dev.3.g3e698c6`）。本地源码运行时 `source` 为 `pyproject`，版本取自已安装包元数据；`/version/` 与容器内 `python manage.py version [--json]` 同源。
+`channel` 只有两个值：`release`（tag 构建，或提交本身改了 `pyproject.toml` 的 `version`）与 `dev`（其余分支构建，版本形如 `1.1.0-dev.3.g3e698c6`）。本地源码运行时 `source` 为 `pyproject`，版本取自已安装包元数据；`/version/` 与容器内 `python manage.py version [--json]` 同源。`environment` 由运行时 `settings.SITE_ENV` 注入（`production` / `test`，不写进 `build_info.json`——生产与 test 跑同一镜像），前端据此显示 TEST 横幅。
 
 ### 发行说明
 
@@ -155,7 +163,7 @@ curl -I http://localhost:8000/file/ClassIsland快速使用指南.pdf
 生产升级不再由应用进程完成。`common/updater.py` / `scripts/updater.py` 与 `UpdaterPolicy` 表已于 2026-11-21 彻底删除（迁移 `common/0023`），应用内没有任何自动更新路径。
 
 - **构建**：`image.yml` 在 push `main` / `develop` 或手动 dispatch 时构建镜像、跑冒烟（布局守卫 / `migrate` / `/site-policy/` 返回 JSON / `/changelog/` 内容一致 / SPA 入口含 `id="root"`），推 `ghcr.io/nhyzcms/club-management-website:sha-<sha>` 与 `:latest`（手动 dispatch 也推，供发布收尾补镜像）；`release.yml` 另给镜像补 `vX.Y.Z` tag。
-- **版本发布**：`release.yml` 在 `main` 上版本变化时打 tag、建 Release、滚动 Milestone；`ci.yml` 的 `release` job 在该提交带 `v*` tag 时把 `club-<sha>.tar.gz` + `.sha256` 挂到对应 Release（每个版本一份，供裸机 / 离线安装）。合并后若一条 check-run 都没有，用 `gh workflow run release.yml --ref main -f finish=1` 补收尾、再 `gh workflow run image.yml --ref main` 补镜像。
+- **版本发布**：`release.yml` 在 `main` 上版本变化时打 tag、建 Release、滚动 Milestone，并附 `club-<version>-debug.tar.gz` 调试包（源码 + 便携 test 编排）；`ci.yml` 的 `release` job 在该提交带 `v*` tag 时把 `club-<sha>.tar.gz` + `.sha256` 挂到对应 Release（每个版本一份，供裸机 / 离线安装）。合并后若一条 check-run 都没有，用 `gh workflow run release.yml --ref main -f finish=1` 补收尾、再 `gh workflow run image.yml --ref main` 补镜像。
 - **版本可见性**：判断「部署到底生效没」看 `/version/` 的 `base_version` 是否等于刚发布的 `vX.Y.Z`（`commits_since_tag` = 发布之后又进了几个提交）。`channel=release` 只表示这次构建的正是 tag 或改版本号的那次提交；发布之后 `main` 上还有 hotfix / 回流提交，所以**线上常见 `channel=dev`**，不能拿它当「还没切」的判据。
 - **登记**：`deploy.yml` 只在 `main` 的 Image 成功后 SSH 执行 `deploy.sh stage`——只拉镜像并写 `run/pending-release`，不切换。
 - **切换**：服务器上的 `club-deploy.timer` 每 5 分钟 tick，落窗口（默认 `[01:00, 03:00)` Asia/Shanghai，由 `.env` 的 `CLUB_DEPLOY_WINDOW_START/END` / `CLUB_DEPLOY_TZ` 控制）时 `apply`：`pg_dump`（直连 5432，不走 pgbouncer 6432）→ `migrate` → `collectstatic` → 重建容器 → 健康检查（失败自动回滚到上一 tag）。
@@ -180,7 +188,7 @@ curl -I http://localhost:8000/file/ClassIsland快速使用指南.pdf
 |---|---|
 | 快照读取与默认值 | `common/policy.py`（`get_policy` / `SitePolicy` / `invalidate_policy_cache` / `format_byte_cap`） |
 | 四张单例策略表与 admin 编辑 | `common/models.py`（`AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy`）、`common/admin.py` |
-| 公开视图 | `common/views.py`（`SitePolicyView`） |
+| 公开视图 | `common/views.py`（`SitePolicyView` / `VersionView` / `ChangelogView` / `healthz`） |
 | 维护拦截与旗标 | `common/middleware.py`、`common/maintenance.py`、`common/management/commands/maintenance.py` |
 | 版本快照 | `common/version.py`、`common/management/commands/version.py`、`scripts/gen-build-info.sh` |
 | 发行说明 | `common/changelog.py` / `common/changelog_parse.py`、`scripts/gen_changelog.py` |

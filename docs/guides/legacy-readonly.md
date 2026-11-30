@@ -75,4 +75,4 @@ uv run python manage.py test legacy
 3. 模板 `legacy/templates/legacy/<name>.html` + `legacy/urls.py` 加一行；导航在 `base.html`。
 4. `legacy/tests.py` 至少三条：公开内容出现 / 非公开内容不出现 / 响应头与无 Cookie。
 
-`legacy` app 没有模型与迁移，注册只需 `INSTALLED_APPS` 加 `legacy` 与 `config/urls.py` 挂载；它不能漏进 SPA catch-all 的排除清单。仓库内的实现笔记见 [legacy/README.md](https://github.com/nhyzcms/club-management-website/blob/main/legacy/README.md)。
+`legacy` app 没有模型与迁移，注册只需 `INSTALLED_APPS` 加 `legacy` 与 `config/urls.py` 挂载（**必须排在 SPA 入口之前**；服务端只认白名单前缀，没有 catch-all 可吞）。仓库内的实现笔记见 [legacy/README.md](https://github.com/nhyzcms/club-management-website/blob/main/legacy/README.md)。

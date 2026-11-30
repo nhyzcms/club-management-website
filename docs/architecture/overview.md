@@ -23,17 +23,19 @@
    ├─ HTTP：中间件链 → URLconf → 视图（DRF ViewSet / 函数视图）
    │        → 权限与可见性判定 → ORM（SQLite / PostgreSQL）→ JSON 响应
    ├─ WebSocket：AuthMiddlewareStack → consumer（messaging / exam_board）
-   └─ 其它路径：回落到 index.html（前端 HashRouter 自行路由）
+   └─ SPA：`/` 与 `/index(.html)` 直出入口页；站内一级前缀的干净链接 302 到 `/#/…`；其余路径 404
 ```
 
 ### 中间件链（顺序即行为）
 
-1. `MaintenanceModeMiddleware` —— 维护旗标；开启时全站 503，不触达数据库与会话
-2. Django 标准件：安全 → 会话 → CORS → Locale → Common → CSRF → 认证 → Messages → X-Frame-Options
-3. `PasswordChangeRequiredMiddleware` —— 管理员重置密码后的强制改密闸门（只放行改密 / 自身状态 / 登出 / 静态资源）
-4. `MultiDeviceSessionMiddleware` —— 多端登录：最多 3 台设备同时在线，第 4 台顶掉最久未活动的那台（[ADR-0028](../adr/0028-multi-device-login.md)）
-5. `LoginThrottleMiddleware` —— 登录保护与节流
-6. `TusMiddleware` —— TUS 可续传上传的请求头解析
+1. `BasicAuthGateMiddleware`（仅 test 环境；`TEST_BASIC_AUTH_USER` / `TEST_BASIC_AUTH_PASSWORD` 都配置才启用，生产 no-op；`/healthz/` 豁免）
+2. `MaintenanceModeMiddleware` —— 维护旗标；开启时全站 503，不触达数据库与会话
+3. Django 标准件：安全 → 会话 → CORS → Locale → Common → CSRF → 认证 → Messages → X-Frame-Options
+4. `PasswordChangeRequiredMiddleware` —— 管理员重置密码后的强制改密闸门（只放行改密 / 自身状态 / 登出 / 静态资源）
+5. `DeviceTokenMiddleware` —— 统一设备令牌：请求阶段挂 `request.device_token`，响应阶段种 HttpOnly Cookie（[ADR-0047](../adr/0047-unified-device-token.md)）
+6. `MultiDeviceSessionMiddleware` —— 多端登录：最多 3 台设备同时在线，第 4 台顶掉最久未活动的那台（[ADR-0028](../adr/0028-multi-device-login.md)）
+7. `LoginThrottleMiddleware` —— 登录保护与节流
+8. `TusMiddleware` —— TUS 可续传上传的请求头解析
 
 `/legacy` 与 `/legacy/**`（`accounts/middleware.py:is_legacy_readonly_path()`，含无尾斜杠 301 的那一跳）整段跳过 `MultiDeviceSessionMiddleware`、`PasswordChangeRequiredMiddleware`、`ValidityEnforcementMiddleware`：旧浏览器只读版承诺「不读 Cookie、不写 Cookie、不碰 session」，响应不带 `Set-Cookie`，共享缓存才可能命中（见 [旧浏览器精简版](../guides/legacy-readonly.md)）。
 
@@ -44,7 +46,7 @@
 | 挂载 | 内容 | 文档 |
 |---|---|---|
 | `/admin/` | Django Admin 管理后台 | [管理后台指南](../operations/admin-guide.md) |
-| `/site-policy/` `/version/` `/changelog/` | 站点策略公开投影、运行版本与发行说明 | [common](../api/common.md) |
+| `/site-policy/` `/version/` `/changelog/` `/healthz/` | 站点策略公开投影、运行版本与发行说明、进程探活 | [common](../api/common.md) |
 | `/auth/` | 账号、登录、认证、资料 | [accounts](../api/accounts.md) |
 | `/tasks/` `/messaging/` `/activities/` `/events/` `/exam_board/` `/news/` `/reviews/` `/about/` `/tutorials/` `/recruitment/` `/attachments/` | 各业务模块 API | 各模块文档 |
 | `/uploads/` | TUS 断点续传端点 | [attachments](../api/attachments.md) |

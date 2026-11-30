@@ -97,12 +97,12 @@ npm run build
 
 ## 协作流程（分支与 PR）
 
-- **`main`**：生产分支。只接受 PR，要求四道必需检查（`backend` / `frontend` / `frontend-test` / `e2e`）全绿 + 1 人 review；不能直推，也不能自己批准自己的 PR。
-- **`develop`**：集成分支。`feat/*` / `fix/*` 从 `develop` 拉出，合入 `develop` 只要求 CI 绿、不要求 review；真正的评审发生在 `develop` → `main`，一次审完全部。
-- **`fix/*` 急修**可从 `main` 拉出、直接对 `main` 开 PR——仍要过完整 CI + review（目标为 `main` 的 PR 必跑 e2e，不因「急」跳过）。
-- **不建 `test` 分支**：测试文件跟功能代码一起进 `main`；预演用容器环境（`sudo scripts/test-env.sh up sha-<sha>`，经 SSH 隧道访问，详见[部署指南](operations/deployment.md)），不要另开分支。
+- **`main`**：生产分支。只接受 `release/*` / `hotfix/*` 来源的 PR，要求五道必需检查（`source-guard` / `backend` / `frontend` / `frontend-test` / `e2e`）全绿 + 1 人 review；不能直推，也不能自己批准自己的 PR。功能改动先合 `develop`，发布时从 `develop` 切 `release/*`。
+- **`develop`**：集成分支。`feat/*` / `fix/*` 从 `develop` 拉出，合入 `develop` 只要求 CI 绿、不要求 review；真正的评审发生在发布 PR（`release/*` → `main`），一次审完全部。`main` 合完由 `release.yml` 的 back-merge job 自动开 `main → develop` 回流 PR。
+- **`hotfix/*` 急修**可从 `main` 拉出、直接对 `main` 开 PR——仍要过完整 CI + review（目标为 `main` 的 PR 必跑 e2e，不因「急」跳过）；合完必须回流 `develop`（`release.yml` 的 back-merge job 自动开 PR）。
+- **测试代码不单独开分支**：测试文件跟功能代码一起进 `main`——只活在分支上的测试会让 `main` 的 CI 跑空集并报绿。**`test-env` 是部署分支**（只放 `deploy/test/` 的 compose / 脚本，不承载业务代码）：push `develop` 后由 `test-env.yml` 自动合并并部署预演环境，详见[部署指南 §6.7](operations/deployment.md#67-预演环境test)。
 - 文档改动提交到 `documentation` 分支（`main` 上出现 `docs/` 会被 `docs-guard` 拦下）；PR 预览图放 `assets/pr-previews`。
-- 合并用 merge commit（不用 squash），合并后分支自动删除；发版后把 `main` 合回 `develop`。
+- 合并用 merge commit（不用 squash），合并后短命分支自动删除；发版后由 `release.yml` 的 back-merge 自动开 `main → develop` 回流 PR。
 
 ## 运行测试
 
@@ -133,10 +133,11 @@ cd frontend
 npm test            # 一次性运行（vitest run）
 npm run test:watch  # 监视模式
 ```
-CI 配置见 `.github/workflows/`：`ci.yml`（测试）、`image.yml`（镜像）、`deploy.yml`（登记部署）、`release.yml`（SemVer 发布）。`ci.yml` 在 push 到 `main` / `develop`、以及目标为这两个分支的 PR 上运行：
+CI 配置见 `.github/workflows/`：`ci.yml`（测试）、`image.yml`（镜像）、`deploy.yml`（登记部署）、`test-env.yml`（预演环境）、`release.yml`（SemVer 发布）。`ci.yml` 在 push 到 `main` / `develop`、以及目标为这两个分支的 PR 上运行：
 
 | Job | 触发 | 步骤 |
 |---|---|---|
+| `source-guard` | 目标为 `main` 的 PR | 只放行 `release/*` / `hotfix/*` 来源；其余分支直接 fail（功能改动先合 `develop`） |
 | `docs-guard` | push 到 `main` / 目标为 `main` 的 PR | 断言 `main` 不含 `docs/`——文档在独立的 `documentation` 分支维护 |
 | `backend` | push main / develop、任意 PR | `astral-sh/setup-uv`（python 3.14）→ `uv sync --frozen` → `uv run python manage.py test` |
 | `frontend` | 同上 | Node 22 → `npm ci && npm run build`（工作目录 `frontend`）→ 断言 `frontend/dist/surveyjs/survey.core.min.js` 存在 → 上传 `frontend-dist` artifact（保留 1 天） |
@@ -144,9 +145,9 @@ CI 配置见 `.github/workflows/`：`ci.yml`（测试）、`image.yml`（镜像�
 | `e2e` | 见下 | 复用 `frontend-dist` artifact + `uv sync` → 安装 chromium → `npx playwright test`（自动起独立库与服务）；上传 `playwright-report`（含 trace 回放，保留 7 天） |
 | `release` | push 到 `main` | 打包 `club-<sha>.tar.gz` + `.sha256`；仅当该提交带 `v*` tag 时作为资产挂到对应 Release（每个版本一份），否则只留 90 天 workflow artifact |
 
-`e2e` 的闸门在 **step 层**（job 总会启动并报 success，避免必需检查停在 skipped）：**push 到 `main`、push 到 `develop`、PR 带 `ci:full` 标签、目标为 `main` 的 PR（发布 / 急修，无条件真跑）**。目标为 `develop` 的 PR 仅在改动涉及 `frontend/` 时真跑；改登录 / 路由 / 上传 / 审核台 / 问卷这类跨页流程时，请在 PR 上打 `ci:full`。
+`e2e` 的闸门在 **step 层**（job 总会启动并报 success，避免必需检查停在 skipped）：**只有 PR→`main` 与 push `main` 真跑**。其余（PR→`develop`、push `develop`、`ci:full` 标签）一律 no-op（约 8 秒仍报 success）——develop 的集成验证交给预演环境（`test-env.yml`），不再每次推 develop 都烧一遍浏览器全量。**必需检查 + 条件闸门 = 假保护**：改闸门后先列清「哪些 PR 目标 / 分支会落到 else」，再对照 ruleset 的必需检查清单，差额就是空闸门。
 
-镜像与部署是独立工作流：`image.yml` 在 push `main` / `develop` 或手动 dispatch 时构建镜像并推 `ghcr.io`（develop 的镜像供预演环境拉取；dispatch 也推，供发布收尾补镜像）；`deploy.yml` 只在 `main` 的 Image 成功后执行 `deploy.sh stage` 登记，真正的切换在夜间窗口内；版本与发行说明走 `release.yml`（`GET /version/` / `GET /changelog/`，合并后没触发 workflow 时用 `-f finish=1` 补收尾，见 `RELEASING.md`）。
+镜像与部署是独立工作流：`image.yml` 在 push `main` / `develop` 或手动 dispatch 时构建镜像并推 `ghcr.io`（develop 的镜像供预演环境拉取；dispatch 也推，供发布收尾补镜像）；`deploy.yml` 只在 `main` 的 Image 成功后执行 `deploy.sh stage` 登记，真正的切换在夜间窗口内；`test-env.yml` 在 push `develop` 时自动更新 `test-env` 分支、构建 `:test-<sha12>` 并部署预演环境（默认关闭，仓库变量 `TEST_ENV_ENABLED=true` 才跑）；版本与发行说明走 `release.yml`（`GET /version/` / `GET /changelog/`，合并后没触发 workflow 时用 `-f finish=1` 补收尾，见 `RELEASING.md`），版本 Release 另附 `club-<version>-debug.tar.gz` 调试包（源码 + 便携 test 编排）。
 
 各 job 会把关键结果（测试统计、构建摘要等）写入运行页的 Step Summary，便于快速浏览。
 
@@ -205,8 +206,8 @@ club-management-website/
 ├── tasks/             # 任务与标签
 ├── tutorials/         # 教程
 ├── frontend/          # React SPA：src/ 源码、scripts/ 构建钩子、e2e/ 浏览器 E2E、dist/ 产物（gitignore）
-├── scripts/           # 运维脚本：install.sh / install-docker-host.sh / deploy.sh / test-env.sh / release_notes.py
-├── deploy/            # 容器 compose 文件 / 预演环境 / 部署说明
+├── scripts/           # 运维脚本：install.sh / install-docker-host.sh / deploy.sh / pack-release.sh / pack-debug.sh / release_notes.py
+├── deploy/            # 生产容器 compose 与部署说明（预演环境编排在 test-env 分支的 deploy/test/）
 ├── static/            # 静态资源（surveyjs/ 未哈希 min 文件、maintenance.html 等）
 ├── docs/              # 项目文档（在 documentation 分支维护，main 上不存在）
 ├── manage.py          # Django 入口
@@ -226,8 +227,8 @@ club-management-website/
 
 | 任务 | 步骤 |
 |---|---|
-| 新增 Django app | `uv run python manage.py startapp <name>` → 注册进 `config/settings.py` 的 `INSTALLED_APPS` → 在 `config/urls.py` 挂载前缀，并把该前缀加进 catch-all 的排除清单 |
-| 新增前端可访问的 API 前缀 | 同步两处：`config/urls.py` 的排除清单 + `frontend/webpack.config.js` 的 `devServer.proxy`（漏一处，开发态请求会被 SPA 或 dev server 吞掉） |
+| 新增 Django app | `uv run python manage.py startapp <name>` → 注册进 `config/settings.py` 的 `INSTALLED_APPS` → 在 `config/urls.py` 挂载前缀（放在 SPA 入口之前）；站内一级页面前缀另需加入 `SPA_PATH_PREFIXES` 白名单（干净链接 302 到 `/#/…`） |
+| 新增前端可访问的 API 前缀 | 在 `config/urls.py` 挂载（SPA 入口之前），并在 `frontend/webpack.config.js` 的 `devServer.proxy` 登记（漏后者，开发态请求会被 dev server 吞掉；生产不再有 catch-all，不会被 SPA 截走） |
 | 新增前端页面 | 在 `frontend/src/App.tsx` 声明路由并 `React.lazy` 懒加载；需登录的包 `ProtectedRoute`；随后 `npm run build` 验证 |
 | 新增后端配置项 | 密钥 / 基础设施 → `.env` + `.env.example` + `config/settings.py`；运营旋钮 → `common/models.py` 的对应领域策略表（`AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy`）+ 迁移 + `common/policy.py` 快照 + 该表 admin |
 | 改模型字段 | `uv run python manage.py makemigrations <app>` → `uv run python manage.py migrate` |

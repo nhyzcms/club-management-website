@@ -91,6 +91,7 @@ Activity(type=survey)  ──OneToOne──▶  Questionnaire(kind=survey)
 | 访客 | `q<问卷id>:d<设备id>` | 同上；`user` 为空且 `device_id` 非空时写入 |
 
 - **设备令牌 (device_token)**：服务端签发、HMAC 签名、HttpOnly Cookie 承载（ADR-0047），浏览器随请求自动携带，前端不需要任何设备标识代码。中间件在**请求阶段**就挂上 `request.device_token`，所以首访即提交也能拿到值。**本次请求是新签发的令牌**（客户端没先加载页面、或禁用了 Cookie）时，匿名写端点返回 400「请刷新页面后重试」——这是旧「缺 `X-Device-Id` → 400」的等价替代，防止每次换一个新令牌绕过次数上限。
+- **作答频控**（issue #377）：`respond` 按 IP（默认 60 次/时）与 `device_token`（默认 20 次/时）双维节流，**登录用户也计数**——「一人一份」由 `dedupe_key` 唯一约束保证，这一层防的是「换设备 / 换 IP 反复提交不同问卷」与同一出口的脚本高频。超限 `429`「作答请求过于频繁，请约 N 分钟后再试。」；阈值在站点策略 `survey_respond_per_ip_per_hour` / `survey_respond_per_device_per_hour`（学校 NAT 整班同填时调高 IP 维度）。
 - 已登录用户作答时 `device_id` 落空串，不参与设备去重。
 - 重复提交：视图先查一次，落库时再由 `dedupe_key` 唯一约束兜底（`IntegrityError` → 400「你已经提交过了」）。判重键只由调研 `respond` 写入；**加入（自我介绍）问卷允许同一人最多 5 次、不写该键**（多个 `NULL` 不冲突）。
 - **设备标识不是硬件 ID**：清 localStorage 或换浏览器仍可再交——这是 Web 侧去重能做到的上限（ADR-0014 决策 3），不要把它当防刷的强保证。
