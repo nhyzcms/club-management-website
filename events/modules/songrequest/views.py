@@ -205,22 +205,22 @@ class PortalView(APIView):
         }
         if season is not None:
             try:
-                draw_mod.ensure_week(season, today)
-                if season.is_running_on(today):
-                    draw_mod.ensure_day(season, today)
-                week = draw_mod.ensure_week(season, today)
-                payload["week"] = [
-                    _draw_payload(row, public=True)
-                    for row in SongDraw.objects.filter(week=week)
-                    .select_related("grade", "klass", "submission", "week")
-                    .order_by("slot_index")
-                ]
-                payload["today"] = [
-                    _draw_payload(row, public=True)
-                    for row in SongDraw.objects.filter(
-                        week__season=season, scheduled_date=today,
-                    ).select_related("grade", "klass", "submission", "week").order_by("slot_index")
-                ]
+                if season.start_date <= today <= season.end_date:
+                    week = draw_mod.ensure_week(season, today)
+                    if season.is_running_on(today):
+                        draw_mod.ensure_day(season, today)
+                    payload["week"] = [
+                        _draw_payload(row, public=True)
+                        for row in SongDraw.objects.filter(week=week)
+                        .select_related("grade", "klass", "submission", "week")
+                        .order_by("slot_index")
+                    ]
+                    payload["today"] = [
+                        _draw_payload(row, public=True)
+                        for row in SongDraw.objects.filter(
+                            week__season=season, scheduled_date=today,
+                        ).select_related("grade", "klass", "submission", "week").order_by("slot_index")
+                    ]
             except Exception:  # noqa: BLE001 —— 首屏不因抽取异常白屏
                 pass
         if request.user and request.user.is_authenticated:
@@ -346,6 +346,8 @@ class PlaylistView(APIView):
         if season is None:
             return Response({"week": [], "today": []})
         today = timezone.localdate()
+        if not (season.start_date <= today <= season.end_date):
+            return Response({"week": [], "today": []})
         week = draw_mod.ensure_week(season, today)
         if season.is_running_on(today):
             draw_mod.ensure_day(season, today)
