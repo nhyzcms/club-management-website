@@ -183,11 +183,12 @@ def withdraw_submission(submission: SongSubmission, user) -> SongSubmission:
 def mark_played(draw_id: int, actor) -> SongDraw:
     """广播室「已播放」：draw → played，submission → played，学生成功次数 +1。"""
     with transaction.atomic():
-        draw = (
-            SongDraw.objects.select_for_update()
-            .select_related("submission__student__user", "klass", "grade", "week__season")
-            .get(pk=draw_id)
-        )
+        locked = SongDraw.objects.select_for_update().filter(pk=draw_id).first()
+        if locked is None:
+            raise SongDraw.DoesNotExist
+        draw = SongDraw.objects.select_related(
+            "submission__student__user", "klass", "grade", "week__season",
+        ).get(pk=locked.pk)
         if draw.status == SongDraw.STATUS_PLAYED:
             return draw
         if draw.submission_id is None:
@@ -222,11 +223,12 @@ def mark_played(draw_id: int, actor) -> SongDraw:
 def mark_invalid(draw_id: int, actor, note: str = "") -> SongDraw:
     """广播室「链接失效」：作废本首，同班再抽一首补位；同班没有 → 同年级下一班。"""
     with transaction.atomic():
-        draw = (
-            SongDraw.objects.select_for_update()
-            .select_related("submission__student__user", "klass", "grade", "week__season")
-            .get(pk=draw_id)
-        )
+        locked = SongDraw.objects.select_for_update().filter(pk=draw_id).first()
+        if locked is None:
+            raise SongDraw.DoesNotExist
+        draw = SongDraw.objects.select_related(
+            "submission__student__user", "klass", "grade", "week__season",
+        ).get(pk=locked.pk)
         if draw.status == SongDraw.STATUS_INVALID:
             return draw
         if draw.status not in (SongDraw.STATUS_SCHEDULED, SongDraw.STATUS_DEFERRED):

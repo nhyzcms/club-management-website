@@ -74,20 +74,21 @@ def ensure_day(season, day) -> list[SongDraw]:
         return existing
 
     with transaction.atomic():
-        # 先顺延件（老周），再本周待排期；一天只排一个。
-        draw = (
+        # 先锁主表行，再单独取关联对象：PostgreSQL 不允许 FOR UPDATE 作用在
+        # 可空外连接（draw.klass / draw.submission）的 NULL 侧。
+        locked = (
             SongDraw.objects.select_for_update(skip_locked=True)
             .filter(
                 week__season=season,
                 scheduled_date__isnull=True,
                 status__in=[SongDraw.STATUS_PENDING, SongDraw.STATUS_DEFERRED],
             )
-            .select_related("grade", "klass", "submission")
             .order_by("week__iso_year", "week__iso_week", "slot_index")
             .first()
         )
-        if draw is None:
+        if locked is None:
             return []
+        draw = SongDraw.objects.select_related("grade", "klass", "submission").get(pk=locked.pk)
         draw.status = SongDraw.STATUS_SCHEDULED
         draw.scheduled_date = day
         draw.save(update_fields=["status", "scheduled_date"])
@@ -230,11 +231,12 @@ def populate_draw(draw: SongDraw, season) -> SongDraw:
 def refill_draw(draw_id: int, *, actor=None, reason: str = "") -> SongDraw:
     """作废 / 撤回后的补位：同班下一首 → 同年级下一班 → 空缺。"""
     with transaction.atomic():
-        draw = (
-            SongDraw.objects.select_for_update()
-            .select_related("grade", "klass", "submission", "week__season")
-            .get(pk=draw_id)
-        )
+        locked = SongDraw.objects.select_for_update().filter(pk=draw_id).first()
+        if locked is None:
+            raise SongDraw.DoesNotExist
+        draw = SongDraw.objects.select_related(
+            "grade", "klass", "submission", "week__season",
+        ).get(pk=locked.pk)
         if draw.status == SongDraw.STATUS_PLAYED:
             return draw
         season = draw.week.season
@@ -275,11 +277,12 @@ def refill_draw(draw_id: int, *, actor=None, reason: str = "") -> SongDraw:
 def teacher_redraw(draw_id: int, actor) -> SongDraw:
     """教师手动重抽（播放前）：先回池，再同班/同年级另抽一首。"""
     with transaction.atomic():
-        draw = (
-            SongDraw.objects.select_for_update()
-            .select_related("grade", "klass", "submission", "week__season")
-            .get(pk=draw_id)
-        )
+        locked = SongDraw.objects.select_for_update().filter(pk=draw_id).first()
+        if locked is None:
+            raise SongDraw.DoesNotExist
+        draw = SongDraw.objects.select_related(
+            "grade", "klass", "submission", "week__season",
+        ).get(pk=locked.pk)
         if draw.status in (SongDraw.STATUS_PLAYED, SongDraw.STATUS_INVALID):
             raise lifecycle.SongStateError("已播放 / 已失效的条目不能重抽")
         old = draw.submission
