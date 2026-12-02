@@ -30,7 +30,7 @@ export default function SongBroadcastPage() {
 
   useEffect(() => {
     api.me().then((me: any) => {
-      const perms = me?.permissions || {};
+      const perms = me?.user?.permissions || me?.permissions || {};
       setAllowed(Boolean(perms.can_broadcast_songrequest || perms.can_manage_songrequest));
     }).catch(() => setAllowed(false));
   }, []);

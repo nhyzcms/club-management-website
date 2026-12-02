@@ -88,7 +88,7 @@ export default function SongManagePage() {
 
   useEffect(() => {
     api.me().then((me: any) => {
-      const perms = me?.permissions || {};
+      const perms = me?.user?.permissions || me?.permissions || {};
       const manage = Boolean(perms.can_manage_songrequest);
       setCanManage(manage);
       setAllowed(Boolean(manage || perms.can_review_songrequest));
