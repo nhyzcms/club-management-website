@@ -9,4 +9,6 @@ from django.urls import include, path
 urlpatterns = [
     # 形态模块路由：明信片互寄（/events/postcard/...）
     path("postcard/", include("events.modules.postcard.urls")),
+    # 形态模块路由：跑操点歌（/events/song/...）
+    path("song/", include("events.modules.songrequest.urls")),
 ]

@@ -149,6 +149,14 @@ export default function HomePage() {
                   else window.open("/#/postcard", "_blank", "noopener");
                 }}
               >明信片互寄</button>
+              <button
+                className="btn btn-secondary btn-sm"
+                type="button"
+                onClick={() => {
+                  if (isAppShell()) navigate("/song");
+                  else window.open("/#/song", "_blank", "noopener");
+                }}
+              >跑操点歌</button>
             </div>
           </aside>
 

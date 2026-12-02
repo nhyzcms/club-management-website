@@ -59,6 +59,9 @@ const JoinEditorPage = lazy(() => import("./pages/JoinEditorPage"));
 const SurveyEditorPage = lazy(() => import("./pages/SurveyEditorPage"));
 const SurveyResponsesPage = lazy(() => import("./pages/SurveyResponsesPage"));
 const SurveyStatsPage = lazy(() => import("./pages/SurveyStatsPage"));
+const SongPage = lazy(() => import("./pages/song/SongPage"));
+const SongManagePage = lazy(() => import("./pages/song/SongManagePage"));
+const SongBroadcastPage = lazy(() => import("./pages/song/SongBroadcastPage"));
 const MobileHomePage = lazy(() => import("./pages/MobileHomePage"));
 const MobileNewsPage = lazy(() => import("./pages/MobileNewsPage"));
 const MobileActivityPage = lazy(() => import("./pages/MobileActivityPage"));
@@ -190,6 +193,16 @@ export default function App() {
           <Route
             path="/postcard/receive"
             element={<ProtectedRoute><PostcardReceivePage /></ProtectedRoute>}
+          />
+          {/* 跑操点歌：首页「重大活动」入口；管理端 / 广播台由服务端权限收口。 */}
+          <Route path="/song" element={<SongPage />} />
+          <Route
+            path="/song/manage"
+            element={<ProtectedRoute><SongManagePage /></ProtectedRoute>}
+          />
+          <Route
+            path="/song/broadcast"
+            element={<ProtectedRoute><SongBroadcastPage /></ProtectedRoute>}
           />
           <Route path="/schedule" element={<SchedulePage />} />
           <Route path="/tutorials" element={<TutorialListPage />} />

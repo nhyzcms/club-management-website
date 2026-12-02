@@ -129,3 +129,132 @@ class PostcardSeasonAdmin(admin.ModelAdmin):
                 level=messages.WARNING,
             )
         return None
+
+
+# ---------------------------------------------------------------------------
+# 跑操点歌（events.modules.songrequest）
+# ---------------------------------------------------------------------------
+from django import forms as _forms  # noqa: E402
+
+from .modules.songrequest.models import (  # noqa: E402
+    SongAIConfig,
+    SongAuditLog,
+    SongClass,
+    SongDraw,
+    SongGrade,
+    SongRule,
+    SongSeason,
+    SongSubmission,
+)
+
+
+class SongAIConfigAdminForm(_forms.ModelForm):
+    """api_key 写后不可读：密码框留空 = 不修改。"""
+
+    api_key = _forms.CharField(
+        label="API Key", required=False,
+        widget=_forms.PasswordInput(render_value=False),
+        help_text="留空表示不修改；已保存的 Key 不会回显。",
+    )
+
+    class Meta:
+        model = SongAIConfig
+        fields = "__all__"
+
+    def clean_api_key(self):
+        return self.cleaned_data.get("api_key") or self.instance.api_key
+
+
+@admin.register(SongAIConfig)
+class SongAIConfigAdmin(admin.ModelAdmin):
+    form = SongAIConfigAdminForm
+    list_display = ["__str__", "enabled", "model", "api_key_set", "updated_at"]
+    readonly_fields = ["created_at", "updated_at", "api_key_set"]
+    fieldsets = (
+        ("连接", {"fields": ("enabled", "base_url", "api_key", "api_key_set", "model")}),
+        ("高级", {"fields": ("extra_headers", "timeout_seconds", "temperature", "prompt_prefix")}),
+        ("记录", {"fields": ("created_at", "updated_at")}),
+    )
+
+    @admin.display(boolean=True, description="已配置 Key")
+    def api_key_set(self, obj):
+        return bool(obj and obj.api_key)
+
+
+class SongClassInline(admin.TabularInline):
+    model = SongClass
+    extra = 0
+    fields = ["name", "sort", "last_round", "makeup_due", "last_played_at"]
+    readonly_fields = ["last_round", "makeup_due", "last_played_at"]
+
+
+class SongGradeInline(admin.TabularInline):
+    model = SongGrade
+    extra = 0
+    fields = ["key", "label", "sort", "round_no", "cursor"]
+    readonly_fields = ["round_no", "cursor"]
+
+
+@admin.register(SongSeason)
+class SongSeasonAdmin(admin.ModelAdmin):
+    list_display = ["id", "name", "status", "start_date", "end_date", "run_weekdays", "created_at"]
+    list_filter = ["status"]
+    search_fields = ["name"]
+    inlines = [SongGradeInline]
+    readonly_fields = ["created_at", "updated_at"]
+
+
+@admin.register(SongGrade)
+class SongGradeAdmin(admin.ModelAdmin):
+    list_display = ["season", "label", "key", "sort", "round_no", "cursor"]
+    list_filter = ["season"]
+    inlines = [SongClassInline]
+
+
+@admin.register(SongRule)
+class SongRuleAdmin(admin.ModelAdmin):
+    list_display = ["season", "blocked_regions", "allow_instrumental", "updated_at"]
+    readonly_fields = ["updated_at"]
+
+
+@admin.register(SongSubmission)
+class SongSubmissionAdmin(admin.ModelAdmin):
+    list_display = ["id", "title", "artist", "student", "status", "created_at", "played_at"]
+    list_filter = ["status", "platform"]
+    search_fields = ["title", "artist", "student__real_name"]
+    readonly_fields = [field.name for field in SongSubmission._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(SongDraw)
+class SongDrawAdmin(admin.ModelAdmin):
+    list_display = ["id", "grade", "klass", "submission", "scheduled_date", "status", "slot_index"]
+    list_filter = ["status", "grade__season"]
+    readonly_fields = [field.name for field in SongDraw._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(SongAuditLog)
+class SongAuditLogAdmin(admin.ModelAdmin):
+    list_display = ["id", "action", "season", "actor", "target_type", "target_id", "created_at"]
+    list_filter = ["action"]
+    readonly_fields = [field.name for field in SongAuditLog._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False

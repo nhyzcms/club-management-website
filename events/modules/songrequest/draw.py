@@ -1,0 +1,323 @@
+"""跑操点歌 · 周名额 / 班级轮换 / 每日抽取。
+
+算法要点（与需求逐条对应）：
+
+- 每周每个年级恰好 1 个名额（SongDraw，唯一约束 week+grade）；年级顺序
+  每周轮转，保证每个年级在不同星期几都轮到；
+- 班级轮换**每个年级独立**：一轮 = 该年级所有班级各被消费一次（播过或
+  轮空都算）；本轮轮空的班级 ``makeup_due=True``，下一轮优先补；
+- 每个跑操日消费 1 个名额；停跑 / 节假日顺延到下一个跑操日，名额仍记在
+  原周；周内天数不够就带到下一周；
+- 抽取是惰性的（当天第一次打开页面时生成），全部幂等。
+"""
+from __future__ import annotations
+
+import random
+
+from django.db import IntegrityError, transaction
+from django.utils import timezone
+
+from . import lifecycle
+from .models import SongDraw, SongGrade, SongSubmission, SongWeek
+
+
+def _iso(day) -> tuple[int, int]:
+    cal = day.isocalendar()
+    return int(cal[0]), int(cal[1])
+
+
+def ensure_week(season, day) -> SongWeek:
+    """取/建本周计划；第一次创建时写入轮转后的年级顺序并建 5 个空名额。"""
+    iso_year, iso_week = _iso(day)
+    try:
+        week, created = SongWeek.objects.get_or_create(
+            season=season, iso_year=iso_year, iso_week=iso_week,
+            defaults={"grade_order": []},
+        )
+    except IntegrityError:
+        week = SongWeek.objects.get(season=season, iso_year=iso_year, iso_week=iso_week)
+        created = False
+
+    grades = list(SongGrade.objects.filter(season=season).order_by("sort", "id"))
+    if week.grade_order and len(week.grade_order) == len(grades):
+        return week
+
+    if grades:
+        shift = (iso_week - 1) % len(grades)
+        order = grades[shift:] + grades[:shift]
+        week.grade_order = [grade.pk for grade in order]
+        week.save(update_fields=["grade_order"])
+    else:
+        week.grade_order = []
+        week.save(update_fields=["grade_order"])
+
+    for index, grade in enumerate(grades):
+        SongDraw.objects.get_or_create(
+            week=week, grade=grade,
+            defaults={"slot_index": index + 1, "status": SongDraw.STATUS_PENDING},
+        )
+    return week
+
+
+def ensure_day(season, day) -> list[SongDraw]:
+    """确保今天最多排一首；返回今天的播放单（已播放 / 链接失效也一并返回）。"""
+    if not season.is_running_on(day):
+        return []
+    ensure_week(season, day)
+
+    existing = list(
+        SongDraw.objects.filter(week__season=season, scheduled_date=day)
+        .select_related("grade", "klass", "submission")
+        .order_by("slot_index")
+    )
+    if existing:
+        return existing
+
+    with transaction.atomic():
+        # 先顺延件（老周），再本周待排期；一天只排一个。
+        draw = (
+            SongDraw.objects.select_for_update(skip_locked=True)
+            .filter(
+                week__season=season,
+                scheduled_date__isnull=True,
+                status__in=[SongDraw.STATUS_PENDING, SongDraw.STATUS_DEFERRED],
+            )
+            .select_related("grade", "klass", "submission")
+            .order_by("week__iso_year", "week__iso_week", "slot_index")
+            .first()
+        )
+        if draw is None:
+            return []
+        draw.status = SongDraw.STATUS_SCHEDULED
+        draw.scheduled_date = day
+        draw.save(update_fields=["status", "scheduled_date"])
+        populate_draw(draw, season)
+
+    return list(
+        SongDraw.objects.filter(week__season=season, scheduled_date=day)
+        .select_related("grade", "klass", "submission")
+        .order_by("slot_index")
+    )
+
+
+def _has_candidates(season, klass) -> bool:
+    """该班是否还有「可播」的歌：approved + 学生本学期未成功播放。"""
+    return SongSubmission.objects.filter(
+        season=season,
+        student__klass=klass,
+        status=SongSubmission.STATUS_APPROVED,
+        student__success_count=0,
+    ).exists()
+
+
+def _mark_class_used(grade, klass) -> None:
+    klass.last_round = grade.round_no
+    klass.save(update_fields=["last_round"])
+
+
+def pick_class(season, grade) -> object | None:
+    """按轮换规则选一个班级；没有可用班级返回 None。"""
+    classes = list(grade.classes.order_by("sort", "id"))
+    if not classes:
+        return None
+    n = len(classes)
+
+    # 本轮所有班级都已消费 / 轮空 → 进入下一轮。
+    if all(klass.last_round >= grade.round_no for klass in classes):
+        grade.round_no += 1
+        grade.cursor = 0
+        grade.save(update_fields=["round_no", "cursor"])
+
+    # 1) 上一轮轮空的班级优先补（本轮轮空的要等到下一轮）。
+    for klass in classes:
+        if not klass.makeup_due or klass.last_round >= grade.round_no:
+            continue
+        if _has_candidates(season, klass):
+            klass.makeup_due = False
+            klass.last_round = grade.round_no
+            klass.save(update_fields=["makeup_due", "last_round"])
+            grade.cursor = (classes.index(klass) + 1) % n
+            grade.save(update_fields=["cursor"])
+            return klass
+
+    # 2) 从游标开始扫一圈：跳过本轮已消费的，空班标记轮空。
+    start = grade.cursor % n
+    for offset in range(n):
+        klass = classes[(start + offset) % n]
+        if klass.last_round >= grade.round_no:
+            continue
+        if _has_candidates(season, klass):
+            klass.makeup_due = False
+            klass.last_round = grade.round_no
+            klass.save(update_fields=["makeup_due", "last_round"])
+            grade.cursor = (start + offset + 1) % n
+            grade.save(update_fields=["cursor"])
+            return klass
+        # 轮到但无稿件：本轮不再抽，下一轮优先补。
+        klass.last_round = grade.round_no
+        klass.makeup_due = True
+        klass.save(update_fields=["last_round", "makeup_due"])
+    return None
+
+
+def _assign_song(draw: SongDraw, klass, season, *, exclude_ids=None) -> bool:
+    """从指定班级的 approved 池随机抽一首，写回 draw。返回是否抽到。"""
+    exclude = set(exclude_ids or [])
+    qs = SongSubmission.objects.filter(
+        season=season,
+        student__klass=klass,
+        status=SongSubmission.STATUS_APPROVED,
+        student__success_count=0,
+    ).exclude(pk__in=exclude)
+    ids = list(qs.values_list("id", flat=True))
+    if not ids:
+        return False
+    random.shuffle(ids)
+    chosen = None
+    with transaction.atomic():
+        for sid in ids:
+            chosen = (
+                SongSubmission.objects.select_for_update()
+                .filter(
+                    pk=sid,
+                    status=SongSubmission.STATUS_APPROVED,
+                    student__success_count=0,
+                )
+                .first()
+            )
+            if chosen is not None:
+                break
+        if chosen is None:
+            return False
+        chosen.status = SongSubmission.STATUS_SCHEDULED
+        chosen.save(update_fields=["status", "updated_at"])
+        draw.klass = klass
+        draw.submission = chosen
+        draw.pool_snapshot = ids
+        draw.status = SongDraw.STATUS_SCHEDULED if draw.scheduled_date else SongDraw.STATUS_DEFERRED
+        draw.save(update_fields=["klass", "submission", "pool_snapshot", "status"])
+    return True
+
+
+def populate_draw(draw: SongDraw, season) -> SongDraw:
+    """给一个已排期的 draw 选班级 + 选歌；没有候选则 vacant。"""
+    # 停跑顺延的 draw 可能已经带着班级 / 歌曲；歌曲仍有效就保留。
+    if draw.submission_id:
+        current = SongSubmission.objects.filter(pk=draw.submission_id).first()
+        if current is not None and current.status in (
+            SongSubmission.STATUS_APPROVED,
+            SongSubmission.STATUS_SCHEDULED,
+        ):
+            return draw
+        draw.submission = None
+        draw.pool_snapshot = []
+        draw.save(update_fields=["submission", "pool_snapshot"])
+
+    klass = draw.klass
+    if klass is None:
+        klass = pick_class(season, draw.grade)
+    if klass is None:
+        draw.status = SongDraw.STATUS_VACANT
+        draw.save(update_fields=["status"])
+        return draw
+    if not _assign_song(draw, klass, season):
+        draw.klass = klass
+        draw.status = SongDraw.STATUS_VACANT
+        draw.save(update_fields=["klass", "status"])
+    return draw
+
+
+def refill_draw(draw_id: int, *, actor=None, reason: str = "") -> SongDraw:
+    """作废 / 撤回后的补位：同班下一首 → 同年级下一班 → 空缺。"""
+    with transaction.atomic():
+        draw = (
+            SongDraw.objects.select_for_update()
+            .select_related("grade", "klass", "submission", "week__season")
+            .get(pk=draw_id)
+        )
+        if draw.status == SongDraw.STATUS_PLAYED:
+            return draw
+        season = draw.week.season
+        old_id = draw.submission_id
+
+        # 同班下一首（排除刚作废 / 撤回的那首）。
+        if draw.klass_id and _assign_song(
+            draw, draw.klass, season, exclude_ids=[old_id] if old_id else None
+        ):
+            lifecycle.audit(
+                season, actor, "redraw",
+                target_type="draw", target_id=draw.pk,
+                detail={"reason": reason, "scope": "same_class"},
+            )
+            return draw
+
+        # 同年级下一班。
+        klass = pick_class(season, draw.grade)
+        if klass is not None and _assign_song(draw, klass, season, exclude_ids=[old_id] if old_id else None):
+            lifecycle.audit(
+                season, actor, "redraw",
+                target_type="draw", target_id=draw.pk,
+                detail={"reason": reason, "scope": "next_class"},
+            )
+            return draw
+
+        draw.submission = None
+        draw.status = SongDraw.STATUS_VACANT
+        draw.save(update_fields=["submission", "status"])
+        lifecycle.audit(
+            season, actor, "redraw",
+            target_type="draw", target_id=draw.pk,
+            detail={"reason": reason, "scope": "vacant"},
+        )
+    return draw
+
+
+def teacher_redraw(draw_id: int, actor) -> SongDraw:
+    """教师手动重抽（播放前）：先回池，再同班/同年级另抽一首。"""
+    with transaction.atomic():
+        draw = (
+            SongDraw.objects.select_for_update()
+            .select_related("grade", "klass", "submission", "week__season")
+            .get(pk=draw_id)
+        )
+        if draw.status in (SongDraw.STATUS_PLAYED, SongDraw.STATUS_INVALID):
+            raise lifecycle.SongStateError("已播放 / 已失效的条目不能重抽")
+        old = draw.submission
+        if old is not None and old.status == SongSubmission.STATUS_SCHEDULED:
+            old.status = SongSubmission.STATUS_APPROVED
+            old.save(update_fields=["status", "updated_at"])
+        draw.submission = None
+        draw.pool_snapshot = []
+        draw.save(update_fields=["submission", "pool_snapshot"])
+    return refill_draw(draw.pk, actor=actor, reason="teacher_redraw")
+
+
+def week_overview(season, day) -> dict:
+    """教师端本周排期：本周 5 个名额 + 所有待排期 / 顺延件。"""
+    week = ensure_week(season, day)
+    draws = list(
+        SongDraw.objects.filter(week=week)
+        .select_related("grade", "klass", "submission")
+        .order_by("slot_index")
+    )
+    carry = list(
+        SongDraw.objects.filter(
+            week__season=season,
+            scheduled_date__isnull=True,
+            status__in=[SongDraw.STATUS_PENDING, SongDraw.STATUS_DEFERRED],
+        )
+        .exclude(week=week)
+        .select_related("grade", "klass", "submission", "week")
+        .order_by("week__iso_year", "week__iso_week", "slot_index")
+    )
+    return {"week": week, "draws": draws, "carry": carry}
+
+
+def pending_submissions_for_class(season, klass, *, exclude_ids=None):
+    """班级候选池（教师端 / 审计展示用）。"""
+    return SongSubmission.objects.filter(
+        season=season,
+        student__klass=klass,
+        status=SongSubmission.STATUS_APPROVED,
+        student__success_count=0,
+    ).exclude(pk__in=exclude_ids or []).order_by("id")

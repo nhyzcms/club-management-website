@@ -1666,6 +1666,14 @@ def _capabilities(user):
         "can_review_postcard": user.has_perm("events.review_postcard")
         or user.has_perm("events.manage_postcard")
         or user.is_superuser,
+        # 跑操点歌：管理 / 审核 / 广播三张门禁。
+        "can_manage_songrequest": user.has_perm("events.manage_songrequest"),
+        "can_review_songrequest": user.has_perm("events.review_songrequest")
+        or user.has_perm("events.manage_songrequest")
+        or user.is_superuser,
+        "can_broadcast_songrequest": user.has_perm("events.broadcast_songrequest")
+        or user.has_perm("events.manage_songrequest")
+        or user.is_superuser,
     }
 
 
