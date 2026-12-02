@@ -1,0 +1,495 @@
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import AppShell from "../../components/AppShell";
+import { api } from "../../api/client";
+import {
+  songApi,
+  type SongConfig,
+  type SongDraw,
+  type SongStats,
+  type SongSubmission,
+} from "../../api/song";
+import "../../styles/song.css";
+
+type TabKey = "config" | "review" | "pool" | "week" | "stats";
+
+const TABS: { key: TabKey; label: string }[] = [
+  { key: "config", label: "配置" },
+  { key: "review", label: "审核队列" },
+  { key: "pool", label: "待播池" },
+  { key: "week", label: "本周排期" },
+  { key: "stats", label: "统计" },
+];
+
+const WEEKDAYS = [
+  { value: 1, label: "周一" }, { value: 2, label: "周二" }, { value: 3, label: "周三" },
+  { value: 4, label: "周四" }, { value: 5, label: "周五" }, { value: 6, label: "周六" },
+  { value: 7, label: "周日" },
+];
+
+interface GradeDraft {
+  key: string;
+  label: string;
+  classesText: string;
+}
+
+function lines(value: string): string[] {
+  return value.split("\n").map((item) => item.trim()).filter(Boolean);
+}
+
+export default function SongManagePage() {
+  const [allowed, setAllowed] = useState<boolean | null>(null);
+  const [canManage, setCanManage] = useState(false);
+  const [tab, setTab] = useState<TabKey>("config");
+  const [config, setConfig] = useState<SongConfig | null>(null);
+  const [queue, setQueue] = useState<SongSubmission[]>([]);
+  const [pool, setPool] = useState<SongSubmission[]>([]);
+  const [week, setWeek] = useState<{ draws: SongDraw[]; carry: SongDraw[] }>({ draws: [], carry: [] });
+  const [stats, setStats] = useState<SongStats | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const [season, setSeason] = useState({
+    id: 0, name: "", start_date: "", end_date: "", run_weekdays: [1, 2, 3, 4, 5] as number[],
+    status: "draft",
+  });
+  const [grades, setGrades] = useState<GradeDraft[]>([]);
+  const [rule, setRule] = useState({
+    banned_ip_keywords: "", banned_song_keys: "", banned_artists: "",
+    banned_title_keywords: "", blocked_regions: [] as string[], allow_instrumental: true,
+    custom_prompt: "",
+  });
+  const [rejectNotes, setRejectNotes] = useState<Record<number, string>>({});
+
+  const applyConfig = useCallback((data: SongConfig) => {
+    setConfig(data);
+    if (data.season) {
+      setSeason({
+        id: data.season.id, name: data.season.name, start_date: data.season.start_date,
+        end_date: data.season.end_date, run_weekdays: data.season.run_weekdays,
+        status: data.season.status,
+      });
+    }
+    setGrades(data.grades.map((g) => ({
+      key: g.key, label: g.label, classesText: g.classes.map((c) => c.name).join("、"),
+    })));
+    if (data.rule) {
+      setRule({
+        banned_ip_keywords: data.rule.banned_ip_keywords.join("\n"),
+        banned_song_keys: data.rule.banned_song_keys.join("\n"),
+        banned_artists: data.rule.banned_artists.join("\n"),
+        banned_title_keywords: data.rule.banned_title_keywords.join("\n"),
+        blocked_regions: data.rule.blocked_regions,
+        allow_instrumental: data.rule.allow_instrumental,
+        custom_prompt: data.rule.custom_prompt,
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    api.me().then((me: any) => {
+      const perms = me?.permissions || {};
+      const manage = Boolean(perms.can_manage_songrequest);
+      setCanManage(manage);
+      setAllowed(Boolean(manage || perms.can_review_songrequest));
+      if (manage) {
+        songApi.adminConfig().then(applyConfig).catch((err) => setError(err?.message || "加载配置失败"));
+      } else if (perms.can_review_songrequest) {
+        setTab("review");
+      }
+    }).catch(() => setAllowed(false));
+  }, [applyConfig]);
+
+  const loadTab = useCallback(async (key: TabKey) => {
+    if (!allowed) return;
+    setLoading(true);
+    setError("");
+    try {
+      if (key === "review") {
+        const data = await songApi.reviewQueue();
+        setQueue(data.results);
+      } else if (key === "pool") {
+        const data = await songApi.pool();
+        setPool(data.results);
+      } else if (key === "week") {
+        const data = await songApi.week();
+        setWeek({ draws: data.draws, carry: data.carry });
+      } else if (key === "stats") {
+        setStats(await songApi.stats());
+      } else if (key === "config") {
+        applyConfig(await songApi.adminConfig());
+      }
+    } catch (err: any) {
+      setError(err?.message || "加载失败");
+    } finally {
+      setLoading(false);
+    }
+  }, [allowed, applyConfig]);
+
+  useEffect(() => { void loadTab(tab); }, [tab, loadTab]);
+
+  async function saveConfig(e: FormEvent) {
+    e.preventDefault();
+    setLoading(true);
+    setError("");
+    setNotice("");
+    try {
+      const data = await songApi.saveConfig({
+        season: {
+          ...(season.id ? { id: season.id } : {}),
+          name: season.name,
+          start_date: season.start_date,
+          end_date: season.end_date,
+          run_weekdays: season.run_weekdays,
+          status: season.status,
+        },
+        grades: grades
+          .filter((g) => g.key.trim() && g.label.trim())
+          .map((g, index) => ({
+            key: g.key.trim(), label: g.label.trim(), sort: index,
+            classes: g.classesText.split(/[、,，\s]+/).map((x) => x.trim()).filter(Boolean),
+          })),
+        rule: {
+          banned_ip_keywords: lines(rule.banned_ip_keywords),
+          banned_song_keys: lines(rule.banned_song_keys),
+          banned_artists: lines(rule.banned_artists),
+          banned_title_keywords: lines(rule.banned_title_keywords),
+          blocked_regions: rule.blocked_regions,
+          allow_instrumental: rule.allow_instrumental,
+          custom_prompt: rule.custom_prompt,
+        },
+      });
+      applyConfig(data);
+      setNotice("配置已保存。");
+    } catch (err: any) {
+      setError(err?.message || "保存失败");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function decide(id: number, action: "approve" | "reject") {
+    const note = (rejectNotes[id] || "").trim();
+    if (action === "reject" && !note) {
+      setError("不通过必须填写理由");
+      return;
+    }
+    setLoading(true);
+    setError("");
+    try {
+      await songApi.review(id, action, note);
+      setRejectNotes((prev) => ({ ...prev, [id]: "" }));
+      await loadTab("review");
+    } catch (err: any) {
+      setError(err?.message || "审核失败");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function redraw(id: number) {
+    if (!window.confirm("确认重抽这一条？原曲会回到待播池。")) return;
+    setLoading(true);
+    setError("");
+    try {
+      await songApi.redraw(id);
+      await loadTab("week");
+    } catch (err: any) {
+      setError(err?.message || "重抽失败");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  if (allowed === null) return <AppShell><div className="container song-loading">正在检查权限…</div></AppShell>;
+  if (!allowed) {
+    return (
+      <AppShell>
+        <div className="container song-container">
+          <div className="card card-pad song-empty">
+            <h2>没有访问权限</h2>
+            <p className="muted">点歌管理端只对持「管理跑操点歌 / 审核跑操点歌」权限的账号开放。</p>
+          </div>
+        </div>
+      </AppShell>
+    );
+  }
+
+  return (
+    <AppShell>
+      <div className="page">
+        <div className="page-head">
+          <div className="container">
+            <div className="page-head-row">
+              <div>
+                <h1>跑操点歌 · 管理端</h1>
+                <p className="section-sub">配置学期、审核投稿、查看轮换与广播排期。</p>
+              </div>
+              {config?.ai && (
+                <span className={`badge ${config.ai.enabled ? "badge-success" : "badge-neutral"}`}>
+                  AI {config.ai.enabled ? `已启用（${config.ai.model}）` : "未启用（全部转人工）"}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+        <div className="container song-container">
+          {error && <div className="song-alert song-alert-error">{error}</div>}
+          {notice && <div className="song-alert song-alert-ok">{notice}</div>}
+
+          <div className="song-tabs">
+            {TABS.map((item) => (
+              <button key={item.key} type="button"
+                className={`song-tab ${tab === item.key ? "active" : ""}`}
+                onClick={() => setTab(item.key)}
+                disabled={item.key === "config" && !canManage}>
+                {item.label}
+              </button>
+            ))}
+            {loading && <span className="muted">加载中…</span>}
+          </div>
+
+          {tab === "config" && canManage && (
+            <form className="card card-pad song-form" onSubmit={saveConfig}>
+              <h3>学期</h3>
+              <div className="song-form-grid">
+                <label className="field">
+                  <span>名称</span>
+                  <input className="input" value={season.name} required
+                    onChange={(e) => setSeason({ ...season, name: e.target.value })} />
+                </label>
+                <label className="field">
+                  <span>开始日期</span>
+                  <input className="input" type="date" value={season.start_date} required
+                    onChange={(e) => setSeason({ ...season, start_date: e.target.value })} />
+                </label>
+                <label className="field">
+                  <span>结束日期</span>
+                  <input className="input" type="date" value={season.end_date} required
+                    onChange={(e) => setSeason({ ...season, end_date: e.target.value })} />
+                </label>
+                <label className="field">
+                  <span>状态</span>
+                  <select className="select" value={season.status}
+                    onChange={(e) => setSeason({ ...season, status: e.target.value })}>
+                    <option value="draft">草稿</option>
+                    <option value="active">进行中</option>
+                    <option value="archived">已归档</option>
+                  </select>
+                </label>
+              </div>
+              <div className="field">
+                <span>跑操日</span>
+                <div className="song-checks">
+                  {WEEKDAYS.map((day) => (
+                    <label key={day.value} className="song-check">
+                      <input type="checkbox" checked={season.run_weekdays.includes(day.value)}
+                        onChange={(e) => setSeason({
+                          ...season,
+                          run_weekdays: e.target.checked
+                            ? [...season.run_weekdays, day.value].sort((a, b) => a - b)
+                            : season.run_weekdays.filter((x) => x !== day.value),
+                        })} />
+                      {day.label}
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <h3>年级与班级</h3>
+              <p className="muted">班级用「、」或逗号分隔；已存在的班级不会被删除，避免破坏历史投稿。</p>
+              {grades.map((grade, index) => (
+                <div className="song-grade-row" key={index}>
+                  <input className="input" placeholder="年级键（g6）" value={grade.key}
+                    onChange={(e) => setGrades(grades.map((g, i) => i === index ? { ...g, key: e.target.value } : g))} />
+                  <input className="input" placeholder="年级名称（六年级）" value={grade.label}
+                    onChange={(e) => setGrades(grades.map((g, i) => i === index ? { ...g, label: e.target.value } : g))} />
+                  <input className="input" placeholder="班级：1班、2班、3班" value={grade.classesText}
+                    onChange={(e) => setGrades(grades.map((g, i) => i === index ? { ...g, classesText: e.target.value } : g))} />
+                  <button className="btn btn-ghost btn-sm" type="button"
+                    onClick={() => setGrades(grades.filter((_, i) => i !== index))}>删除</button>
+                </div>
+              ))}
+              <button className="btn btn-secondary btn-sm" type="button"
+                onClick={() => setGrades([...grades, { key: "", label: "", classesText: "" }])}>
+                添加年级
+              </button>
+
+              <h3>准入规则</h3>
+              <div className="song-form-grid">
+                <label className="field">
+                  <span>禁用地区</span>
+                  <div className="song-checks">
+                    {[["jp", "日本"], ["kr", "韩国"], ["western", "欧美"], ["other", "其他"]].map(([value, label]) => (
+                      <label key={value} className="song-check">
+                        <input type="checkbox" checked={rule.blocked_regions.includes(value)}
+                          onChange={(e) => setRule({
+                            ...rule,
+                            blocked_regions: e.target.checked
+                              ? [...rule.blocked_regions, value]
+                              : rule.blocked_regions.filter((x) => x !== value),
+                          })} />
+                        {label}
+                      </label>
+                    ))}
+                  </div>
+                </label>
+                <label className="field song-check-line">
+                  <span>纯音乐</span>
+                  <label className="song-check">
+                    <input type="checkbox" checked={rule.allow_instrumental}
+                      onChange={(e) => setRule({ ...rule, allow_instrumental: e.target.checked })} />
+                    允许
+                  </label>
+                </label>
+              </div>
+              <div className="song-form-grid">
+                <label className="field">
+                  <span>黑名单作品 IP（每行一条）</span>
+                  <textarea className="textarea" rows={5} value={rule.banned_ip_keywords}
+                    onChange={(e) => setRule({ ...rule, banned_ip_keywords: e.target.value })} />
+                </label>
+                <label className="field">
+                  <span>黑名单歌曲（每行「歌名（歌手）」）</span>
+                  <textarea className="textarea" rows={5} value={rule.banned_song_keys}
+                    onChange={(e) => setRule({ ...rule, banned_song_keys: e.target.value })} />
+                </label>
+                <label className="field">
+                  <span>禁用歌手（每行一条）</span>
+                  <textarea className="textarea" rows={4} value={rule.banned_artists}
+                    onChange={(e) => setRule({ ...rule, banned_artists: e.target.value })} />
+                </label>
+                <label className="field">
+                  <span>禁用歌名词（每行一条）</span>
+                  <textarea className="textarea" rows={4} value={rule.banned_title_keywords}
+                    onChange={(e) => setRule({ ...rule, banned_title_keywords: e.target.value })} />
+                </label>
+              </div>
+              <label className="field">
+                <span>教师补充规则（拼进 AI prompt）</span>
+                <textarea className="textarea" rows={3} value={rule.custom_prompt}
+                  onChange={(e) => setRule({ ...rule, custom_prompt: e.target.value })} />
+              </label>
+              <button className="btn btn-primary" type="submit" disabled={loading}>保存配置</button>
+            </form>
+          )}
+
+          {tab === "review" && (
+            <div className="song-review-list">
+              {queue.length === 0 && <div className="card card-pad muted">人工审核队列是空的。</div>}
+              {queue.map((sub) => (
+                <article className="card card-pad song-review" key={sub.id}>
+                  <div className="song-review-head">
+                    <div>
+                      <h3>{sub.title} <span className="muted">— {sub.artist}</span></h3>
+                      <p className="muted">
+                        {sub.student?.grade} {sub.student?.class_name} · {sub.student?.real_name}
+                        {" · "}{sub.platform_label}
+                      </p>
+                    </div>
+                    <span className="badge badge-warning">{sub.status_label}</span>
+                  </div>
+                  <p className="song-review-ai">
+                    <b>AI：</b>{sub.ai_comment || "（无）"}
+                    {sub.ai_confidence != null && <span className="muted"> · 置信度 {sub.ai_confidence}</span>}
+                  </p>
+                  <div className="song-review-links">
+                    <a href={sub.url} target="_blank" rel="noopener noreferrer">打开单曲页</a>
+                  </div>
+                  <input className="input" placeholder="不通过理由（通过可留空）"
+                    value={rejectNotes[sub.id] || ""}
+                    onChange={(e) => setRejectNotes({ ...rejectNotes, [sub.id]: e.target.value })} />
+                  <div className="song-review-actions">
+                    <button className="btn btn-primary" type="button" disabled={loading}
+                      onClick={() => decide(sub.id, "approve")}>通过</button>
+                    <button className="btn btn-danger" type="button" disabled={loading}
+                      onClick={() => decide(sub.id, "reject")}>不通过</button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+
+          {tab === "pool" && (
+            <div className="card card-pad">
+              <h3>待播池（{pool.length}）</h3>
+              {pool.length === 0 && <p className="muted">还没有通过审核的歌曲。</p>}
+              <div className="song-table-wrap">
+                <table className="table">
+                  <thead><tr><th>年级</th><th>班级</th><th>学生</th><th>歌名</th><th>演唱者</th><th>链接</th></tr></thead>
+                  <tbody>
+                    {pool.map((sub) => (
+                      <tr key={sub.id}>
+                        <td>{sub.student?.grade}</td>
+                        <td>{sub.student?.class_name}</td>
+                        <td>{sub.student?.real_name}</td>
+                        <td>{sub.title}</td>
+                        <td>{sub.artist}</td>
+                        <td><a href={sub.url} target="_blank" rel="noopener noreferrer">打开</a></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {tab === "week" && (
+            <div className="card card-pad">
+              <h3>本周排期</h3>
+              {week.draws.length === 0 && <p className="muted">本周还没有名额。</p>}
+              <div className="song-draw-list">
+                {week.draws.map((row) => (
+                  <div className="song-draw" key={row.id}>
+                    <div className="song-draw-when">
+                      <span>{row.grade}</span>
+                      <span className="muted">{row.class_name || "—"}</span>
+                    </div>
+                    <div className="song-draw-song">
+                      {row.song ? (
+                        <><b>{row.song.title}</b><span className="muted"> — {row.song.artist}</span></>
+                      ) : <span className="muted">无候选 / 未排期</span>}
+                      <span className="muted"> · {row.scheduled_date || "待排期"} · {row.status_label}</span>
+                    </div>
+                    {canManage && row.status !== "played" && row.status !== "invalid" && (
+                      <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
+                        onClick={() => redraw(row.id)}>重抽</button>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {week.carry.length > 0 && (
+                <>
+                  <h4>顺延件</h4>
+                  <div className="song-draw-list">
+                    {week.carry.map((row) => (
+                      <div className="song-draw" key={row.id}>
+                        <div className="song-draw-when">
+                          <span>{row.grade}</span>
+                          <span className="muted">{row.class_name || "—"}</span>
+                        </div>
+                        <div className="song-draw-song">
+                          {row.song ? <><b>{row.song.title}</b><span className="muted"> — {row.song.artist}</span></> : <span className="muted">无候选</span>}
+                          <span className="muted"> · 原 {row.deferred_from || "—"}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {tab === "stats" && stats && (
+            <div className="song-stats">
+              <div className="card card-pad"><b className="tnum">{stats.submissions ?? 0}</b><span>投稿</span></div>
+              <div className="card card-pad"><b className="tnum">{stats.students ?? 0}</b><span>登记学生</span></div>
+              <div className="card card-pad"><b className="tnum">{stats.played ?? 0}</b><span>已播放</span></div>
+              <div className="card card-pad"><b className="tnum">{stats.covered_classes ?? 0} / {stats.classes ?? 0}</b><span>班级覆盖</span></div>
+            </div>
+          )}
+        </div>
+      </div>
+    </AppShell>
+  );
+}

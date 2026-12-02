@@ -1,0 +1,431 @@
+"""跑操点歌 · 定向测试（配额 / 去重 / 轮换 / 广播 / AI 策略 / 权限）。"""
+from __future__ import annotations
+
+from datetime import timedelta
+from unittest import mock
+
+from django.contrib.auth.models import Permission, User
+from django.db import IntegrityError, transaction
+from django.test import TestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from accounts.models import Verification
+from accounts.test_helpers import grant_verification
+from accounts.testing import make_profile
+
+from . import ai, draw, lifecycle, services
+from .links import LinkError, normalize_artist, normalize_title, parse_song_url
+from .models import (
+    SongClass,
+    SongDraw,
+    SongGrade,
+    SongRule,
+    SongSeason,
+    SongStudent,
+    SongSubmission,
+)
+
+
+def _perm(codename: str) -> Permission:
+    return Permission.objects.get(content_type__app_label="events", codename=codename)
+
+
+class SongFixture(TestCase):
+    """公共夹具：一个进行中的学期 + 五个年级 + 每级两个班。"""
+
+    def setUp(self):
+        self.today = timezone.localdate()
+        self.season = SongSeason.objects.create(
+            name="2026-2027 第一学期",
+            start_date=self.today - timedelta(days=30),
+            end_date=self.today + timedelta(days=120),
+            run_weekdays=[1, 2, 3, 4, 5, 6, 7],
+            status=SongSeason.STATUS_ACTIVE,
+        )
+        self.grades = []
+        for index, (key, label) in enumerate(
+            [("g6", "六年级"), ("g7", "七年级"), ("g1", "高一"), ("g2", "高二"), ("g3", "高三")]
+        ):
+            grade = SongGrade.objects.create(
+                season=self.season, key=key, label=label, sort=index,
+            )
+            for class_index in range(1, 3):
+                SongClass.objects.create(
+                    grade=grade, name=f"{class_index}班", sort=class_index,
+                )
+            self.grades.append(grade)
+        self.rule, _ = SongRule.objects.get_or_create(season=self.season)
+
+        self.student_user = self._user("student", identity="student", verified=True)
+        self.teacher = self._user("teacher", identity="teacher", verified=True)
+        self.broadcaster = self._user("broadcast", identity="student", verified=True)
+        self.teacher.user_permissions.add(_perm("manage_songrequest"))
+        self.broadcaster.user_permissions.add(_perm("broadcast_songrequest"))
+
+    def _user(self, name, *, identity, verified):
+        user = User.objects.create_user(username=name, password="p")
+        make_profile(user, identity=identity, real_name="张三" if identity == "student" else "李老师")
+        if verified:
+            grant_verification(user)
+        return user
+
+    def make_student(self, name, grade, klass, *, success=0):
+        user = User.objects.create_user(username=name, password="p")
+        make_profile(user, identity="student", real_name=name)
+        grant_verification(user)
+        return SongStudent.objects.create(
+            season=self.season, user=user, real_name=name,
+            grade=grade, klass=klass, class_locked_at=timezone.now(),
+            success_count=success,
+        )
+
+    def make_submission(
+        self, student, *, title="晴天", artist="周杰伦", status=SongSubmission.STATUS_APPROVED,
+        url_key=None, played_at=None,
+    ):
+        return SongSubmission.objects.create(
+            season=self.season, student=student, title=title, artist=artist,
+            platform=SongSubmission.PLATFORM_NETEASE,
+            url=f"https://music.163.com/song?id={abs(hash((title, artist))) % 10**9}",
+            url_key=url_key or f"netease:{abs(hash((title, artist))) % 10**9}",
+            title_norm=normalize_title(title), artist_norm=normalize_artist(artist),
+            status=status, played_at=played_at,
+        )
+
+
+class LinkTests(TestCase):
+    def test_netease(self):
+        parsed = parse_song_url("https://music.163.com/song?id=123456")
+        self.assertEqual(parsed.platform, "netease")
+        self.assertEqual(parsed.url_key, "netease:123456")
+
+    def test_netease_fragment(self):
+        parsed = parse_song_url("https://music.163.com/#/song?id=123456")
+        self.assertEqual(parsed.url_key, "netease:123456")
+
+    def test_qq(self):
+        parsed = parse_song_url("https://y.qq.com/n/ryqq/songDetail/003abcDEF")
+        self.assertEqual(parsed.url_key, "qq:003abcDEF")
+
+    def test_kugou(self):
+        parsed = parse_song_url(
+            "https://www.kugou.com/mixsong/abcdef1234567890.html",
+        )
+        self.assertEqual(parsed.url_key, "kugou:abcdef1234567890")
+
+    def test_rejects_playlist_and_video(self):
+        for url in (
+            "https://music.163.com/playlist?id=123",
+            "https://y.qq.com/n/ryqq/playlist/123",
+            "https://www.douyin.com/video/123",
+            "https://www.bilibili.com/video/BV1xx",
+        ):
+            with self.assertRaises(LinkError):
+                parse_song_url(url)
+
+    def test_rejects_qq_short_link(self):
+        with self.assertRaises(LinkError):
+            parse_song_url("https://c6.y.qq.com/base/fcgi-bin/u?__=abc")
+
+    def test_platform_mismatch(self):
+        with self.assertRaises(LinkError):
+            parse_song_url("https://music.163.com/song?id=123", platform="qq")
+
+    def test_normalize(self):
+        self.assertEqual(normalize_title("晴天 (Live)"), normalize_title("晴天"))
+        self.assertEqual(normalize_artist("周杰伦 / 方文山"), normalize_artist("方文山、周杰伦"))
+
+
+class SeasonConstraintTests(SongFixture):
+    def test_only_one_active(self):
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                SongSeason.objects.create(
+                    name="另一个", start_date=self.today, end_date=self.today + timedelta(days=1),
+                    status=SongSeason.STATUS_ACTIVE,
+                )
+
+    def test_is_running_on(self):
+        self.assertTrue(self.season.is_running_on(self.today))
+        self.assertFalse(self.season.is_running_on(self.season.end_date + timedelta(days=1)))
+
+
+class ProfileQuotaTests(SongFixture):
+    def test_profile_locks_class(self):
+        student = services.set_profile(
+            self.season, self.student_user,
+            real_name="张三", grade_key="g6", class_name="1班",
+        )
+        self.assertIsNotNone(student.class_locked_at)
+        with self.assertRaises(services.SubmissionError):
+            services.set_profile(
+                self.season, self.student_user,
+                real_name="张三", grade_key="g6", class_name="2班",
+            )
+
+    @mock.patch("events.modules.songrequest.ai.queue_review", return_value="")
+    def test_submission_quota_and_active(self, _queue):
+        services.set_profile(
+            self.season, self.student_user,
+            real_name="张三", grade_key="g6", class_name="1班",
+        )
+        first = services.create_submission(
+            self.season, self.student_user,
+            title="晴天", artist="周杰伦", platform="netease",
+            url="https://music.163.com/song?id=1",
+        )
+        self.assertEqual(first.status, SongSubmission.STATUS_AI_PENDING)
+        with self.assertRaises(services.SubmissionError):
+            services.create_submission(
+                self.season, self.student_user,
+                title="七里香", artist="周杰伦", platform="netease",
+                url="https://music.163.com/song?id=2",
+            )
+
+    @mock.patch("events.modules.songrequest.ai.queue_review", return_value="")
+    def test_daily_limit_after_rejects(self, _queue):
+        services.set_profile(
+            self.season, self.student_user,
+            real_name="张三", grade_key="g6", class_name="1班",
+        )
+        for index in range(2):
+            sub = services.create_submission(
+                self.season, self.student_user,
+                title=f"歌{index}", artist="歌手", platform="netease",
+                url=f"https://music.163.com/song?id={index}",
+            )
+            sub.status = SongSubmission.STATUS_REJECTED
+            sub.save(update_fields=["status"])
+        with self.assertRaises(services.SubmissionError) as ctx:
+            services.create_submission(
+                self.season, self.student_user,
+                title="第三首", artist="歌手", platform="netease",
+                url="https://music.163.com/song?id=3",
+            )
+        self.assertIn("每天最多", str(ctx.exception))
+
+    @mock.patch("events.modules.songrequest.ai.queue_review", return_value="")
+    def test_dedupe_active_and_recent(self, _queue):
+        services.set_profile(
+            self.season, self.student_user,
+            real_name="张三", grade_key="g6", class_name="1班",
+        )
+        other = self.make_student("李四", self.grades[0], self.grades[0].classes.first())
+        self.make_submission(other, title="晴天", artist="周杰伦", status=SongSubmission.STATUS_APPROVED)
+        with self.assertRaises(services.SubmissionError) as ctx:
+            services.create_submission(
+                self.season, self.student_user,
+                title="晴天", artist="周杰伦", platform="netease",
+                url="https://music.163.com/song?id=999",
+            )
+        self.assertIn("已经在待播池", str(ctx.exception))
+
+    @mock.patch("events.modules.songrequest.ai.queue_review", return_value="")
+    def test_dedupe_recent_played(self, _queue):
+        services.set_profile(
+            self.season, self.student_user,
+            real_name="张三", grade_key="g6", class_name="1班",
+        )
+        other = self.make_student("李四", self.grades[0], self.grades[0].classes.first())
+        self.make_submission(
+            other, title="晴天", artist="周杰伦",
+            status=SongSubmission.STATUS_PLAYED,
+            played_at=timezone.now() - timedelta(days=10),
+        )
+        with self.assertRaises(services.SubmissionError) as ctx:
+            services.create_submission(
+                self.season, self.student_user,
+                title="晴天", artist="周杰伦", platform="netease",
+                url="https://music.163.com/song?id=998",
+            )
+        self.assertIn("30 天", str(ctx.exception))
+
+
+class RotationTests(SongFixture):
+    def setUp(self):
+        super().setUp()
+        self.grade = self.grades[0]
+        # 轮换测试只留一个年级，避免「每天排的是别的年级」干扰断言。
+        for grade in self.grades[1:]:
+            grade.delete()
+        self.grades = [self.grade]
+        self.class_a = self.grade.classes.order_by("sort").first()
+        self.class_b = self.grade.classes.order_by("sort").last()
+        self.student_a = self.make_student("甲", self.grade, self.class_a)
+        self.student_a2 = self.make_student("甲二", self.grade, self.class_a)
+        self.student_b = self.make_student("乙", self.grade, self.class_b)
+        self.student_b2 = self.make_student("乙二", self.grade, self.class_b)
+
+    def test_round_rotation_and_skip(self):
+        self.make_submission(self.student_a, title="A1", artist="A")
+        self.make_submission(self.student_a2, title="A2", artist="A")
+        self.make_submission(self.student_b, title="B1", artist="B")
+        self.make_submission(self.student_b2, title="B2", artist="B")
+        day = self.today
+        rows = draw.ensure_day(self.season, day)
+        first = next(row for row in rows if row.grade_id == self.grade.pk)
+        self.assertEqual(first.klass_id, self.class_a.pk)
+        lifecycle.mark_played(first.pk, self.teacher)
+
+        rows = draw.ensure_day(self.season, day + timedelta(days=7))
+        second = next(row for row in rows if row.grade_id == self.grade.pk)
+        self.assertEqual(second.klass_id, self.class_b.pk)
+        lifecycle.mark_played(second.pk, self.teacher)
+
+        # 两个班都播过 → 进入下一轮，应该又回到 A。
+        rows = draw.ensure_day(self.season, day + timedelta(days=14))
+        third = next(row for row in rows if row.grade_id == self.grade.pk)
+        self.assertEqual(third.klass_id, self.class_a.pk)
+
+    def test_empty_class_gets_makeup(self):
+        # A 班没有候选，B 班有 → 先抽 B，A 标记待补。
+        self.make_submission(self.student_b, title="B", artist="B")
+        rows = draw.ensure_day(self.season, self.today)
+        first = next(row for row in rows if row.grade_id == self.grade.pk)
+        self.assertEqual(first.klass_id, self.class_b.pk)
+        self.class_a.refresh_from_db()
+        self.assertTrue(self.class_a.makeup_due)
+
+        # 下一轮 A 有候选 → 优先补 A。
+        self.make_submission(self.student_a, title="A", artist="A")
+        lifecycle.mark_played(first.pk, self.teacher)
+        # 让 B 的轮次也过去：把 round 推进到 2，再抽。
+        self.grade.refresh_from_db()
+        self.grade.round_no = 2
+        self.grade.cursor = 0
+        self.grade.save(update_fields=["round_no", "cursor"])
+        rows = draw.ensure_day(self.season, self.today + timedelta(days=7))
+        second = next(row for row in rows if row.grade_id == self.grade.pk)
+        self.assertEqual(second.klass_id, self.class_a.pk)
+        self.assertFalse(second.submission is None)
+
+    def test_week_has_one_slot_per_grade(self):
+        week = draw.ensure_week(self.season, self.today)
+        self.assertEqual(week.draws.count(), len(self.grades))
+        self.assertEqual(len(set(week.draws.values_list("grade_id", flat=True))), len(self.grades))
+
+
+class BroadcastTests(SongFixture):
+    def setUp(self):
+        super().setUp()
+        self.grade = self.grades[0]
+        self.klass = self.grade.classes.order_by("sort").first()
+        self.student = self.make_student("甲", self.grade, self.klass)
+        self.sub = self.make_submission(self.student, title="A", artist="A")
+
+    def test_played_marks_success(self):
+        rows = draw.ensure_day(self.season, self.today)
+        row = next(row for row in rows if row.grade_id == self.grade.pk)
+        lifecycle.mark_played(row.pk, self.teacher)
+        self.sub.refresh_from_db()
+        self.student.refresh_from_db()
+        self.assertEqual(self.sub.status, SongSubmission.STATUS_PLAYED)
+        self.assertEqual(self.student.success_count, 1)
+
+    def test_invalid_refills_or_vacant(self):
+        rows = draw.ensure_day(self.season, self.today)
+        row = next(row for row in rows if row.grade_id == self.grade.pk)
+        lifecycle.mark_invalid(row.pk, self.teacher)
+        self.sub.refresh_from_db()
+        row.refresh_from_db()
+        self.assertEqual(self.sub.status, SongSubmission.STATUS_INVALID)
+        self.assertEqual(row.status, SongDraw.STATUS_VACANT)
+
+    def test_stop_defers_and_reschedules(self):
+        rows = draw.ensure_day(self.season, self.today)
+        row = next(row for row in rows if row.grade_id == self.grade.pk)
+        self.assertEqual(lifecycle.stop_day(self.season, self.today, self.teacher), 1)
+        row.refresh_from_db()
+        self.assertEqual(row.status, SongDraw.STATUS_DEFERRED)
+        self.assertIsNone(row.scheduled_date)
+        rows = draw.ensure_day(self.season, self.today + timedelta(days=1))
+        again = next(item for item in rows if item.grade_id == self.grade.pk)
+        self.assertEqual(again.status, SongDraw.STATUS_SCHEDULED)
+        self.assertEqual(again.submission_id, self.sub.pk)
+
+
+class AITests(SongFixture):
+    def test_parse_verdict(self):
+        verdict = ai.parse_verdict(
+            '{"decision":"reject","hard_rule_hit":false,"ip_blacklist_hit":true,'
+            '"ip_names":["某作品"],"region":"jp","morality_risk":"high",'
+            '"run_suitability":"unsuitable","confidence":0.9,"reasons":["不适合"]}'
+        )
+        self.assertEqual(verdict["decision"], "reject")
+        self.assertTrue(verdict["ip_blacklist_hit"])
+        self.assertEqual(verdict["region"], "jp")
+
+    def test_should_reject(self):
+        verdict = {
+            "decision": "pass", "hard_rule_hit": False, "ip_blacklist_hit": False,
+            "region": "jp", "morality_risk": "none", "run_suitability": "suitable",
+            "confidence": 0.9, "reasons": [],
+        }
+        reject, _ = ai.should_reject(verdict, self.rule)
+        self.assertTrue(reject)
+        verdict["confidence"] = 0.5
+        reject, _ = ai.should_reject(verdict, self.rule)
+        self.assertFalse(reject)
+
+    def test_hard_rule_rejects_without_ai(self):
+        self.rule.banned_artists = ["周杰伦"]
+        self.rule.save(update_fields=["banned_artists"])
+        services.set_profile(
+            self.season, self.student_user,
+            real_name="张三", grade_key="g6", class_name="1班",
+        )
+        sub = services.create_submission(
+            self.season, self.student_user,
+            title="晴天", artist="周杰伦", platform="netease",
+            url="https://music.163.com/song?id=1",
+        )
+        result = ai.review_submission(sub.pk)
+        sub.refresh_from_db()
+        self.assertEqual(result["source"], "hard_rule")
+        self.assertEqual(sub.status, SongSubmission.STATUS_AI_REJECTED)
+
+    def test_ai_unavailable_goes_manual(self):
+        services.set_profile(
+            self.season, self.student_user,
+            real_name="张三", grade_key="g6", class_name="1班",
+        )
+        sub = services.create_submission(
+            self.season, self.student_user,
+            title="晴天", artist="周杰伦", platform="netease",
+            url="https://music.163.com/song?id=2",
+        )
+        ai.review_submission(sub.pk)
+        sub.refresh_from_db()
+        self.assertEqual(sub.status, SongSubmission.STATUS_MANUAL_PENDING)
+
+
+class PermissionTests(SongFixture):
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+
+    def test_unverified_student_cannot_submit(self):
+        user = User.objects.create_user(username="unverified", password="p")
+        make_profile(user, identity="student", real_name="未认证")
+        self.client.force_authenticate(user=user)
+        resp = self.client.post("/events/song/submissions/", {
+            "title": "晴天", "artist": "周杰伦", "platform": "netease",
+            "url": "https://music.163.com/song?id=1",
+        }, format="json")
+        self.assertEqual(resp.status_code, 403)
+
+    def test_student_cannot_review(self):
+        self.client.force_authenticate(user=self.student_user)
+        resp = self.client.get("/events/song/admin/review/")
+        self.assertEqual(resp.status_code, 403)
+
+    def test_teacher_can_review(self):
+        self.client.force_authenticate(user=self.teacher)
+        resp = self.client.get("/events/song/admin/review/")
+        self.assertEqual(resp.status_code, 200)
+
+    def test_broadcaster_can_today(self):
+        self.client.force_authenticate(user=self.broadcaster)
+        resp = self.client.get("/events/song/broadcast/today/")
+        self.assertEqual(resp.status_code, 200)

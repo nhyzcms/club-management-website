@@ -58,6 +58,7 @@ SPA_PATH_PREFIXES = frozenset({
     "panorama",
     "exam",
     "postcard",
+    "song",
     "schedule",
     "tutorials",
     "join",

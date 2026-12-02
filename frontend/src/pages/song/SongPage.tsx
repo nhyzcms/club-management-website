@@ -1,0 +1,390 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import AppShell from "../../components/AppShell";
+import MobilePage from "../../components/MobilePage";
+import { useLoginModal } from "../../components/LoginModalProvider";
+import { songApi, type SongDraw, type SongPortal, type SongSubmission } from "../../api/song";
+import { isMobileDevice } from "../../utils/device";
+import "../../styles/song.css";
+
+const STATUS_BADGE: Record<string, string> = {
+  ai_pending: "badge-warning",
+  manual_pending: "badge-warning",
+  approved: "badge-brand",
+  scheduled: "badge-brand",
+  played: "badge-success",
+  ai_rejected: "badge-danger",
+  rejected: "badge-danger",
+  withdrawn: "badge-neutral",
+  invalid: "badge-danger",
+};
+
+const WEEKDAY_LABELS: Record<number, string> = {
+  1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六", 7: "周日",
+};
+
+function fmt(iso: string | null): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
+}
+
+function SongPage() {
+  const isMobile = isMobileDevice();
+  const body = <SongContent />;
+  if (isMobile) {
+    return <MobilePage title="跑操点歌" back="/m">{body}</MobilePage>;
+  }
+  return (
+    <AppShell>
+      <div className="page">
+        <div className="page-head">
+          <div className="container">
+            <div className="page-head-row">
+              <div>
+                <h1>跑操点歌</h1>
+                <p className="section-sub">每个年级每周一首，轮到你的班级，就让操场听见你的歌。</p>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className="container song-container">{body}</div>
+      </div>
+    </AppShell>
+  );
+}
+
+function SongContent() {
+  const { openLogin, authNonce } = useLoginModal();
+  const [portal, setPortal] = useState<SongPortal | null>(null);
+  const [mine, setMine] = useState<SongSubmission[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [profileForm, setProfileForm] = useState({ real_name: "", grade_key: "", class_name: "" });
+  const [form, setForm] = useState({ title: "", artist: "", platform: "netease", url: "" });
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await songApi.portal();
+      setPortal(data);
+      if (data.authenticated) {
+        const rows = await songApi.my().catch(() => ({ results: [] }));
+        setMine(rows.results);
+        setProfileForm((prev) => ({
+          real_name: prev.real_name || data.me?.real_name || "",
+          grade_key: prev.grade_key || data.grades[0]?.key || "",
+          class_name: prev.class_name || data.grades[0]?.classes[0]?.name || "",
+        }));
+      } else {
+        setMine([]);
+      }
+    } catch (err: any) {
+      setError(err?.message || "加载失败，请刷新重试");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load, authNonce]);
+
+  const selectedGrade = useMemo(
+    () => portal?.grades.find((g) => g.key === profileForm.grade_key),
+    [portal, profileForm.grade_key],
+  );
+
+  const studentReady = Boolean(
+    portal?.authenticated
+    && portal.profile?.is_verified
+    && portal.profile?.identity === "student",
+  );
+  const registered = Boolean(portal?.me?.registered);
+  const canSubmit = Boolean(portal?.me?.can_submit);
+
+  async function submitProfile(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await songApi.saveProfile(profileForm);
+      setNotice("登记完成，班级已锁定到本学期末。");
+      await load();
+    } catch (err: any) {
+      setError(err?.message || "登记失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitSong(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await songApi.create(form);
+      setForm({ title: "", artist: "", platform: "netease", url: "" });
+      setNotice("投稿已提交，AI / 教师审核结果会在「我的投稿」里更新。");
+      await load();
+    } catch (err: any) {
+      setError(err?.message || "提交失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function act(id: number, action: "withdraw" | "appeal") {
+    if (action === "withdraw" && !window.confirm("确认撤回这首投稿？撤回后本次提交次数不退还。")) return;
+    setBusy(true);
+    setError("");
+    try {
+      await songApi.action(id, action);
+      setNotice(action === "withdraw" ? "已撤回。" : "已申请人工复核。");
+      await load();
+    } catch (err: any) {
+      setError(err?.message || "操作失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (loading) {
+    return <div className="song-loading">正在加载点歌台…</div>;
+  }
+
+  return (
+    <div className="song-page">
+      {error && <div className="song-alert song-alert-error">{error}</div>}
+      {notice && <div className="song-alert song-alert-ok">{notice}</div>}
+
+      {!portal?.season && (
+        <div className="card card-pad song-empty">
+          <h2>本学期点歌还没开始</h2>
+          <p className="muted">等老师在管理端开启学期后，这里会出现点歌入口。</p>
+        </div>
+      )}
+
+      {portal?.season && (
+        <>
+          <div className="song-hero card card-pad">
+            <div>
+              <span className="badge badge-brand">{portal.season.status_label}</span>
+              <h2>{portal.season.name}</h2>
+              <p className="muted">
+                {fmt(portal.season.start_date)} — {fmt(portal.season.end_date)}
+                {" · "}
+                跑操日：{portal.season.run_weekdays.map((d) => WEEKDAY_LABELS[d] || d).join("、")}
+              </p>
+            </div>
+            <div className="song-quota">
+              <div><b className="tnum">{portal.me?.submit_remaining ?? 3}</b><span>剩余提交</span></div>
+              <div><b className="tnum">{portal.me?.daily_limit ? Math.max(0, portal.me.daily_limit - portal.me.daily_used) : 2}</b><span>今日剩余</span></div>
+              <div><b className="tnum">{portal.me?.success_used ?? 0}</b><span>已播放</span></div>
+            </div>
+          </div>
+
+          {!portal.authenticated && (
+            <div className="card card-pad song-callout">
+              <h3>登录后点歌</h3>
+              <p className="muted">点歌需要先登录，并完成账号认证。认证通过后，第一次登记姓名 / 年级 / 班级，之后本学期锁定。</p>
+              <button className="btn btn-primary" type="button" onClick={() => openLogin()}>登录 / 注册</button>
+            </div>
+          )}
+
+          {portal.authenticated && !studentReady && (
+            <div className="card card-pad song-callout">
+              <h3>还不是点歌身份</h3>
+              <p className="muted">
+                点歌平台仅限已认证在校生使用。当前账号
+                {portal.profile?.is_verified ? "身份不是「在校生」" : "还没有完成认证"}，
+                请先到个人资料页完成认证 / 修改身份。
+              </p>
+              <a className="btn btn-secondary" href="#/profile">去个人资料</a>
+            </div>
+          )}
+
+          {studentReady && !registered && (
+            <form className="card card-pad song-form" onSubmit={submitProfile}>
+              <h3>首次登记</h3>
+              <p className="muted">姓名、年级、班级提交后本学期锁定，下学期自动解锁。</p>
+              <div className="song-form-grid">
+                <label className="field">
+                  <span>点歌人姓名</span>
+                  <input className="input" value={profileForm.real_name}
+                    onChange={(e) => setProfileForm({ ...profileForm, real_name: e.target.value })}
+                    maxLength={64} required />
+                </label>
+                <label className="field">
+                  <span>年级</span>
+                  <select className="select" value={profileForm.grade_key}
+                    onChange={(e) => {
+                      const grade = portal.grades.find((g) => g.key === e.target.value);
+                      setProfileForm({
+                        ...profileForm,
+                        grade_key: e.target.value,
+                        class_name: grade?.classes[0]?.name || "",
+                      });
+                    }}>
+                    {portal.grades.map((g) => <option key={g.key} value={g.key}>{g.label}</option>)}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>班级</span>
+                  <select className="select" value={profileForm.class_name}
+                    onChange={(e) => setProfileForm({ ...profileForm, class_name: e.target.value })}>
+                    {(selectedGrade?.classes || []).map((c) => (
+                      <option key={c.name} value={c.name}>{c.name}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <button className="btn btn-primary" type="submit" disabled={busy}>登记并锁定</button>
+            </form>
+          )}
+
+          {studentReady && registered && (
+            <div className="card card-pad song-profile-line">
+              <span className="badge badge-neutral">{portal.me?.grade} {portal.me?.class_name}</span>
+              <span>{portal.me?.real_name}</span>
+              <span className="muted">班级已锁定，下学期自动解锁</span>
+            </div>
+          )}
+
+          {studentReady && registered && (
+            <form className="card card-pad song-form" onSubmit={submitSong}>
+              <h3>点一首歌</h3>
+              {!canSubmit && portal.me?.reason && (
+                <div className="song-alert song-alert-warn">{portal.me.reason}</div>
+              )}
+              <div className="song-form-grid">
+                <label className="field">
+                  <span>歌名</span>
+                  <input className="input" value={form.title} maxLength={120} required
+                    onChange={(e) => setForm({ ...form, title: e.target.value })} />
+                </label>
+                <label className="field">
+                  <span>演唱者</span>
+                  <input className="input" value={form.artist} maxLength={120} required
+                    onChange={(e) => setForm({ ...form, artist: e.target.value })} />
+                </label>
+                <label className="field">
+                  <span>平台</span>
+                  <select className="select" value={form.platform}
+                    onChange={(e) => setForm({ ...form, platform: e.target.value })}>
+                    <option value="netease">网易云音乐</option>
+                    <option value="qq">QQ 音乐</option>
+                    <option value="kugou">酷狗音乐</option>
+                  </select>
+                </label>
+                <label className="field song-url-field">
+                  <span>单曲链接</span>
+                  <input className="input" value={form.url} maxLength={500} required
+                    placeholder="粘贴「单曲」页面链接，不是歌单 / 短视频"
+                    onChange={(e) => setForm({ ...form, url: e.target.value })} />
+                </label>
+              </div>
+              <div className="song-form-foot">
+                <button className="btn btn-primary" type="submit" disabled={busy || !canSubmit}>
+                  提交点歌
+                </button>
+                <span className="muted">AI 初审 → 教师审核 → 进入播放池；每学期最多 3 次提交。</span>
+              </div>
+            </form>
+          )}
+
+          <div className="song-columns">
+            <section className="card card-pad">
+              <h3>我的投稿</h3>
+              {mine.length === 0 && <p className="muted">还没有投稿。</p>}
+              <div className="song-sub-list">
+                {mine.map((sub) => (
+                  <article className="song-sub" key={sub.id}>
+                    <div className="song-sub-head">
+                      <div>
+                        <b>{sub.title}</b>
+                        <span className="muted"> — {sub.artist}</span>
+                      </div>
+                      <span className={`badge ${STATUS_BADGE[sub.status] || "badge-neutral"}`}>
+                        {sub.status_label}
+                      </span>
+                    </div>
+                    <div className="song-sub-meta">
+                      <span>{sub.platform_label}</span>
+                      <span>{fmt(sub.created_at)}</span>
+                      <a href={sub.url} target="_blank" rel="noopener noreferrer">打开单曲页</a>
+                    </div>
+                    {sub.ai_comment && <p className="song-sub-note">AI：{sub.ai_comment}</p>}
+                    {sub.review_note && <p className="song-sub-note">教师：{sub.review_note}</p>}
+                    <div className="song-sub-actions">
+                      {sub.can_withdraw && (
+                        <button className="btn btn-ghost btn-sm" type="button" disabled={busy}
+                          onClick={() => act(sub.id, "withdraw")}>撤回</button>
+                      )}
+                      {sub.can_appeal && (
+                        <button className="btn btn-secondary btn-sm" type="button" disabled={busy}
+                          onClick={() => act(sub.id, "appeal")}>申请人工复核</button>
+                      )}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+
+            <section className="card card-pad">
+              <h3>本周歌单</h3>
+              <DrawList rows={portal.week} />
+              {portal.rule && (
+                <div className="song-rules">
+                  <h4>准入规则</h4>
+                  <p className="muted">
+                    禁用地区：{portal.rule.blocked_region_labels.length
+                      ? portal.rule.blocked_region_labels.join("、")
+                      : "无"}
+                    {" · "}
+                    黑名单歌曲 {portal.rule.banned_song_count} 首 / 作品 {portal.rule.banned_ip_count} 部
+                  </p>
+                  {portal.rule.custom_prompt && <p className="muted">{portal.rule.custom_prompt}</p>}
+                </div>
+              )}
+            </section>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export function DrawList({ rows }: { rows: SongDraw[] }) {
+  if (!rows.length) return <p className="muted">本周还没有排期。</p>;
+  return (
+    <div className="song-draw-list">
+      {rows.map((row) => (
+        <div className="song-draw" key={row.id}>
+          <div className="song-draw-when">
+            <span>{row.grade}</span>
+            <span className="muted">{row.class_name || "—"}</span>
+          </div>
+          <div className="song-draw-song">
+            {row.song ? (
+              <>
+                <b>{row.song.title}</b>
+                <span className="muted"> — {row.song.artist}</span>
+                <a href={row.song.url} target="_blank" rel="noopener noreferrer">播放页</a>
+              </>
+            ) : (
+              <span className="muted">本周空缺</span>
+            )}
+          </div>
+          <span className={`badge ${row.status === "played" ? "badge-success" : row.status === "vacant" ? "badge-neutral" : "badge-brand"}`}>
+            {row.status_label}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export default SongPage;
