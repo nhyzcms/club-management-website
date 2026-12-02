@@ -242,6 +242,19 @@ class ProfileQuotaTests(SongFixture):
         self.assertIn("30 天", str(ctx.exception))
 
 
+class WeekPlanTests(SongFixture):
+    def test_slot_order_follows_grade_rotation(self):
+        week = draw.ensure_week(self.season, self.today)
+        iso_week = self.today.isocalendar()[1]
+        shift = (iso_week - 1) % len(self.grades)
+        expected = [g.pk for g in self.grades[shift:] + self.grades[:shift]]
+        self.assertEqual(week.grade_order, expected)
+        self.assertEqual(
+            list(week.draws.order_by("slot_index").values_list("grade_id", flat=True)),
+            expected,
+        )
+
+
 class RotationTests(SongFixture):
     def setUp(self):
         super().setUp()
@@ -310,6 +323,9 @@ class BroadcastTests(SongFixture):
     def setUp(self):
         super().setUp()
         self.grade = self.grades[0]
+        for grade in self.grades[1:]:
+            grade.delete()
+        self.grades = [self.grade]
         self.klass = self.grade.classes.order_by("sort").first()
         self.student = self.make_student("甲", self.grade, self.klass)
         self.sub = self.make_submission(self.student, title="A", artist="A")

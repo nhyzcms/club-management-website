@@ -42,6 +42,7 @@ def ensure_week(season, day) -> SongWeek:
     if week.grade_order and len(week.grade_order) == len(grades):
         return week
 
+    order = []
     if grades:
         shift = (iso_week - 1) % len(grades)
         order = grades[shift:] + grades[:shift]
@@ -51,11 +52,20 @@ def ensure_week(season, day) -> SongWeek:
         week.grade_order = []
         week.save(update_fields=["grade_order"])
 
-    for index, grade in enumerate(grades):
-        SongDraw.objects.get_or_create(
+    # slot_index 必须跟随「本周轮转后的年级顺序」，否则每天永远先排同一个年级。
+    for index, grade in enumerate(order):
+        row, created = SongDraw.objects.get_or_create(
             week=week, grade=grade,
             defaults={"slot_index": index + 1, "status": SongDraw.STATUS_PENDING},
         )
+        if (
+            not created
+            and row.status == SongDraw.STATUS_PENDING
+            and row.scheduled_date is None
+            and row.slot_index != index + 1
+        ):
+            row.slot_index = index + 1
+            row.save(update_fields=["slot_index"])
     return week
 
 
