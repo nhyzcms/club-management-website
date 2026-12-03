@@ -194,8 +194,21 @@ def resolve_signed_payload(payload: str) -> list[MemberIdentity]:
     return [row] if verify_barcode_signature(row.code, sig) else []
 
 
-def public_member_payload(row: MemberIdentity) -> dict:
-    """扫码页与查询页共用的最小公开字段（电话 / 校牌号 / 学号 / 邮箱绝不出现）。"""
+def mask_member_code(code: str) -> str:
+    """识别码只留末 2 位（``2501****`` 的展示口径）。"""
+    code = (code or "").strip()
+    if len(code) <= 2:
+        return "*" * len(code)
+    return "*" * (len(code) - 2) + code[-2:]
+
+
+def public_member_payload(row: MemberIdentity, *, code_visible: bool = True) -> dict:
+    """扫码页与查询页共用的最小公开字段（电话 / 校牌号 / 学号 / 邮箱绝不出现）。
+
+    ``code_visible=False`` 时识别码脱敏（issue #379）：姓名查询是公开入口，
+    批量返回完整码等于把「扫码核验的载体」交给任何未认证访客；签名载荷 /
+    扫码校验路径本身就是持码人出示，仍返回完整码。
+    """
     avatar_url = None
     if row.user_id:
         profile = Profile.objects.filter(user_id=row.user_id).first()
@@ -204,7 +217,7 @@ def public_member_payload(row: MemberIdentity) -> dict:
     return {
         "name": row.name,
         "cohort": row.cohort,
-        "code": row.code,
+        "code": row.code if code_visible else mask_member_code(row.code),
         "status": row.status,
         "avatar": avatar_url,
     }
