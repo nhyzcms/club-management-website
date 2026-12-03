@@ -256,6 +256,11 @@ class CanRespondTest(TestCase):
     def test_members_open_allows_authenticated(self):
         self.assertTrue(can_respond(self.members_open, self.user))
 
+    def test_members_open_blocks_authenticated_but_unverified(self):
+        # issue #376：开放注册下「已登录」不等于「是成员」——访客账号不能作答。
+        visitor = User.objects.create_user(username="visitor", password="x")
+        self.assertFalse(can_respond(self.members_open, visitor))
+
     def test_closed_blocks_respond(self):
         self.assertFalse(can_respond(self.public_closed, AnonymousUser()))
 

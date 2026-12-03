@@ -402,6 +402,8 @@ class ActivityListOwedTest(TestCase):
     def _create_open_delib(self):
         a = Activity.objects.create(
             type="deliberation", status="open", title="列表众议", creator=self.author,
+            # 受众=公开：本组用例测 owed 谓词，不测受众轴（未认证访客也要能看见这一行）。
+            audience="public",
         )
         approve_activity(a)
         VoteOption.objects.create(activity=a, text="A", order=0)
