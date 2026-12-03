@@ -9,6 +9,7 @@ import os
 import uuid
 from datetime import timedelta
 
+from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.files.storage import default_storage
 from django.db import IntegrityError, transaction
@@ -756,6 +757,35 @@ class ActivityViewSet(viewsets.ModelViewSet):
                 {"detail": "今日问卷附件上传总量已达上限，请明天再试或联系管理员。"},
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
+        # 分源配额（issue #381）：全局额度是全站共享的，单个来源不该能一次耗尽。
+        # 设备维度优先（设备号可轮换，但轮换本身有发号限流）；IP 维度作高水位兜底。
+        since = timezone.now() - timedelta(hours=24)
+        device_id = device_id_from_request(request) or ""
+        if device_id:
+            used_device = (
+                SurveyUpload.objects.filter(
+                    created_at__gte=since, device_id=device_id,
+                ).aggregate(total=Sum("size"))["total"]
+                or 0
+            )
+            if used_device + size > settings.SURVEY_UPLOAD_DEVICE_DAILY_BYTES:
+                return Response(
+                    {"detail": "当前设备的问卷附件上传量已达今日上限，请明天再试。"},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
+        owner_ip = client_ip_from_request(request) or ""
+        if owner_ip:
+            used_ip = (
+                SurveyUpload.objects.filter(
+                    created_at__gte=since, owner_ip=owner_ip,
+                ).aggregate(total=Sum("size"))["total"]
+                or 0
+            )
+            if used_ip + size > settings.SURVEY_UPLOAD_IP_DAILY_BYTES:
+                return Response(
+                    {"detail": "当前网络的问卷附件上传量已达今日上限，请明天再试。"},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
 
         # 摘要要在 storage 消费文件前算；chunks() 读完把指针拨回起点。
         digest = hashlib.sha256()

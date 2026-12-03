@@ -358,6 +358,18 @@ DEVICE_TOKEN_COOKIE_NAME = _cookies["DEVICE_TOKEN_COOKIE_NAME"]
 # Django 按浏览器会话 cookie 处理（max-age 不下发，关闭浏览器即失效）。
 REMEMBER_LOGIN_SECONDS = 30 * 24 * 60 * 60
 
+# ── 问卷附件上传的分源日配额（issue #381）─────────────────────────────
+# 全局配额（policy.survey_upload_daily_bytes）是全站兜底；这里再加「单一设备 /
+# 单一 IP」的日上限，避免一个来源把全体用户当天的额度写满。
+# 设备维度是主约束；IP 维度只作高水位兜底——校园 NAT 下几十台设备共用一个出口 IP，
+# 5MB/天/IP 这类小额度会把整间机房一起挡掉。
+SURVEY_UPLOAD_DEVICE_DAILY_BYTES = int(
+    os.environ.get("SURVEY_UPLOAD_DEVICE_DAILY_BYTES", 20 * 1024 * 1024)
+)
+SURVEY_UPLOAD_IP_DAILY_BYTES = int(
+    os.environ.get("SURVEY_UPLOAD_IP_DAILY_BYTES", 100 * 1024 * 1024)
+)
+
 # IP → 城市定位（离线 ip2region xdb，魏 11MB，不入库；缺失时自动降级为只记 IP）。
 IP2REGION_DB = os.environ.get("IP2REGION_DB", str(BASE_DIR / "data" / "ip2region_v4.xdb"))
 
