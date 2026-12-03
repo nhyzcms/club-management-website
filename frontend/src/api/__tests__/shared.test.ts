@@ -78,11 +78,29 @@ describe("readResponse", () => {
     expect(await readResponse(res(200, { a: 1 }))).toEqual({ ok: true, data: { a: 1 } });
   });
 
-  it("非 JSON 响应 → 网络错误", async () => {
+  it("非 JSON 的 403 → 按状态码归类为 forbidden，而不是网络错误", async () => {
+    // 回归 #415：Django 的 CSRF 403 是 HTML 页，旧实现把它伪装成
+    // 「网络连接失败 / Failed to fetch」，真实原因被彻底掩盖。
+    expect(await readResponse(res(403, undefined, true))).toEqual({
+      ok: false,
+      error: { kind: "forbidden" },
+      message: "请求失败（403）",
+    });
+  });
+
+  it("非 JSON 的 502 → http 错误并带状态码", async () => {
     expect(await readResponse(res(502, undefined, true))).toEqual({
       ok: false,
-      error: { kind: "network" },
-      message: "Failed to fetch",
+      error: { kind: "http", status: 502 },
+      message: "请求失败（502）",
+    });
+  });
+
+  it("2xx 但响应体不是 JSON → 响应格式异常（不是网络错误）", async () => {
+    expect(await readResponse(res(200, undefined, true))).toEqual({
+      ok: false,
+      error: { kind: "http", status: 200 },
+      message: "响应格式异常（200）",
     });
   });
 
@@ -147,6 +165,12 @@ describe("getCSRFToken", () => {
 
   it("缺失时返回空串", () => {
     expect(getCSRFToken()).toBe("");
+  });
+
+  it("test 环境的 test_csrftoken 也能读到（#415）", () => {
+    document.cookie = "test_csrftoken=xyz789";
+    expect(getCSRFToken()).toBe("xyz789");
+    document.cookie = "test_csrftoken=; expires=Thu, 01 Jan 1970 00:00:00 GMT";
   });
 });
 

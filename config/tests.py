@@ -46,6 +46,23 @@ class SettingsHygieneTest(TestCase):
             resp.headers["Strict-Transport-Security"].startswith("max-age=31536000"),
         )
 
+    def test_test_env_cookie_names_are_isolated_from_production(self):
+        # #415：生产与 test 同主机名，同名 cookie 的 Secure 属性会让非安全源
+        # 的写入被浏览器静默丢弃（Leave Secure Cookies Alone）。test 必须换名。
+        from config import settings as cfg
+
+        prod = cfg._cookie_names("production")
+        self.assertEqual(prod["CSRF_COOKIE_NAME"], "csrftoken")
+        self.assertEqual(prod["SESSION_COOKIE_NAME"], "sessionid")
+        self.assertEqual(prod["DEVICE_TOKEN_COOKIE_NAME"], "device_token")
+
+        test = cfg._cookie_names("test")
+        self.assertEqual(test["CSRF_COOKIE_NAME"], "test_csrftoken")
+        self.assertEqual(test["SESSION_COOKIE_NAME"], "test_sessionid")
+        self.assertEqual(test["DEVICE_TOKEN_COOKIE_NAME"], "test_device_token")
+        # 大小写 / 空格归一
+        self.assertEqual(cfg._cookie_names(" TEST ")["SESSION_COOKIE_NAME"], "test_sessionid")
+
     def test_private_media_root_is_separate_from_public_media(self):
         # 身份证明等审计留底绝不能落在公开 MEDIA_ROOT 之内（DEBUG 下后者被整目录公开服务）。
         private = Path(settings.PRIVATE_MEDIA_ROOT).resolve()

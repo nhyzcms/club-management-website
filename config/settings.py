@@ -49,6 +49,27 @@ def _https_security(debug):
     }
 
 
+def _cookie_names(site_env):
+    """test 环境的 Cookie 名加 ``test_`` 前缀，避免与同主机名下的生产互踩。
+
+    根因（issue #415，2026-12 实测）：生产与 test 跑在同一主机名
+    ``8.153.145.175``（生产 https、test http:52603）。Cookie 不区分端口与协议，
+    生产下发的 ``csrftoken`` / ``sessionid`` / ``device_token`` 带 ``Secure``；
+    浏览器执行 RFC 6265bis「Leave Secure Cookies Alone」——非安全源不得创建/覆盖
+    同名 cookie，test 环境的 Set-Cookie 被**静默丢弃**，于是登录/注册一律
+    ``CSRF cookie not set``。
+
+    换名是唯一不依赖域名的解法（Cookie 名不同 → 不构成同名覆盖）。
+    生产（默认）保持 Django 原生名，行为零变化。
+    """
+    prefix = "test_" if (site_env or "").strip().lower() == "test" else ""
+    return {
+        "CSRF_COOKIE_NAME": f"{prefix}csrftoken",
+        "SESSION_COOKIE_NAME": f"{prefix}sessionid",
+        "DEVICE_TOKEN_COOKIE_NAME": f"{prefix}device_token",
+    }
+
+
 def _email_backend_for(host_user):
     """邮件后端选择：配了 SMTP 用户名 → 163 SMTP（SSL/465）；否则 dev 用 console。
 
@@ -326,6 +347,12 @@ _https = _https_security(DEBUG)
 SECURE_HSTS_SECONDS = _https["SECURE_HSTS_SECONDS"]
 SESSION_COOKIE_SECURE = _https["SESSION_COOKIE_SECURE"]
 CSRF_COOKIE_SECURE = _https["CSRF_COOKIE_SECURE"]
+
+# test 环境与生产同主机名 → Cookie 名隔离（issue #415）；生产保持原生名。
+_cookies = _cookie_names(SITE_ENV)
+CSRF_COOKIE_NAME = _cookies["CSRF_COOKIE_NAME"]
+SESSION_COOKIE_NAME = _cookies["SESSION_COOKIE_NAME"]
+DEVICE_TOKEN_COOKIE_NAME = _cookies["DEVICE_TOKEN_COOKIE_NAME"]
 
 # 「记住登录」勾选时的会话有效期（30 天）。不勾 → login_view 调 set_expiry(0)，
 # Django 按浏览器会话 cookie 处理（max-age 不下发，关闭浏览器即失效）。
