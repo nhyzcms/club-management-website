@@ -48,7 +48,7 @@ class IdentityProofDownloadViewTest(TestCase):
 
     def test_anonymous_redirected_to_login(self):
         from django.test import Client
-        self.assertEqual(Client().get(f"/auth/identity-proof/{self.proof.pk}/").status_code, 302)
+        self.assertEqual(Client().get(f"/auth/identity-proof/{self.proof.pk}/").status_code, 401)
 
     def test_missing_file_404(self):
         # 物理文件被删 → 404（非 500）

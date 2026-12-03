@@ -70,7 +70,7 @@ class EmailBindTest(TestCase):
         self.assertIn("new@163.com", mail.outbox[0].to)
 
     def test_bind_requires_login(self):
-        self.assertEqual(_bind(Client(), "new@163.com").status_code, 302)
+        self.assertEqual(_bind(Client(), "new@163.com").status_code, 401)
 
     def test_bind_rejects_invalid_email(self):
         self.assertEqual(_bind(self._client(), "not-an-email").status_code, 400)
