@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -98,7 +99,7 @@ from .utils import (
     record_user_session,
 )
 from .validity import enforce_account_validity
-from .visibility import content_visibility, profile_view_for
+from .visibility import content_visibility, is_admin_viewer, profile_view_for
 
 logger = logging.getLogger(__name__)
 
@@ -788,9 +789,12 @@ def member_lookup_view(request):
         )
 
     rows = member_lookup.search_members(query)
+    code_visible = is_verified(request.user)
     return JsonResponse({
         "found": bool(rows),
-        "results": [member_lookup.public_member_payload(row) for row in rows],
+        "results": [
+            member_lookup.public_member_payload(row, code_visible=code_visible) for row in rows
+        ],
         "quota": quota,
     })
 
@@ -1694,17 +1698,38 @@ def _role_for(user):
     return {"label": "访客", "variant": "visitor"}
 
 
+#: 用户名开头的学号段（4–12 位数字，可带空格）。只用于展示层脱敏，不改库。
+_STUDENT_NO_PREFIX = re.compile(r"^\s*\d{4,12}\s*")
+
+
+def public_username(username: str) -> str:
+    """用户目录对非管理员展示的用户名：去掉开头的学号段（issue #379）。
+
+    学号是个人信息，用户名却常形如 ``26xxxxx 姓名``；整串批量下发等于把
+    学号名册交给任何登录用户。姓名本身在本站是公开的（关于页联系人），
+    所以只剥学号、保留可读部分；剥空时回退原文，避免界面出现空行。
+    """
+    cleaned = _STUDENT_NO_PREFIX.sub("", (username or "").strip()).strip()
+    return cleaned or (username or "").strip()
+
+
 def _public_role_for(viewed, viewer):
     """**对外**展示的身份徽章：超级管理员一律显示为「管理员」（ADR-0042）。
 
     超管的存在只在后台与本人可见——访客 / 普通成员查看他人主页时看不到
     ``superadmin`` 徽章，避免通过徽章反推出站点存在超级管理员账户。
     本人查看自己的快照仍走 :func:`_role_for`（``/auth/me/``），不受影响。
+
+    issue #379 追加：管理员徽章也不对普通用户展示（与用户名里的学号组合
+    就是「目标名单」）。非管理员看他人一律得到粗粒度的「用户」。
     """
     role = _role_for(viewed)
-    if role["variant"] == "superadmin" and (
-        viewer is None or getattr(viewer, "pk", None) != viewed.pk
-    ):
+    is_self = viewer is not None and getattr(viewer, "pk", None) == viewed.pk
+    if not is_self and not is_admin_viewer(viewer):
+        if role["variant"] in ("admin", "superadmin"):
+            return {"label": "用户", "variant": "user"}
+        return role
+    if role["variant"] == "superadmin" and not is_self:
         return {"label": "管理员", "variant": "admin"}
     return role
 
@@ -2045,12 +2070,16 @@ def users_view(request):
         # 越界页：返回空 results，信封仍在（前端页码器不会请求越界页，防御性处理）
         return JsonResponse({"count": qs.count(), "next": None, "previous": None, "results": []})
 
+    # 用户名里常带学号（`26xxxxx 姓名`）。学号属个人信息，不该在用户目录里
+    # 批量下发（issue #379）：非管理员视角只保留学号之后的部分（姓名/昵称），
+    # 管理员仍看到完整用户名（后台处置需要）。
+    show_full = is_admin_viewer(request.user)
     data = []
     for u in page:
         profile = getattr(u, "profile", None)
         data.append({
             "id": u.id, # type: ignore
-            "username": u.username,
+            "username": u.username if show_full else public_username(u.username),
             "nickname": profile.nickname if profile else "",
             "avatar": profile.avatar.url if profile and profile.avatar else None,
         })
