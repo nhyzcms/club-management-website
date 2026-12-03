@@ -171,6 +171,8 @@ MIDDLEWARE = [
     'common.middleware.BasicAuthGateMiddleware',
     # 维护旗标 run/MAINTENANCE：503 HTML，不碰 DB / session（须先于 Session/CSRF/Tus）。
     'common.middleware.MaintenanceModeMiddleware',
+    # /admin/ 的 IP 白名单（issue #382）：ADMIN_ALLOWED_IPS 为空时是 no-op。
+    'common.middleware.AdminIPAllowlistMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'corsheaders.middleware.CorsMiddleware',
@@ -407,6 +409,15 @@ NOTIFICATIONS_DELIVERY_ASYNC = os.environ.get(
 # `LoginRoute` 打开弹窗；XHR 上的 302 另由 `ApiLoginRedirectMiddleware`
 # 改写成 401 JSON——少了后两者，匿名请求就会拿到 HTML 错误页。
 LOGIN_URL = "/login/"
+
+# /admin/ 的 IP 白名单（issue #382）。留空 = 不限制（默认，行为零变化）；
+# 配置后只允许这些 IP 访问后台，其余一律 404（不暴露后台存在性）。
+# 例：ADMIN_ALLOWED_IPS="8.153.145.175,10.0.0.8"
+ADMIN_ALLOWED_IPS = [
+    ip.strip()
+    for ip in os.environ.get("ADMIN_ALLOWED_IPS", "").split(",")
+    if ip.strip()
+]
 
 # Origin of the frontend, used to build links sent to users (e.g. password-reset /
 # verify-email email). Override via the FRONTEND_URL env var in production.
