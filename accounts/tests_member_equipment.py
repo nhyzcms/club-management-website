@@ -89,7 +89,7 @@ class MemberEquipmentApiTest(TestCase):
         self.assertFalse(MemberEquipment.objects.exists())
 
     def test_login_required(self):
-        self.assertEqual(self.client.get(self.list_url).status_code, 302)
+        self.assertEqual(self.client.get(self.list_url).status_code, 401)
 
     def test_profile_reports_is_member(self):
         self.client.force_login(self.member)

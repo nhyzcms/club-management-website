@@ -175,6 +175,33 @@ class LoginThrottleMiddleware:
         return self.get_response(request)
 
 
+class ApiLoginRedirectMiddleware:
+    """把 `@login_required` 的 302 改写为 401 JSON（只作用于登录跳转本身）。
+
+    XHR 拿到 302 会跟着跳到 HTML 页，前端把非 JSON 归成「网络错误」——
+    真实原因（未登录）被彻底掩盖。这里只认「Location 指向 LOGIN_URL」这一种 302：
+    真正的重定向（登录成功、APPEND_SLASH 等）保持原样。
+
+    浏览器导航到 HTML 页面不经过本中间件（站内页面全在 SPA 里，受保护页由前端
+    SessionGuard 处理）；`/legacy/` 只读版不读 session，不受影响。
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        if (
+            response.status_code in (301, 302)
+            and response.headers.get("Location", "").startswith(settings.LOGIN_URL)
+        ):
+            return JsonResponse(
+                {"error": "未登录。", "login_required": True},
+                status=401,
+            )
+        return response
+
+
 class DeviceTokenMiddleware:
     """统一设备令牌（ADR-0047）：验签 / 签发 / 挂 ``request.device_token``。
 

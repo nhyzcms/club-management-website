@@ -134,7 +134,8 @@ class MaintenanceFlagOffTest(_FlagMixin, TestCase):
 
     def test_unknown_path_is_404_not_maintenance(self):
         """catch-all 已移除：未知路径走 Django 404，而不是维护页或 SPA 壳。"""
-        resp = self.client.get("/login/")
+        # 用真正的未知路径：`/login/` 已登记进 SPA 深链接白名单。
+        resp = self.client.get("/definitely-not-a-route/")
         self.assertEqual(resp.status_code, 404)
         self.assertTemplateNotUsed(resp, "maintenance.html")
 

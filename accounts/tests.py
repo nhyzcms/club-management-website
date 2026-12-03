@@ -104,8 +104,9 @@ class LogoutViewTest(TestCase):
         self.assertEqual(response.status_code, 200)
 
     def test_logout_unauthenticated(self):
+        # #416：未登录的 XHR 统一 401 JSON（中间件把 @login_required 的 302 改写掉）。
         response = self.client.post("/auth/logout/")
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 401)
 
     def test_logout_revokes_only_this_device(self):
         # 多端登录（ADR-0028）：退出当前设备只下线本机，其他设备保持登录态。
@@ -137,7 +138,8 @@ class MeViewTest(TestCase):
 
     def test_me_unauthenticated(self):
         response = self.client.get("/auth/me/")
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response["Content-Type"], "application/json")
 
     def test_me_permissions_all_false_for_normal_user(self):
         self.client.login(username="testuser", password="secret123")
@@ -571,8 +573,9 @@ class MultiDeviceSessionMiddlewareTest(TestCase):
         self.assertEqual(resp.json()["reason"], "session_superseded")
 
     def test_anonymous_request_passes_through(self):
-        # /auth/me/ is login_required → anonymous gets 302, not a 500 from the middleware
-        self.assertEqual(Client().get("/auth/me/").status_code, 302)
+        # /auth/me/ is login_required → anonymous gets 302 from the view, which the
+        # login-redirect middleware rewrites to 401 JSON (#416). Not a 500 either way.
+        self.assertEqual(Client().get("/auth/me/").status_code, 401)
 
     def test_pre_feature_session_is_adopted(self):
         a = self._login()
@@ -758,7 +761,7 @@ class SessionsViewTest(TestCase):
 
     def test_requires_login(self):
         resp = Client().get("/auth/sessions/")
-        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.status_code, 401)
 
     def test_response_shape_and_device_info(self):
         c = self._login()
@@ -987,7 +990,7 @@ class UserProfileViewTest(TestCase):
         return c
 
     def test_unauthenticated_redirects(self):
-        self.assertEqual(Client().get(f"/auth/users/{self.viewed.id}/profile/").status_code, 302)
+        self.assertEqual(Client().get(f"/auth/users/{self.viewed.id}/profile/").status_code, 401)
 
     def test_unknown_user_404(self):
         c = self._login(self.viewer)
@@ -1083,7 +1086,7 @@ class UserContentViewTest(TestCase):
         return client.get(f"/auth/users/{self.owner.id}/content/?type={type_}") # pyright: ignore[reportAttributeAccessIssue]
 
     def test_unauthenticated_redirects(self):
-        self.assertEqual(Client().get(f"/auth/users/{self.owner.id}/content/?type=news").status_code, 302) # pyright: ignore[reportAttributeAccessIssue]
+        self.assertEqual(Client().get(f"/auth/users/{self.owner.id}/content/?type=news").status_code, 401) # pyright: ignore[reportAttributeAccessIssue]
 
     def test_unknown_user_404(self):
         c = self._login(self.other)

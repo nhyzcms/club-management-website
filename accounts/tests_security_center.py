@@ -32,7 +32,7 @@ class SecurityOverviewTests(TestCase):
     def test_anonymous_redirected(self):
         self.client.logout()
         resp = self.client.get("/auth/security/overview/")
-        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.status_code, 401)
 
 
 class DeviceApiTests(TestCase):
