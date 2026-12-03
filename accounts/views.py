@@ -48,7 +48,7 @@ from .status import (
     set_needs_password_change,
 )
 from .member_codes import verify_signature
-from .member_roster import ClaimError, auto_bind_on_register, claim_candidates, claim_identity
+from .member_roster import ClaimError, claim_candidates, claim_identity
 from .models import (
     AccountIdentity,
     MemberEquipment,
@@ -1473,14 +1473,6 @@ def register_view(request):
     if started_email:
         _send_verification_email(user)
 
-    # 注册即匹配（ADR-0025 2026-10-23 增补）：姓名 + 校牌号都与名册一致且唯一 → 直接绑定；
-    # 没命中不报错（名册可能还没导入），Profile.card_no 留待导入时写回名册行。
-    if card_no:
-        try:
-            auto_bind_on_register(user, user.profile)
-        except Exception:  # 绑定失败不能拖垮注册（资料已经落库，可稍后认领）
-            logger.exception("注册自动绑定社员身份失败: username=%s", username)
-
     # 注册即登录（ADR-0025）：认领等注册后置步骤需要在登录态下完成。
     # 会话记录由 user_logged_in 信号统一写 UserSession（accounts/signals.py）。
     login(request, user)
@@ -1880,14 +1872,6 @@ def profile_update_view(request):
         for field in ("nickname", "birthday", "gender", "bio"):
             setattr(profile, field, form.cleaned_data[field])
         profile.save()
-
-    # 姓名 + 校牌号都齐了才尝试自动绑名册（与注册同一条安全口径：只认双字段唯一命中，
-    # 不按姓名单独绑定，避免本人随便填个名字就冒领别人的社员身份）。
-    if name_changed or card_changed:
-        try:
-            auto_bind_on_register(request.user, profile)
-        except Exception:  # 绑定失败不能拖垮资料保存（管理员可稍后重跑匹配）
-            logger.exception("资料页自动绑定社员身份失败: username=%s", request.user.username)
 
     return JsonResponse(_profile_response(request.user, profile))
 
