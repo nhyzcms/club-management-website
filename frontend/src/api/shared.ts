@@ -132,20 +132,38 @@ export function classifyHttpResponse(status: number, data: any): ApiError {
   return { kind: "http", status };
 }
 
-/** 读取一个 HTTP 响应并映射成类型化结果（含成功分支）。响应体非 JSON 归为网络错误。 */
+/**
+ * 读取一个 HTTP 响应并映射成类型化结果（含成功分支）。
+ *
+ * 响应体不是 JSON（HTML 错误页 / 网关页 / 空体）时按**状态码**归类：
+ * 只有 `fetch` 本身抛异常才是网络错误。把非 JSON 一律当成 network 会让
+ * 「403 CSRF / 404 路由 / 502 网关」全部显示成「网络连接失败」，掩盖真实原因
+ * （issue #415 实测：Django 的 403 HTML 页被伪装成网络故障）。
+ */
 export async function readResponse<T>(res: Response): Promise<ResponseOutcome<T>> {
   if (res.status === 204) return { ok: true, data: null as T };
-  let data: any;
+  let data: any = null;
+  let parsed = false;
   try {
     data = await res.json();
+    parsed = true;
   } catch {
-    return { ok: false, error: { kind: "network" }, message: "Failed to fetch" };
+    // 非 JSON：继续走下面的状态码分支
   }
-  if (res.ok) return { ok: true, data: data as T };
+  if (res.ok) {
+    if (!parsed) {
+      return {
+        ok: false,
+        error: { kind: "http", status: res.status },
+        message: `响应格式异常（${res.status}）`,
+      };
+    }
+    return { ok: true, data: data as T };
+  }
   return {
     ok: false,
-    error: classifyHttpResponse(res.status, data),
-    message: data?.detail || data?.error || "请求失败",
+    error: classifyHttpResponse(res.status, parsed ? data : null),
+    message: (parsed && (data?.detail || data?.error)) || `请求失败（${res.status}）`,
   };
 }
 
@@ -212,7 +230,9 @@ export function setSupersedeHandler(fn: SupersedeHandler | null) {
 }
 
 export function getCSRFToken(): string {
-  const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]*)/);
+  // test 环境与生产同主机名，Cookie 名带 test_ 前缀（issue #415）；
+  // 生产没有 test_csrftoken，两个分支互不影响。
+  const match = document.cookie.match(/(?:^|;\s*)(?:test_)?csrftoken=([^;]*)/);
   return match ? decodeURIComponent(match[1]) : "";
 }
 

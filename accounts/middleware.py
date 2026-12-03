@@ -198,8 +198,9 @@ class DeviceTokenMiddleware:
         if is_legacy_readonly_path(request.path):
             return self.get_response(request)
 
+        cookie_name = device_token.cookie_name()
         token_id = device_token.verify_cookie_value(
-            request.COOKIES.get(device_token.COOKIE_NAME, "")
+            request.COOKIES.get(cookie_name, "")
         )
         issued = False
         if not token_id:
@@ -219,7 +220,7 @@ class DeviceTokenMiddleware:
 
         if issued:
             response.set_cookie(
-                device_token.COOKIE_NAME,
+                cookie_name,
                 device_token.build_cookie_value(token_id),
                 max_age=device_token.COOKIE_MAX_AGE,
                 httponly=True,
