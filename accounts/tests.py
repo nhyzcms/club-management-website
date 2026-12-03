@@ -1020,6 +1020,16 @@ class UserProfileViewTest(TestCase):
         self.assertIn("permissions", data)
         self.assertIn("groups", data)
 
+    def test_admin_role_hidden_from_regular_viewer(self):
+        """issue #379：普通用户看管理员主页只得到粗粒度「用户」徽章。"""
+        self.admin.is_staff = True
+        self.admin.save(update_fields=["is_staff"])
+        data = self._login(self.viewer).get(f"/auth/users/{self.admin.id}/profile/").json()
+        self.assertEqual(data["role"], {"label": "用户", "variant": "user"})
+        # 管理员看管理员：保留真实角色（后台处置需要）
+        data = self._login(self.admin).get(f"/auth/users/{self.admin.id}/profile/").json()
+        self.assertEqual(data["role"]["variant"], "admin")
+
     def test_admin_sees_permissions_but_not_private_fields(self):
         data = self._login(self.admin).get(f"/auth/users/{self.viewed.id}/profile/").json() # pyright: ignore[reportAttributeAccessIssue]
         self.assertTrue(data["viewer"]["is_admin"])
@@ -1187,6 +1197,27 @@ class UsersViewTest(TestCase):
     def test_out_of_range_page_returns_empty_results(self):
         data = self.client.get(self.URL, {"page": 999}).json()
         self.assertEqual(data["results"], [])
+
+    def test_student_number_prefix_hidden_from_non_admin(self):
+        """issue #379：用户名里的学号段不对普通用户下发；管理员仍见完整用户名。"""
+        from django.contrib.auth.models import Group
+
+        target = User.objects.create_user(username="2602054 张三", password="p")
+        from accounts.models import Profile
+        Profile.objects.create(user=target, nickname="")
+
+        data = self.client.get(self.URL, {"search": "2602054"}).json()
+        row = next(r for r in data["results"] if r["id"] == target.id)
+        self.assertEqual(row["username"], "张三")
+
+        admin = User.objects.create_user(username="rootadmin", password="p")
+        admin.groups.add(Group.objects.get_or_create(name="信息组")[0])
+        admin = User.objects.get(pk=admin.pk)  # 刷新权限缓存
+        c = Client()
+        c.force_login(admin)
+        data = c.get(self.URL, {"search": "2602054"}).json()
+        row = next(r for r in data["results"] if r["id"] == target.id)
+        self.assertEqual(row["username"], "2602054 张三")
 
 
 
