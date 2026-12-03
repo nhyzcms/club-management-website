@@ -168,6 +168,8 @@ MIDDLEWARE = [
     'accounts.middleware.DeviceTokenMiddleware',
     'accounts.middleware.MultiDeviceSessionMiddleware',
     'accounts.middleware.LoginThrottleMiddleware',
+    # 未登录的 XHR 拿 401 JSON，而不是跟着 302 去下载 HTML 登录页（issue #416）。
+    'accounts.middleware.ApiLoginRedirectMiddleware',
     # tus 数字头格式闸门：须早于 TusMiddleware（后者裸 int()，畸形值即 500，审计 #273）。
     'attachments.middleware.TusHeaderValidationMiddleware',
     # tus 可续传上传：把 Tus-* / Upload-* 请求头解析到 request 属性上。
@@ -360,6 +362,11 @@ NOTIFICATIONS_DELIVERY_ASYNC = os.environ.get(
     "NOTIFICATIONS_DELIVERY_ASYNC", "0" if TESTING else "1",
 ).lower() in ("1", "true", "yes", "on")
 
+# 登录入口：前端是 HashRouter，登录是全局弹窗、没有独立页面。
+# 这里保留服务端路径 `/login/`（`login_required` 的 302 目标），由
+# `config.urls.SPA_PATH_PREFIXES` 把它 302 到 `/#/login`，再由 `App.tsx` 的
+# `LoginRoute` 打开弹窗；XHR 上的 302 另由 `ApiLoginRedirectMiddleware`
+# 改写成 401 JSON——少了后两者，匿名请求就会拿到 HTML 错误页。
 LOGIN_URL = "/login/"
 
 # Origin of the frontend, used to build links sent to users (e.g. password-reset /

@@ -99,7 +99,7 @@ class RedeemViewTest(TestCase):
 
     def test_requires_login(self):
         resp = Client().post(REDEEM_URL, data="{}", content_type="application/json")
-        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.status_code, 401)
 
     def test_get_not_allowed(self):
         c = Client()

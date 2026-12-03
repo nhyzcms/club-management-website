@@ -142,6 +142,44 @@ class SettingsHygieneTest(TestCase):
             self.assertIn(key, text, f".env.example 缺少 {key}")
 
 
+class LoginRedirectContractTest(TestCase):
+    """issue #416：`LOGIN_URL` 必须可达，且未登录的 XHR 不能拿到 HTML 页。
+
+    背景：`#399` 移除 SPA catch-all 之后，`/login/` 变成 404 HTML；
+    `@login_required` 的 302 会让 XHR 跟着跳过去，前端把 HTML 归为「网络错误」。
+    """
+
+    def test_login_url_is_translated_by_spa_deep_link(self):
+        from config.urls import SPA_PATH_PREFIXES
+        from urllib.parse import urlsplit
+
+        login_path = urlsplit(settings.LOGIN_URL).path.strip("/")
+        self.assertEqual(login_path, "login")
+        self.assertIn(login_path, SPA_PATH_PREFIXES)
+
+    def test_clean_login_link_redirects_to_hash_route(self):
+        resp = self.client.get("/login/", {"next": "/tasks"})
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], "/#/login?next=%2Ftasks")
+
+    def test_anonymous_me_gets_json_401_not_html_redirect(self):
+        resp = self.client.get("/auth/me/")
+        self.assertEqual(resp.status_code, 401)
+        self.assertEqual(resp["Content-Type"], "application/json")
+        self.assertTrue(resp.json()["login_required"])
+
+    def test_anonymous_directory_request_gets_json_401(self):
+        resp = self.client.get("/auth/users/")
+        self.assertEqual(resp.status_code, 401)
+        self.assertEqual(resp["Content-Type"], "application/json")
+
+    def test_non_login_redirects_are_untouched(self):
+        # /index 是历史入口，302 回 `/`，不是登录跳转——中间件不能改写它。
+        resp = self.client.get("/index")
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp["Location"], "/")
+
+
 class OpsHardeningTest(TestCase):
     """M-10 结构不变量：备份目录 / sudoers 健康检查 / nginx 上传上限。"""
 
