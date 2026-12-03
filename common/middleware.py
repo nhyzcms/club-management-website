@@ -8,7 +8,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.core import signing
-from django.http import HttpResponse
+from django.http import HttpResponse, HttpResponseNotFound
 from django.template.loader import render_to_string
 
 from common.maintenance import REASON_UPDATE, read_status
@@ -46,6 +46,29 @@ class MaintenanceModeMiddleware:
         response["Cache-Control"] = "no-store"
         response["Retry-After"] = "5" if status and status.reason == REASON_UPDATE else "120"
         return response
+
+
+class AdminIPAllowlistMiddleware:
+    """按 ``ADMIN_ALLOWED_IPS`` 限制 `/admin/` 的来源 IP（issue #382）。
+
+    默认留空 = **no-op**（生产升级不会因为漏配变量把管理员锁在门外）；
+    配置后非白名单来源一律 404——返回 403 等于告诉扫描器「这里有个后台」。
+
+    取 IP 复用站点的统一口径（`get_client_ip`：XFF 末段，REMOTE_ADDR 缺失或
+    回环时信任转发头），不在这里另写一套。只拦 `/admin`，SPA / API / 静态不受影响。
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        allowed = getattr(settings, "ADMIN_ALLOWED_IPS", None) or []
+        if allowed and (request.path == "/admin" or request.path.startswith("/admin/")):
+            from accounts.utils import get_client_ip
+
+            if get_client_ip(request) not in allowed:
+                return HttpResponseNotFound("Not Found")
+        return self.get_response(request)
 
 
 class BasicAuthGateMiddleware:
