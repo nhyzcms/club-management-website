@@ -433,43 +433,6 @@ def _align_card_no(row: MemberIdentity, profile: Profile) -> str:
     return ""
 
 
-def auto_bind_on_register(user, profile) -> MemberIdentity | None:
-    """注册时按「姓名 + 校牌号」唯一命中未绑定名册行 → 自动绑定（ADR-0025 2026-10-23 增补）。
-
-    校牌号是半公开信息（印在校牌上），所以只在**姓名与校牌号都与名册一致**时绑定；
-    没命中（名册未导入 / 校牌号不同 / 同名多行）不报错，资料里的校牌号留待名册导入后
-    由 :func:`sync_card_numbers` 按姓名写回。返回绑定的名册行（没绑定则为 None）。
-    """
-    identity = _identity_of(profile)
-    if identity is None:
-        return None
-    wanted = normalize_card_no(identity.pending_card_no or "")
-    name_n = normalize_name(identity.real_name or "")
-    if not wanted or not name_n:
-        return None
-    if MemberIdentity.objects.filter(user=user).exists():
-        return None
-
-    matches = [
-        row
-        for row in MemberIdentity.objects.filter(
-            user__isnull=True, card_no__iexact=(identity.pending_card_no or "").strip(),
-        )
-        if normalize_name(row.name) == name_n and normalize_card_no(row.card_no) == wanted
-    ]
-    if len(matches) != 1:
-        return None
-
-    row = matches[0]
-    row.user = user
-    row.bound_at = timezone.now()
-    row.bound_by = None
-    row.bind_method = MemberIdentity.BIND_REGISTER
-    row.save(update_fields=["user", "bound_at", "bound_by", "bind_method", "updated_at"])
-    _align_card_no(row, profile)
-    return row
-
-
 def sync_card_numbers() -> dict:
     """全库对齐「账号资料校牌号」与「名册行校牌号」，返回计数（导入 / 重跑匹配收尾调用）。
 

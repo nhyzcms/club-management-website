@@ -9,6 +9,7 @@ import os
 import uuid
 from datetime import timedelta
 
+from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.files.storage import default_storage
 from django.db import IntegrityError, transaction
@@ -46,7 +47,9 @@ from .lifecycle import (
     can_rate,
     can_respond,
     can_submit,
+    audience_visible_q,
     has_member_identity,
+    is_verified_member,
     accepting_submissions,
     collection_close_target,
     maybe_close_collection_on_cap,
@@ -121,6 +124,15 @@ def _member_brief(row):
     }
 
 
+def _bypasses_audience(user):
+    """作者 / 审核员 / 活动管理员不受受众过滤（他们本来就能处置全部活动）。"""
+    return (
+        user.has_perm("reviews.moderate")
+        or user.has_perm("activities.manage_activity")
+        or user.has_perm("activities.review_collection")
+    )
+
+
 class ActivityViewSet(viewsets.ModelViewSet):
     """活动（众议/征集）：已认证成员可发起与投票；成员可读。"""
 
@@ -165,8 +177,15 @@ class ActivityViewSet(viewsets.ModelViewSet):
             qs = qs.filter(creator=user)
         elif self.action == "list":
             qs = visible_queryset(qs, user, "activity", action="list")
+            if not _bypasses_audience(user):
+                qs = qs.filter(Q(creator=user) | audience_visible_q(user))
         else:
             qs = visible_queryset(qs, user, "activity", action="retrieve")
+            # 受众门禁（issue #376）只加在**读取**动作上：list / retrieve。
+            # 写入口（vote / respond / submit）保持原有的显式 401/403 判定——
+            # 若在这里也过滤，未认证用户会看到 404 而不是「请先完成认证」。
+            if self.action == "retrieve" and not _bypasses_audience(user):
+                qs = qs.filter(Q(creator=user) | audience_visible_q(user))
         return annotate_activity_debt(qs, user)
 
     def get_serializer_class(self):
@@ -351,6 +370,11 @@ class ActivityViewSet(viewsets.ModelViewSet):
                     {"detail": "该活动仅社员可参与，你的账号尚未绑定社员身份。"},
                     status=status.HTTP_403_FORBIDDEN,
                 )
+            if activity.audience == "members" and not is_verified_member(request.user):
+                return Response(
+                    {"detail": "该活动仅认证成员可参与，请先完成账号认证。"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             return Response({"detail": "当前不可作答"}, status=status.HTTP_400_BAD_REQUEST)
         answers = request.data.get("answers")
         if not isinstance(answers, dict):
@@ -469,6 +493,11 @@ class ActivityViewSet(viewsets.ModelViewSet):
             if activity.audience == "member_only" and not has_member_identity(request.user):
                 return Response(
                     {"detail": "该活动仅社员可参与，你的账号尚未绑定社员身份。"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            if activity.audience == "members" and not is_verified_member(request.user):
+                return Response(
+                    {"detail": "该活动仅认证成员可参与，请先完成账号认证。"},
                     status=status.HTTP_403_FORBIDDEN,
                 )
             return Response({"detail": "当前不可投稿"}, status=status.HTTP_400_BAD_REQUEST)
@@ -728,6 +757,35 @@ class ActivityViewSet(viewsets.ModelViewSet):
                 {"detail": "今日问卷附件上传总量已达上限，请明天再试或联系管理员。"},
                 status=status.HTTP_429_TOO_MANY_REQUESTS,
             )
+        # 分源配额（issue #381）：全局额度是全站共享的，单个来源不该能一次耗尽。
+        # 设备维度优先（设备号可轮换，但轮换本身有发号限流）；IP 维度作高水位兜底。
+        since = timezone.now() - timedelta(hours=24)
+        device_id = device_id_from_request(request) or ""
+        if device_id:
+            used_device = (
+                SurveyUpload.objects.filter(
+                    created_at__gte=since, device_id=device_id,
+                ).aggregate(total=Sum("size"))["total"]
+                or 0
+            )
+            if used_device + size > settings.SURVEY_UPLOAD_DEVICE_DAILY_BYTES:
+                return Response(
+                    {"detail": "当前设备的问卷附件上传量已达今日上限，请明天再试。"},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
+        owner_ip = client_ip_from_request(request) or ""
+        if owner_ip:
+            used_ip = (
+                SurveyUpload.objects.filter(
+                    created_at__gte=since, owner_ip=owner_ip,
+                ).aggregate(total=Sum("size"))["total"]
+                or 0
+            )
+            if used_ip + size > settings.SURVEY_UPLOAD_IP_DAILY_BYTES:
+                return Response(
+                    {"detail": "当前网络的问卷附件上传量已达今日上限，请明天再试。"},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
 
         # 摘要要在 storage 消费文件前算；chunks() 读完把指针拨回起点。
         digest = hashlib.sha256()

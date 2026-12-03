@@ -480,6 +480,30 @@ class SurveyUploadHardeningTest(_TempMediaMixin, TestCase):
         upload_dir = Path(self.tmp_media) / "survey_uploads"
         self.assertFalse(upload_dir.exists() and any(upload_dir.iterdir()))
 
+    def test_device_daily_bytes_quota(self):
+        """issue #381：单个设备写满日额度后 429，全局额度仍有余量。"""
+        device = "33333333333343338333333333333333"
+        with override_settings(SURVEY_UPLOAD_DEVICE_DAILY_BYTES=len(PNG_BYTES)):
+            self.assertEqual(self._post(device=device).status_code, 200)
+            blocked = self._post(device=device, ip="10.9.9.9")
+        self.assertEqual(blocked.status_code, 429, blocked.content)
+        self.assertIn("设备", str(blocked.data["detail"]))
+
+    def test_ip_daily_bytes_quota_blocks_rotating_devices(self):
+        """换设备号但同一 IP：IP 高水位兜底仍会拦住（设备号可轮换）。"""
+        with override_settings(
+            SURVEY_UPLOAD_IP_DAILY_BYTES=len(PNG_BYTES),
+            SURVEY_UPLOAD_DEVICE_DAILY_BYTES=100 * 1024 * 1024,
+        ):
+            self.assertEqual(self._post(device="44444444444444448444444444444444").status_code, 200)
+            blocked = self._post(device="55555555555545558555555555555555")
+        self.assertEqual(blocked.status_code, 429, blocked.content)
+        self.assertIn("网络", str(blocked.data["detail"]))
+
+    def test_subquota_does_not_affect_under_limit_upload(self):
+        """默认额度下正常上传不受影响（两个维度都远未到线）。"""
+        self.assertEqual(self._post(device="66666666666646668666666666666666").status_code, 200)
+
     # ---- 孤儿回收 ----
 
     def test_sweep_removes_unreferenced_keeps_referenced(self):
@@ -1603,6 +1627,54 @@ class SurveyActivityTest(TestCase):
         resp = _json(self.client, "get", "/activities/activities/", self.m1)
         items = resp.data["results"] if isinstance(resp.data, dict) and "results" in resp.data else resp.data
         self.assertIn("audience", items[0])
+
+    def test_members_audience_requires_verification(self):
+        """issue #376：members 只放行已认证成员（读 + 答都要），未认证访客一律拒绝。"""
+        aid = self._create(self.author).data["id"]  # 默认 audience=members
+        visitor = User.objects.create_user(username="visitor", password="x")
+
+        def ids_for(user):
+            resp = _json(self.client, "get", "/activities/activities/", user)
+            items = resp.data["results"] if isinstance(resp.data, dict) else resp.data
+            return {i["id"] for i in items}
+
+        self.assertNotIn(aid, ids_for(visitor))
+        self.assertIn(aid, ids_for(self.m1))
+        # 详情：未认证 = 404（不暴露存在性）
+        self.assertEqual(
+            _json(self.client, "get", f"/activities/activities/{aid}/", visitor).status_code,
+            404,
+        )
+        # 作答：403 认证门禁，而不是进入字段校验的 400
+        blocked = self._respond(visitor, aid)
+        self.assertEqual(blocked.status_code, 403)
+        self.assertIn("认证", blocked.data["detail"])
+        # 已认证成员可以正常作答
+        self.assertEqual(self._respond(self.m1, aid).status_code, 201)
+
+    def test_creator_sees_own_members_activity(self):
+        aid = self._create(self.author).data["id"]
+        resp = _json(self.client, "get", f"/activities/activities/{aid}/", self.author)
+        self.assertEqual(resp.status_code, 200)
+
+    def test_profile_content_hides_members_activity_from_unverified(self):
+        """他人主页 content tab 同样要过受众轴（#376 第三条读取路径）。"""
+        aid = self._create(self.author).data["id"]
+        visitor = User.objects.create_user(username="visitor", password="x")
+        # 纯 Django 视图：必须 force_login（force_authenticate 只对 DRF 生效）。
+        from django.test import Client
+
+        c = Client()
+        c.force_login(visitor)
+        resp = c.get(f"/auth/users/{self.author.id}/content/?type=activities")
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.json()["results"]
+        self.assertNotIn(aid, {row["id"] for row in payload})
+
+        c2 = Client()
+        c2.force_login(self.m1)
+        resp2 = c2.get(f"/auth/users/{self.author.id}/content/?type=activities")
+        self.assertIn(aid, {row["id"] for row in resp2.json()["results"]})
 
     def test_audience_immutable_after_create(self):
         aid = self._create(self.author).data["id"]

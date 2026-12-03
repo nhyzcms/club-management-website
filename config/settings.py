@@ -171,6 +171,8 @@ MIDDLEWARE = [
     'common.middleware.BasicAuthGateMiddleware',
     # 维护旗标 run/MAINTENANCE：503 HTML，不碰 DB / session（须先于 Session/CSRF/Tus）。
     'common.middleware.MaintenanceModeMiddleware',
+    # /admin/ 的 IP 白名单（issue #382）：ADMIN_ALLOWED_IPS 为空时是 no-op。
+    'common.middleware.AdminIPAllowlistMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'corsheaders.middleware.CorsMiddleware',
@@ -358,6 +360,18 @@ DEVICE_TOKEN_COOKIE_NAME = _cookies["DEVICE_TOKEN_COOKIE_NAME"]
 # Django 按浏览器会话 cookie 处理（max-age 不下发，关闭浏览器即失效）。
 REMEMBER_LOGIN_SECONDS = 30 * 24 * 60 * 60
 
+# ── 问卷附件上传的分源日配额（issue #381）─────────────────────────────
+# 全局配额（policy.survey_upload_daily_bytes）是全站兜底；这里再加「单一设备 /
+# 单一 IP」的日上限，避免一个来源把全体用户当天的额度写满。
+# 设备维度是主约束；IP 维度只作高水位兜底——校园 NAT 下几十台设备共用一个出口 IP，
+# 5MB/天/IP 这类小额度会把整间机房一起挡掉。
+SURVEY_UPLOAD_DEVICE_DAILY_BYTES = int(
+    os.environ.get("SURVEY_UPLOAD_DEVICE_DAILY_BYTES", 20 * 1024 * 1024)
+)
+SURVEY_UPLOAD_IP_DAILY_BYTES = int(
+    os.environ.get("SURVEY_UPLOAD_IP_DAILY_BYTES", 100 * 1024 * 1024)
+)
+
 # IP → 城市定位（离线 ip2region xdb，魏 11MB，不入库；缺失时自动降级为只记 IP）。
 IP2REGION_DB = os.environ.get("IP2REGION_DB", str(BASE_DIR / "data" / "ip2region_v4.xdb"))
 
@@ -395,6 +409,15 @@ NOTIFICATIONS_DELIVERY_ASYNC = os.environ.get(
 # `LoginRoute` 打开弹窗；XHR 上的 302 另由 `ApiLoginRedirectMiddleware`
 # 改写成 401 JSON——少了后两者，匿名请求就会拿到 HTML 错误页。
 LOGIN_URL = "/login/"
+
+# /admin/ 的 IP 白名单（issue #382）。留空 = 不限制（默认，行为零变化）；
+# 配置后只允许这些 IP 访问后台，其余一律 404（不暴露后台存在性）。
+# 例：ADMIN_ALLOWED_IPS="8.153.145.175,10.0.0.8"
+ADMIN_ALLOWED_IPS = [
+    ip.strip()
+    for ip in os.environ.get("ADMIN_ALLOWED_IPS", "").split(",")
+    if ip.strip()
+]
 
 # Origin of the frontend, used to build links sent to users (e.g. password-reset /
 # verify-email email). Override via the FRONTEND_URL env var in production.

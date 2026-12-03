@@ -101,7 +101,11 @@ def content_visibility(viewer, viewed, content_type):
         extra = Q() if owner else Q(pk__in=[])
         return ContentVisibility(denied=False, extra_q=extra)
     if content_type == "activities":
-        extra = Q() if owner else public_q("activity")
+        # 受众轴与审核轴叠加（issue #376）：他人主页的 activities tab 此前只过滤
+        # 审核轴，访客账号能看到 members 活动。延迟导入避免 accounts ↔ activities 循环。
+        from activities.lifecycle import audience_visible_q
+
+        extra = Q() if owner else public_q("activity") & audience_visible_q(viewer)
         return ContentVisibility(denied=False, extra_q=extra)
     if content_type == "tutorials":
         extra = Q() if owner else public_q("tutorial")
