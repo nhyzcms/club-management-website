@@ -480,6 +480,30 @@ class SurveyUploadHardeningTest(_TempMediaMixin, TestCase):
         upload_dir = Path(self.tmp_media) / "survey_uploads"
         self.assertFalse(upload_dir.exists() and any(upload_dir.iterdir()))
 
+    def test_device_daily_bytes_quota(self):
+        """issue #381：单个设备写满日额度后 429，全局额度仍有余量。"""
+        device = "33333333333343338333333333333333"
+        with override_settings(SURVEY_UPLOAD_DEVICE_DAILY_BYTES=len(PNG_BYTES)):
+            self.assertEqual(self._post(device=device).status_code, 200)
+            blocked = self._post(device=device, ip="10.9.9.9")
+        self.assertEqual(blocked.status_code, 429, blocked.content)
+        self.assertIn("设备", str(blocked.data["detail"]))
+
+    def test_ip_daily_bytes_quota_blocks_rotating_devices(self):
+        """换设备号但同一 IP：IP 高水位兜底仍会拦住（设备号可轮换）。"""
+        with override_settings(
+            SURVEY_UPLOAD_IP_DAILY_BYTES=len(PNG_BYTES),
+            SURVEY_UPLOAD_DEVICE_DAILY_BYTES=100 * 1024 * 1024,
+        ):
+            self.assertEqual(self._post(device="44444444444444448444444444444444").status_code, 200)
+            blocked = self._post(device="55555555555545558555555555555555")
+        self.assertEqual(blocked.status_code, 429, blocked.content)
+        self.assertIn("网络", str(blocked.data["detail"]))
+
+    def test_subquota_does_not_affect_under_limit_upload(self):
+        """默认额度下正常上传不受影响（两个维度都远未到线）。"""
+        self.assertEqual(self._post(device="66666666666646668666666666666666").status_code, 200)
+
     # ---- 孤儿回收 ----
 
     def test_sweep_removes_unreferenced_keeps_referenced(self):
