@@ -46,7 +46,9 @@ from .lifecycle import (
     can_rate,
     can_respond,
     can_submit,
+    audience_visible_q,
     has_member_identity,
+    is_verified_member,
     accepting_submissions,
     collection_close_target,
     maybe_close_collection_on_cap,
@@ -121,6 +123,15 @@ def _member_brief(row):
     }
 
 
+def _bypasses_audience(user):
+    """作者 / 审核员 / 活动管理员不受受众过滤（他们本来就能处置全部活动）。"""
+    return (
+        user.has_perm("reviews.moderate")
+        or user.has_perm("activities.manage_activity")
+        or user.has_perm("activities.review_collection")
+    )
+
+
 class ActivityViewSet(viewsets.ModelViewSet):
     """活动（众议/征集）：已认证成员可发起与投票；成员可读。"""
 
@@ -165,8 +176,15 @@ class ActivityViewSet(viewsets.ModelViewSet):
             qs = qs.filter(creator=user)
         elif self.action == "list":
             qs = visible_queryset(qs, user, "activity", action="list")
+            if not _bypasses_audience(user):
+                qs = qs.filter(Q(creator=user) | audience_visible_q(user))
         else:
             qs = visible_queryset(qs, user, "activity", action="retrieve")
+            # 受众门禁（issue #376）只加在**读取**动作上：list / retrieve。
+            # 写入口（vote / respond / submit）保持原有的显式 401/403 判定——
+            # 若在这里也过滤，未认证用户会看到 404 而不是「请先完成认证」。
+            if self.action == "retrieve" and not _bypasses_audience(user):
+                qs = qs.filter(Q(creator=user) | audience_visible_q(user))
         return annotate_activity_debt(qs, user)
 
     def get_serializer_class(self):
@@ -351,6 +369,11 @@ class ActivityViewSet(viewsets.ModelViewSet):
                     {"detail": "该活动仅社员可参与，你的账号尚未绑定社员身份。"},
                     status=status.HTTP_403_FORBIDDEN,
                 )
+            if activity.audience == "members" and not is_verified_member(request.user):
+                return Response(
+                    {"detail": "该活动仅认证成员可参与，请先完成账号认证。"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             return Response({"detail": "当前不可作答"}, status=status.HTTP_400_BAD_REQUEST)
         answers = request.data.get("answers")
         if not isinstance(answers, dict):
@@ -469,6 +492,11 @@ class ActivityViewSet(viewsets.ModelViewSet):
             if activity.audience == "member_only" and not has_member_identity(request.user):
                 return Response(
                     {"detail": "该活动仅社员可参与，你的账号尚未绑定社员身份。"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            if activity.audience == "members" and not is_verified_member(request.user):
+                return Response(
+                    {"detail": "该活动仅认证成员可参与，请先完成账号认证。"},
                     status=status.HTTP_403_FORBIDDEN,
                 )
             return Response({"detail": "当前不可投稿"}, status=status.HTTP_400_BAD_REQUEST)

@@ -1051,10 +1051,12 @@ class UserContentViewTest(TestCase):
         from reviews.models import Review
         pending_act = Activity.objects.create(
             type="deliberation", status="open", title="pending-act", creator=self.owner,
+            audience="public",  # 本用例测审核轴冒烟，不让受众轴参与
         )
         Review.objects.create(target=target_of(pending_act), status=Review.STATUS_PENDING)
         approved_act = Activity.objects.create(
             type="deliberation", status="open", title="approved-act", creator=self.owner,
+            audience="public",
         )
         approve_activity(approved_act)
         pending_tut = Tutorial.objects.create(
