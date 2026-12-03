@@ -1725,7 +1725,8 @@ def _public_role_for(viewed, viewer):
     """
     role = _role_for(viewed)
     is_self = viewer is not None and getattr(viewer, "pk", None) == viewed.pk
-    if not is_self and not is_admin_viewer(viewer):
+    viewer_is_admin = viewer is not None and is_admin_viewer(viewer)
+    if not is_self and not viewer_is_admin:
         if role["variant"] in ("admin", "superadmin"):
             return {"label": "用户", "variant": "user"}
         return role
