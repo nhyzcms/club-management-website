@@ -301,18 +301,31 @@ def note_device_flags(request, flags, token_id: str, issued: bool) -> None:
 
 
 def _recent(prefix: str, rule: str) -> bool:
+    """同网段同规则最近是否已经记过。
+
+    已人工解除（lifted）的不算：管理员刚放行的网段又犯，应该立刻重新封，
+    而不是被 6 小时去重窗口挡在门外。
+    """
     from .models import RiskBan
 
     return RiskBan.objects.filter(
         prefix=prefix, rule=rule, created_at__gte=timezone.now() - BAN_DEDUPE_WINDOW,
-    ).exists()
+    ).exclude(status=RiskBan.STATUS_LIFTED).exists()
 
 
 def _strike(prefix: str, rule: str) -> int:
+    """30 天内**真正生效过**的第几次（影子期的 candidate 不计入）。
+
+    为什么排除 candidate：观察一周后扫描器会攒下几十条候选，如果把它们算进阶梯，
+    开关一打开第一条封禁就直接跳到 30 天——那是拿观察数据当判决书。
+    已解除（lifted）仍计入：解封是人工宽容，不是无罪。
+    """
     from .models import RiskBan
 
     return RiskBan.objects.filter(
-        prefix=prefix, rule=rule, created_at__gte=timezone.now() - STRIKE_WINDOW,
+        prefix=prefix, rule=rule,
+        status__in=[RiskBan.STATUS_ACTIVE, RiskBan.STATUS_EXPIRED, RiskBan.STATUS_LIFTED],
+        created_at__gte=timezone.now() - STRIKE_WINDOW,
     ).count() + 1
 
 
