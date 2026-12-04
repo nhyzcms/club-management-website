@@ -1245,7 +1245,7 @@ class MemberEquipmentAdmin(admin.ModelAdmin):
 
 @admin.register(RiskBan)
 class RiskBanAdmin(admin.ModelAdmin):
-    """风控封禁台账（ADR-0053）：只读 + 两个动作（解除 / 影子转正式）。
+    """风控封禁台账（ADR-0053）：只读 + 两个动作（解除 / 候选转正式）。
 
     为什么不让手改：``expires_at`` 与缓存里的封禁是同一件事的两份表述，手改数据库
     不会改缓存——看起来解封了、实际还在拦。要解封请用「解除所选封禁」动作或
@@ -1286,7 +1286,7 @@ class RiskBanAdmin(admin.ModelAdmin):
             total += risk.lift(prefix, actor=request.user)
         self.message_user(request, f"已解除 {total} 条封禁（{len(prefixes)} 个网段）。", messages.SUCCESS)
 
-    @admin.action(description="把影子候选转为正式封禁")
+    @admin.action(description="把候选转为正式封禁")
     def activate_bans(self, request, queryset):
         from . import risk
 

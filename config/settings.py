@@ -387,7 +387,7 @@ LOGIN_CHALLENGE_ENABLED = (
 )
 
 # 风控封禁（ADR-0053）。RISK_BAN=0 是应急总闸：中间件整体跳过，一个请求都不判。
-# 是否"真拦"由站点策略 device_risk_enforce_enabled 决定（默认 False = 影子期）。
+# 2026-12-04 取消影子期：默认就拦；RISK_BAN=0 是唯一总闸。
 RISK_BAN_ENABLED = (
     os.environ.get("RISK_BAN", "1") != "0" and sys.argv[1:2] != ["test"]
 )
