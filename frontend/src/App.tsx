@@ -7,6 +7,7 @@ import ProfileCompletionHost from "./components/ProfileCompletionHost";
 import AnnouncementHost from "./components/AnnouncementHost";
 import ShellVersionGate from "./components/ShellVersionGate";
 import LoginModalProvider from "./components/LoginModalProvider";
+import { useLoginModal } from "./components/LoginModalProvider";
 import MascotHost from "./components/mascot/MascotHost";
 import { useEmbedMode } from "./embed";
 import { api } from "./api/client";
@@ -59,6 +60,9 @@ const JoinEditorPage = lazy(() => import("./pages/JoinEditorPage"));
 const SurveyEditorPage = lazy(() => import("./pages/SurveyEditorPage"));
 const SurveyResponsesPage = lazy(() => import("./pages/SurveyResponsesPage"));
 const SurveyStatsPage = lazy(() => import("./pages/SurveyStatsPage"));
+const SongPage = lazy(() => import("./pages/song/SongPage"));
+const SongManagePage = lazy(() => import("./pages/song/SongManagePage"));
+const SongBroadcastPage = lazy(() => import("./pages/song/SongBroadcastPage"));
 const MobileHomePage = lazy(() => import("./pages/MobileHomePage"));
 const MobileNewsPage = lazy(() => import("./pages/MobileNewsPage"));
 const MobileActivityPage = lazy(() => import("./pages/MobileActivityPage"));
@@ -81,6 +85,21 @@ const PostcardReceivePage = lazy(() => import("./pages/PostcardReceivePage"));
 
 function Loading() {
   return <div style={{ textAlign: "center", padding: "80px 0", color: "#6b7280" }}>加载中…</div>;
+}
+
+/**
+ * 登录入口页（`/#/login`）：登录是全局弹窗、没有独立页面。
+ *
+ * 服务端 `LOGIN_URL` 指到这里（`config/settings.py`），老书签 / 干净链接
+ * `/login/` 也经 SPA 深链接翻译落到这里——打开的必须是弹窗本体，
+ * 否则访客只会看到首页而不知道要登录。
+ */
+function LoginRoute() {
+  const { openLogin } = useLoginModal();
+  useEffect(() => {
+    openLogin();
+  }, [openLogin]);
+  return <HomeRoute />;
 }
 
 function MaybeMascot() {
@@ -143,6 +162,7 @@ export default function App() {
             element={<ProtectedRoute><ForcePasswordChangePage /></ProtectedRoute>}
           />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/login" element={<LoginRoute />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/verify-email" element={<VerifyEmailPage />} />
           <Route path="/verify-email-pending" element={<VerifyEmailPendingPage />} />
@@ -190,6 +210,16 @@ export default function App() {
           <Route
             path="/postcard/receive"
             element={<ProtectedRoute><PostcardReceivePage /></ProtectedRoute>}
+          />
+          {/* 跑操点歌：首页「重大活动」入口；管理端 / 广播台由服务端权限收口。 */}
+          <Route path="/song" element={<SongPage />} />
+          <Route
+            path="/song/manage"
+            element={<ProtectedRoute><SongManagePage /></ProtectedRoute>}
+          />
+          <Route
+            path="/song/broadcast"
+            element={<ProtectedRoute><SongBroadcastPage /></ProtectedRoute>}
           />
           <Route path="/schedule" element={<SchedulePage />} />
           <Route path="/tutorials" element={<TutorialListPage />} />

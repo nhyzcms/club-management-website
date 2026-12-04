@@ -67,7 +67,7 @@ class ManualSubmitTest(TestCase):
         self.assertEqual(IdentityProof.objects.filter(user=self.user).count(), 3)
 
     def test_submit_requires_login(self):
-        self.assertEqual(self._submit(Client()).status_code, 302)
+        self.assertEqual(self._submit(Client()).status_code, 401)
 
     def test_submit_requires_real_name(self):
         c = self._client()

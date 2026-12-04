@@ -129,6 +129,17 @@ class MiddlewareTest(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertIn(COOKIE_NAME, resp.cookies)
 
+    def test_cookie_name_follows_settings(self):
+        # #415：test 环境用 test_device_token，避免与生产的 Secure 同名 Cookie 互踩。
+        with override_settings(DEVICE_TOKEN_COOKIE_NAME="test_device_token"):
+            resp = self.client.get("/auth/csrf/")
+            self.assertIn("test_device_token", resp.cookies)
+            self.assertNotIn(COOKIE_NAME, resp.cookies)
+            # 回发时也认新名字
+            self.client.cookies["test_device_token"] = resp.cookies["test_device_token"].value
+            resp2 = self.client.get("/auth/csrf/")
+            self.assertNotIn("test_device_token", resp2.cookies)
+
     def test_legacy_readonly_path_skips_issuing(self):
         resp = self.client.get("/legacy/")
         self.assertNotIn(COOKIE_NAME, resp.cookies)

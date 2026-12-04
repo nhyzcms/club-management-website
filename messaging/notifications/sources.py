@@ -146,3 +146,28 @@ class ValiditySource(NotificationSource):
         Event("expiring_1m", "身份有效期还剩一个月"),
     )
     default_channels = ("site",)
+
+
+@register_source
+class SongRequestSource(NotificationSource):
+    """跑操点歌：投稿、AI / 人工审核结果、播放与失效。"""
+
+    key = "songrequest"
+    name = "跑操点歌"
+    description = "点歌投稿、审核结果、播放通知"
+    color = "#2f7d6d"
+    emoji = "🎵"
+    events = (
+        Event("submitted", "新点歌待审核"),
+        Event("ai_rejected", "AI 初审未通过"),
+        Event("approved", "审核通过"),
+        Event("rejected", "审核未通过"),
+        Event("played", "歌曲已播放"),
+        Event("invalid", "播放链接失效"),
+    )
+    default_channels = ("site",)
+
+    def dedup_identity(self, event: str, payload) -> str | None:
+        """同一首投稿的多条状态通知按投稿聚合（读掉后才重新提醒）。"""
+        group = payload.get("group")
+        return str(group) if group else None

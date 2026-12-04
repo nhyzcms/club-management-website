@@ -288,16 +288,19 @@ class RegisterCardNoTest(TestCase):
         self.assertIn("校牌号", str(resp.json()["error"]))
         self.assertFalse(User.objects.filter(username="newbie").exists())
 
-    def test_auto_bind_when_name_and_card_match(self):
+    def test_register_does_not_auto_bind_roster(self):
+        """issue #378：姓名 + 校牌号不是身份凭证，注册不再自动绑定名册。
+
+        绑定必须走显式认领（手机号后四位）或管理员操作；校牌号只作为
+        `pending_card_no` 暂存，供名册导入 / 认领时校核。
+        """
         row = self.make_row(card_no="A001")
         resp = self.post(card_no="A001")
         self.assertEqual(resp.status_code, 201, resp.content)
         row.refresh_from_db()
+        self.assertIsNone(row.user_id)
         user = User.objects.get(username="newbie")
-        self.assertEqual(row.user_id, user.id)
-        self.assertEqual(row.bind_method, MemberIdentity.BIND_REGISTER)
-        # B4：绑定成功 → 暂存清空，权威在名册行
-        self.assertEqual(user.identity_record.pending_card_no, "")
+        self.assertEqual(user.identity_record.pending_card_no, "A001")
 
     def test_no_bind_when_card_differs(self):
         row = self.make_row(card_no="A001")
@@ -313,14 +316,18 @@ class RegisterCardNoTest(TestCase):
         self.assertIsNone(row.user_id)  # 名册没有校牌号 → 不猜，留给认领
         self.assertEqual(User.objects.get(username="newbie").identity_record.pending_card_no, "A001")
 
-    def test_binds_matching_row_among_same_name(self):
+    def test_card_no_is_stored_but_not_bound(self):
+        """#378 之后：归一化后的校牌号只进暂存，不再按同名多行挑一行绑定。"""
         mine = self.make_row(card_no="A001", code="26020001")
         other = self.make_row(card_no="A002", phone="13900001111", code="26020002")
         self.post(card_no=" a001 ")  # 空白 / 大小写归一后比较
         mine.refresh_from_db()
         other.refresh_from_db()
-        self.assertIsNotNone(mine.user_id)
+        self.assertIsNone(mine.user_id)
         self.assertIsNone(other.user_id)
+        self.assertEqual(
+            User.objects.get(username="newbie").identity_record.pending_card_no, "a001"
+        )
 
     def test_register_without_card_no_still_works(self):
         resp = self.post()
