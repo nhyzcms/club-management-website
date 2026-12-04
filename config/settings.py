@@ -173,6 +173,8 @@ MIDDLEWARE = [
     'common.middleware.MaintenanceModeMiddleware',
     # /admin/ 的 IP 白名单（issue #382）：ADMIN_ALLOWED_IPS 为空时是 no-op。
     'common.middleware.AdminIPAllowlistMiddleware',
+    # 429 给浏览器导航一张人看的页面（SPA/API 仍是 JSON）。
+    'common.middleware.ThrottleHTMLMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'corsheaders.middleware.CorsMiddleware',

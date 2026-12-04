@@ -645,6 +645,10 @@ class AccountDevice(models.Model):
     #: 旧标识体系退役（ADR-0047）：该行对应 ``club_device`` 时代的设备号，与新
     #: ``device_token`` 无法对应。行保留做审计，但设备列表 / 信任判定只看未退役的。
     retired_at = models.DateTimeField("标识退役时间", null=True, blank=True)
+    #: 管理员封禁（2026-12-04）。与「撤销」的区别：撤销只是让这台设备重新做一次
+    #: 二次验证；封禁是**不许再登**，只有管理员解除。封禁同时吊销它名下的在线会话。
+    blocked_at = models.DateTimeField("封禁时间", null=True, blank=True)
+    blocked_reason = models.CharField("封禁原因", max_length=200, blank=True, default="")
 
     class Meta:
         verbose_name = "账号设备"
@@ -659,11 +663,16 @@ class AccountDevice(models.Model):
         return f"{self.user.username} · {self.label or self.device_id[-4:]}"
 
     @property
+    def is_blocked(self) -> bool:
+        return self.blocked_at is not None
+
+    @property
     def is_trusted(self) -> bool:
         return (
             self.trusted_at is not None
             and self.revoked_at is None
             and self.retired_at is None
+            and not self.is_blocked
         )
 
 
