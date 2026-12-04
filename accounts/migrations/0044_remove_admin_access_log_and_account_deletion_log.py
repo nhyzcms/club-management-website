@@ -6,13 +6,14 @@
 # 结构化日志（accounts/hard_delete.py，grep `hard_delete`），不再落表。
 #
 # 数据不迁移：两张表的内容没有业务引用（无外键指向、无代码读取）。
+# 编为 0044：0043 已被同批的 RiskBan 迁移占用。
 from django.db import migrations
 
 
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("accounts", "0042_alter_usersession_account_device_riskban"),
+        ("accounts", "0043_riskban"),
     ]
 
     operations = [
