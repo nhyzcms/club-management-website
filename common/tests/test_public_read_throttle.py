@@ -38,6 +38,29 @@ class PublicReadThrottleTest(TestCase):
         # DRF 标准 429 体；站点 locale 是 zh-hans，文案已被本地化。
         self.assertIn("限流", resp.json()["detail"])
 
+    def test_browser_gets_html_page_not_json(self):
+        """浏览器导航撞 429 → HTML 页；API/SPA 仍是 JSON 契约。"""
+        from rest_framework.test import APIClient
+
+        PublicReadThrottle.RATE = "1/min"
+        try:
+            cache.clear()
+            APIClient().get("/about/")
+            page = APIClient().get("/about/", HTTP_ACCEPT="text/html")
+            cache.clear()
+            APIClient().get("/about/")
+            api = APIClient().get("/about/", HTTP_ACCEPT="application/json")
+        finally:
+            PublicReadThrottle.RATE = "300/min"
+
+        self.assertEqual(page.status_code, 429)
+        self.assertIn("text/html", page["Content-Type"])
+        self.assertIn("请求过于频繁", page.content.decode())
+
+        self.assertEqual(api.status_code, 429)
+        self.assertIn("application/json", api["Content-Type"])
+        self.assertIn("限流", api.json()["detail"])
+
     def test_about_subsidiary_reads_share_the_bucket(self):
         """`/about/blocks/`、`/about/overview/` 与 `/about/` 共用同一个读桶。
 

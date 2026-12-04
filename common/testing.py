@@ -59,6 +59,7 @@ POLICY_MODEL_OF = {
     "new_token_burst_per_ip_per_hour": RateLimitPolicy,
     "device_ip_hop_per_day": RateLimitPolicy,
     "device_risk_enforce_enabled": RateLimitPolicy,
+    "risk_ban_r2_enabled": RateLimitPolicy,
     "survey_respond_per_ip_per_hour": RateLimitPolicy,
     "survey_respond_per_device_per_hour": RateLimitPolicy,
     # UploadPolicy
