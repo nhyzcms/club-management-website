@@ -44,10 +44,9 @@ DEFAULT_STEPUP_EMAIL_PER_IP_PER_HOUR = 10
 DEFAULT_DEVICE_TOKEN_ISSUE_PER_IP_PER_DAY = 10
 DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR = 5
 DEFAULT_DEVICE_IP_HOP_PER_DAY = 15
-DEFAULT_DEVICE_RISK_ENFORCE_ENABLED = False
 # R2（404 洪水）单独开关：它是四条封禁规则里唯一可能误伤真人的一条（其余三条
-# 只对扫描器 / 撞库成立），所以默认关，等影子期数据出来再单独开。
-DEFAULT_RISK_BAN_R2_ENABLED = False
+# 只对扫描器 / 撞库成立），2026-12-04 起默认开；误杀人工解封。
+DEFAULT_RISK_BAN_R2_ENABLED = True
 # 调研作答频控（issue #377）：「一人一份」由 dedupe_key 唯一约束保证；这一层防的是
 # 「换设备 / 换 IP 反复提交不同问卷」与「同一出口的脚本高频」。默认值足够一个班在
 # 同一 NAT 出口下填完，对脚本是硬上限。
@@ -96,7 +95,6 @@ class SitePolicy:
     device_token_issue_per_ip_per_day: int
     new_token_burst_per_ip_per_hour: int
     device_ip_hop_per_day: int
-    device_risk_enforce_enabled: bool
     risk_ban_r2_enabled: bool
     survey_respond_per_ip_per_hour: int
     survey_respond_per_device_per_hour: int
@@ -136,7 +134,6 @@ class SitePolicy:
             device_token_issue_per_ip_per_day=DEFAULT_DEVICE_TOKEN_ISSUE_PER_IP_PER_DAY,
             new_token_burst_per_ip_per_hour=DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR,
             device_ip_hop_per_day=DEFAULT_DEVICE_IP_HOP_PER_DAY,
-            device_risk_enforce_enabled=DEFAULT_DEVICE_RISK_ENFORCE_ENABLED,
             risk_ban_r2_enabled=DEFAULT_RISK_BAN_R2_ENABLED,
             survey_respond_per_ip_per_hour=DEFAULT_SURVEY_RESPOND_PER_IP_PER_HOUR,
             survey_respond_per_device_per_hour=DEFAULT_SURVEY_RESPOND_PER_DEVICE_PER_HOUR,
@@ -251,9 +248,6 @@ def _snapshot(rows) -> SitePolicy:
         ),
         device_ip_hop_per_day=pick(
             rate, "device_ip_hop_per_day", DEFAULT_DEVICE_IP_HOP_PER_DAY,
-        ),
-        device_risk_enforce_enabled=pick(
-            rate, "device_risk_enforce_enabled", DEFAULT_DEVICE_RISK_ENFORCE_ENABLED,
         ),
         risk_ban_r2_enabled=pick(
             rate, "risk_ban_r2_enabled", DEFAULT_RISK_BAN_R2_ENABLED,

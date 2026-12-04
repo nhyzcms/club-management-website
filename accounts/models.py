@@ -791,7 +791,7 @@ class RiskBan(models.Model):
     """IP 段封禁台账（风控 R1–R3，ADR-0053）。
 
     实时判定状态在缓存里（``accounts/risk.py``），这张表只负责回答：**谁在什么时候
-    因为什么被封、封多久、谁解的**。影子期（未开拦截）也写行，状态是 ``candidate``
+    因为什么被封、封多久、谁解的**。R2 关掉时也写行但不拦，状态是 ``candidate``
     ——那正是观察期要看的「如果开了会封谁」。
 
     ``prefix`` 存的是**网段**不是单个地址：IPv4 是 ``/32``，IPv6 一律 ``/64``——IPv6
@@ -812,7 +812,7 @@ class RiskBan(models.Model):
     STATUS_EXPIRED = "expired"
     STATUS_LIFTED = "lifted"
     STATUS_CHOICES = (
-        (STATUS_CANDIDATE, "影子期候选（未拦截）"),
+        (STATUS_CANDIDATE, "候选（未拦截）"),
         (STATUS_ACTIVE, "生效中"),
         (STATUS_EXPIRED, "已到期"),
         (STATUS_LIFTED, "已人工解除"),
