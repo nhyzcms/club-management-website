@@ -49,6 +49,7 @@ from .models import (
     MemberEquipment,
     MemberIdentity,
     Profile,
+    RiskBan,
     SecurityQuestion,
     StepUpEvent,
     Verification,
@@ -1273,3 +1274,59 @@ class MemberEquipmentAdmin(admin.ModelAdmin):
     def cohort(self, obj):
         identity = getattr(obj.user, "member_identity", None)
         return identity.cohort if identity else "—"
+
+
+@admin.register(RiskBan)
+class RiskBanAdmin(admin.ModelAdmin):
+    """风控封禁台账（ADR-0053）：只读 + 两个动作（解除 / 影子转正式）。
+
+    为什么不让手改：``expires_at`` 与缓存里的封禁是同一件事的两份表述，手改数据库
+    不会改缓存——看起来解封了、实际还在拦。要解封请用「解除所选封禁」动作或
+    ``manage.py lift_ban``，两个入口都会清缓存。
+    """
+
+    list_display = (
+        "created_at", "prefix", "rule", "status", "strike", "expires_at", "lifted_by",
+    )
+    list_filter = ("status", "rule")
+    search_fields = ("prefix",)
+    date_hierarchy = "created_at"
+    ordering = ("-created_at", "-id")
+    list_per_page = 50
+    actions = ("lift_bans", "activate_bans")
+    readonly_fields = (
+        "prefix", "rule", "status", "scope", "strike", "evidence",
+        "created_at", "expires_at", "lifted_at", "lifted_by",
+    )
+    fields = readonly_fields
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    @admin.action(description="解除所选封禁（立即生效）")
+    def lift_bans(self, request, queryset):
+        from . import risk
+
+        prefixes = sorted(set(queryset.values_list("prefix", flat=True)))
+        total = 0
+        for prefix in prefixes:
+            total += risk.lift(prefix, actor=request.user)
+        self.message_user(request, f"已解除 {total} 条封禁（{len(prefixes)} 个网段）。", messages.SUCCESS)
+
+    @admin.action(description="把影子候选转为正式封禁")
+    def activate_bans(self, request, queryset):
+        from . import risk
+
+        rows = list(queryset.filter(status=RiskBan.STATUS_CANDIDATE))
+        done = sum(1 for row in rows if risk.activate(row))
+        self.message_user(
+            request,
+            f"已激活 {done} 条；其余 {len(rows) - done} 条不是候选状态。" if rows else "没有候选记录。",
+            messages.SUCCESS if done else messages.WARNING,
+        )

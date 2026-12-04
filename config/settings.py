@@ -166,6 +166,9 @@ MIDDLEWARE = [
     # 统一设备令牌（ADR-0047）：请求阶段挂 request.device_token，响应阶段发 Cookie。
     # 须早于 MultiDeviceSessionMiddleware（后者要读它）。
     'accounts.middleware.DeviceTokenMiddleware',
+    # 风控封禁（ADR-0053）：须在 DeviceTokenMiddleware 之后（要读它的风险标记），
+    # 在 MultiDeviceSessionMiddleware 之前（被封的请求不必再碰会话）。
+    'accounts.middleware.RiskGuardMiddleware',
     'accounts.middleware.MultiDeviceSessionMiddleware',
     'accounts.middleware.LoginThrottleMiddleware',
     # tus 数字头格式闸门：须早于 TusMiddleware（后者裸 int()，畸形值即 500，审计 #273）。
@@ -336,6 +339,12 @@ IP2REGION_DB = os.environ.get("IP2REGION_DB", str(BASE_DIR / "data" / "ip2region
 # P3 自己的测试用 override_settings 打开。生产可置 LOGIN_CHALLENGE=0 应急回滚。
 LOGIN_CHALLENGE_ENABLED = (
     os.environ.get("LOGIN_CHALLENGE", "1") != "0" and sys.argv[1:2] != ["test"]
+)
+
+# 风控封禁（ADR-0053）。RISK_BAN=0 是应急总闸：中间件整体跳过，一个请求都不判。
+# 是否"真拦"由站点策略 device_risk_enforce_enabled 决定（默认 False = 影子期）。
+RISK_BAN_ENABLED = (
+    os.environ.get("RISK_BAN", "1") != "0" and sys.argv[1:2] != ["test"]
 )
 
 # ---- 邮件 / SMTP ----

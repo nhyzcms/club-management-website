@@ -796,6 +796,74 @@ class AdminAccessLog(models.Model):
         ordering = ["-created_at"]
 
 
+class RiskBan(models.Model):
+    """IP 段封禁台账（风控 R1–R3，ADR-0053）。
+
+    实时判定状态在缓存里（``accounts/risk.py``），这张表只负责回答：**谁在什么时候
+    因为什么被封、封多久、谁解的**。影子期（未开拦截）也写行，状态是 ``candidate``
+    ——那正是观察期要看的「如果开了会封谁」。
+
+    ``prefix`` 存的是**网段**不是单个地址：IPv4 是 ``/32``，IPv6 一律 ``/64``——IPv6
+    客户端可以随意改低 64 位，封单个地址等于没封。
+    """
+
+    RULE_SCAN = "r1_scan"
+    RULE_FLOOD = "r2_404_flood"
+    RULE_LOGIN = "r3_login_spray"
+    RULE_CHOICES = (
+        (RULE_SCAN, "扫描敏感路径"),
+        (RULE_FLOOD, "404 洪水"),
+        (RULE_LOGIN, "登录撞库/喷洒"),
+    )
+
+    STATUS_CANDIDATE = "candidate"
+    STATUS_ACTIVE = "active"
+    STATUS_EXPIRED = "expired"
+    STATUS_LIFTED = "lifted"
+    STATUS_CHOICES = (
+        (STATUS_CANDIDATE, "影子期候选（未拦截）"),
+        (STATUS_ACTIVE, "生效中"),
+        (STATUS_EXPIRED, "已到期"),
+        (STATUS_LIFTED, "已人工解除"),
+    )
+
+    SCOPE_ALL = "all"
+    SCOPE_LOGIN = "login"
+    SCOPE_CHOICES = (
+        (SCOPE_ALL, "全站（认证入口除外）"),
+        (SCOPE_LOGIN, "仅登录接口"),
+    )
+
+    prefix = models.CharField("IP / 网段", max_length=64, db_index=True)
+    rule = models.CharField("触发规则", max_length=24, choices=RULE_CHOICES)
+    status = models.CharField(
+        "状态", max_length=16, choices=STATUS_CHOICES, default=STATUS_CANDIDATE,
+    )
+    scope = models.CharField("生效范围", max_length=8, choices=SCOPE_CHOICES, default=SCOPE_ALL)
+    #: 30 天内同规则的第几次：阶梯时长的输入（1 → 24h，2 → 7d，3 → 30d）。
+    strike = models.PositiveSmallIntegerField("30 天内第几次", default=1)
+    evidence = models.JSONField("判定依据", default=dict, blank=True)
+    created_at = models.DateTimeField("时间", auto_now_add=True, db_index=True)
+    expires_at = models.DateTimeField("到期时间", null=True, blank=True, db_index=True)
+    lifted_at = models.DateTimeField("解除时间", null=True, blank=True)
+    lifted_by = models.ForeignKey(
+        User, verbose_name="解除人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="risk_bans_lifted",
+    )
+
+    class Meta:
+        verbose_name = "风控封禁"
+        verbose_name_plural = "风控封禁"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["prefix", "status"], name="risk_ban_prefix_idx"),
+            models.Index(fields=["expires_at"], name="risk_ban_expires_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.prefix} {self.rule} {self.status}"
+
+
 class UserSession(models.Model):
     """登录设备（多端登录，ADR-0028）。
 
