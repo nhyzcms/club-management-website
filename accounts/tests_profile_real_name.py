@@ -104,7 +104,8 @@ class ProfileRealNameApiTest(TestCase):
         resp = self.client.post("/auth/profile/update/", {"card_no": "123"})
         self.assertEqual(resp.status_code, 400, resp.content)
 
-    def test_name_and_card_unique_hit_auto_binds_roster(self):
+    def test_name_and_card_no_longer_auto_bind_roster(self):
+        """issue #378：改资料同样不再自动绑定——姓名 + 校牌号不是身份凭证。"""
         row = _row(name="张三", card_no="2601001")
         resp = self.client.post(
             "/auth/profile/update/",
@@ -112,12 +113,9 @@ class ProfileRealNameApiTest(TestCase):
         )
         self.assertEqual(resp.status_code, 200, resp.content)
         row.refresh_from_db()
-        self.assertEqual(row.user_id, self.user.pk)
-        self.assertEqual(row.bind_method, MemberIdentity.BIND_REGISTER)
+        self.assertIsNone(row.user_id)
         data = resp.json()["profile"]
-        self.assertEqual(data["card_no"], "2601001")
-        self.assertFalse(data["card_no_editable"])
-        self.assertEqual(data["card_no_locked_reason"], "member")
+        self.assertEqual(data["card_no"], "2601001")  # 仍作为待绑定暂存
 
     def test_bound_roster_card_cannot_be_changed(self):
         row = _row(name="张三", card_no="2601001")

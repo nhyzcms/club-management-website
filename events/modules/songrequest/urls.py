@@ -1,0 +1,46 @@
+"""跑操点歌路由：挂在 ``/events/song/`` 下（经 events/urls.py include）。
+
+公开 / 学生端在前，管理端在 ``admin/`` 前缀后，广播端在 ``broadcast/`` 后。
+"""
+from django.urls import path
+
+from . import views
+
+urlpatterns = [
+    # —— 公开 / 学生 ——
+    path("portal/", views.PortalView.as_view(), name="song-portal"),
+    path("playlist/", views.PlaylistView.as_view(), name="song-playlist"),
+    path("profile/", views.ProfileView.as_view(), name="song-profile"),
+    path("submissions/", views.SubmissionListCreateView.as_view(), name="song-submissions"),
+    path("my/", views.SubmissionListCreateView.as_view(), name="song-my"),
+    path(
+        "submissions/<int:pk>/<str:action>/",
+        views.SubmissionActionView.as_view(),
+        name="song-submission-action",
+    ),
+    # —— 教师 ——
+    path("admin/config/", views.AdminConfigView.as_view(), name="song-admin-config"),
+    path("admin/season/", views.AdminSeasonActionView.as_view(), name="song-admin-season"),
+    path("admin/review/", views.AdminReviewQueueView.as_view(), name="song-admin-review"),
+    path(
+        "admin/review/<int:pk>/",
+        views.AdminReviewDecisionView.as_view(),
+        name="song-admin-review-decision",
+    ),
+    path("admin/pool/", views.AdminPoolView.as_view(), name="song-admin-pool"),
+    path("admin/week/", views.AdminWeekView.as_view(), name="song-admin-week"),
+    path(
+        "admin/week/<int:draw_id>/redraw/",
+        views.AdminRedrawView.as_view(),
+        name="song-admin-redraw",
+    ),
+    path("admin/stats/", views.AdminStatsView.as_view(), name="song-admin-stats"),
+    # —— 广播室 ——
+    path("broadcast/today/", views.BroadcastTodayView.as_view(), name="song-broadcast-today"),
+    path(
+        "broadcast/draws/<int:draw_id>/",
+        views.BroadcastDrawActionView.as_view(),
+        name="song-broadcast-draw",
+    ),
+    path("broadcast/stop/", views.BroadcastStopView.as_view(), name="song-broadcast-stop"),
+]

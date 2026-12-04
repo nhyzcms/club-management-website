@@ -1,0 +1,147 @@
+import { useCallback, useEffect, useState } from "react";
+import AppShell from "../../components/AppShell";
+import { api } from "../../api/client";
+import { songApi, type SongDraw } from "../../api/song";
+import "../../styles/song.css";
+
+export default function SongBroadcastPage() {
+  const [allowed, setAllowed] = useState<boolean | null>(null);
+  const [draws, setDraws] = useState<SongDraw[]>([]);
+  const [date, setDate] = useState("");
+  const [running, setRunning] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await songApi.broadcastToday();
+      setDraws(data.draws);
+      setDate(data.date);
+      setRunning(data.running);
+    } catch (err: any) {
+      setError(err?.message || "加载失败");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    api.me().then((me: any) => {
+      const perms = me?.user?.permissions || me?.permissions || {};
+      setAllowed(Boolean(perms.can_broadcast_songrequest || perms.can_manage_songrequest));
+    }).catch(() => setAllowed(false));
+  }, []);
+
+  useEffect(() => { if (allowed) void load(); }, [allowed, load]);
+
+  async function act(draw: SongDraw, action: "played" | "invalid") {
+    const message = action === "played"
+      ? "确认这首已经播放？确认后计为该班本轮完成。"
+      : "确认链接失效？系统会作废这首，并尝试同班 / 同年级补位。";
+    if (!window.confirm(message)) return;
+    setLoading(true);
+    setError("");
+    try {
+      await songApi.broadcastAction(draw.id, action);
+      setNotice(action === "played" ? "已标记为已播放。" : "已作废，正在补位。");
+      await load();
+    } catch (err: any) {
+      setError(err?.message || "操作失败");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function stopToday() {
+    if (!window.confirm("确认今日停跑？今天所有未播放的歌曲会顺延到下一个跑操日。")) return;
+    setLoading(true);
+    setError("");
+    try {
+      const result = await songApi.broadcastStop();
+      setNotice(`已顺延 ${result.count} 首。`);
+      await load();
+    } catch (err: any) {
+      setError(err?.message || "操作失败");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  if (allowed === null) {
+    return <AppShell><div className="container song-loading">正在检查权限…</div></AppShell>;
+  }
+  if (!allowed) {
+    return (
+      <AppShell>
+        <div className="container song-container">
+          <div className="card card-pad song-empty">
+            <h2>没有广播台权限</h2>
+            <p className="muted">请联系网站管理组，把你的账号加入「点歌广播室」组。</p>
+          </div>
+        </div>
+      </AppShell>
+    );
+  }
+
+  return (
+    <AppShell>
+      <div className="page">
+        <div className="page-head">
+          <div className="container">
+            <div className="page-head-row">
+              <div>
+                <h1>跑操点歌 · 广播台</h1>
+                <p className="section-sub">{date} · 打开链接播放，播完点「已播放」。</p>
+              </div>
+              <div className="song-broadcast-actions">
+                <button className="btn btn-secondary" type="button" onClick={() => void load()} disabled={loading}>
+                  刷新
+                </button>
+                <button className="btn btn-danger" type="button" onClick={stopToday} disabled={loading || !running}>
+                  今日停跑，全部顺延
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div className="container song-container">
+          {error && <div className="song-alert song-alert-error">{error}</div>}
+          {notice && <div className="song-alert song-alert-ok">{notice}</div>}
+          {!running && <div className="song-alert song-alert-warn">今天不是跑操日，或当前学期未开启。</div>}
+          {draws.length === 0 && <div className="card card-pad muted">今天没有排期。</div>}
+          <div className="song-broadcast-list">
+            {draws.map((row) => (
+              <article className="card card-pad song-broadcast-card" key={row.id}>
+                <div className="song-broadcast-main">
+                  <div className="song-broadcast-when">
+                    <span className="badge badge-brand">{row.grade}</span>
+                    <span className="muted">{row.class_name || "—"}</span>
+                  </div>
+                  <h2>{row.song ? row.song.title : "本周空缺"}</h2>
+                  <p className="muted">
+                    {row.song ? row.song.artist : "没有候选歌曲"}
+                    {row.song?.student_name ? ` · ${row.song.student_name}` : ""}
+                  </p>
+                  <p className="muted">{row.status_label}{row.note ? ` · ${row.note}` : ""}</p>
+                </div>
+                <div className="song-broadcast-buttons">
+                  {row.song && (
+                    <a className="btn btn-primary btn-lg" href={row.song.url}
+                      target="_blank" rel="noopener noreferrer">打开链接播放</a>
+                  )}
+                  <button className="btn btn-secondary" type="button" disabled={loading || !row.song || row.status === "played"}
+                    onClick={() => act(row, "played")}>已播放</button>
+                  <button className="btn btn-ghost" type="button" disabled={loading || !row.song || row.status === "played"}
+                    onClick={() => act(row, "invalid")}>链接失效，换下一首</button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </div>
+      </div>
+    </AppShell>
+  );
+}

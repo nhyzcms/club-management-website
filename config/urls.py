@@ -34,6 +34,7 @@ from common.views import ChangelogView, SitePolicyView, VersionView, healthz
 #: 否则拼错的 URL 又会变成 200 + 首页（软 404）。
 #: 新增站内一级页面时，这里和 `frontend/src/App.tsx` 的 Route 一起加。
 SPA_PATH_PREFIXES = frozenset({
+    "login",
     "forgot-password",
     "change-password-required",
     "reset-password",
@@ -58,6 +59,7 @@ SPA_PATH_PREFIXES = frozenset({
     "panorama",
     "exam",
     "postcard",
+    "song",
     "schedule",
     "tutorials",
     "join",

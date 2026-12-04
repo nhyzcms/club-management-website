@@ -1,0 +1,325 @@
+"""跑操点歌 · AI 初审（文本）。
+
+边界（写在最前面，避免过度承诺）：
+
+- AI **听不到音频**、**读不到歌词**；只能依据歌名 / 演唱者 / 平台链接与
+  公开知识判断。因此它只负责「筛掉明确违规」，不确定一律转人工；
+- 技术失败（网络 / 超时 / JSON 解析）**绝不判学生不合格**，转人工；
+- 教师维护的硬名单先本地匹配（零成本、确定性），命中直接打回，不调用模型；
+- AI 打回允许学生申请一次人工复核（见 lifecycle.appeal_ai_rejection）。
+"""
+from __future__ import annotations
+
+import json
+import threading
+import time
+
+from django.db import transaction
+from django.utils import timezone
+
+from common.ai_openai import AIClientError, chat
+
+from . import lifecycle
+from .models import SongAIConfig, SongRule, SongSubmission
+from .rules import hard_rule_hit, region_blocked
+
+RETRY_ATTEMPTS = 3
+RETRY_BACKOFF = (1, 2)
+#: 每进程并发上限（2C2G 服务器保护；投稿量本来就小）。
+REVIEW_CONCURRENCY = 2
+_slots = threading.Semaphore(REVIEW_CONCURRENCY)
+_sleep = time.sleep
+
+REGION_LABELS = {
+    "cn": "华语", "jp": "日本", "kr": "韩国", "western": "欧美",
+    "other": "其他", "unknown": "未知",
+}
+
+_SYSTEM = (
+    "你是中国中学校园跑操点歌的初审员。你只能依据歌名、演唱者、平台链接和"
+    "公开知识判断；你听不到音频，也读不到歌词。不确定时必须标 uncertain，"
+    "不要臆造。只输出一个 JSON 对象，不要任何解释文字。"
+)
+
+_PROMPT = """请判断这首投稿是否适合作为中学跑操音乐。
+
+【投稿】
+歌名：{title}
+演唱者：{artist}
+平台：{platform}
+链接：{url}
+
+【教师规则】
+禁用地区：{blocked_regions}
+禁用歌曲（官方网络音乐黑名单 + 教师补充）：{banned_songs}
+禁用作品 IP：{banned_ips}
+禁用歌手：{banned_artists}
+禁用歌名词：{banned_keywords}
+允许纯音乐：{allow_instrumental}
+教师补充：{custom_prompt}
+
+【判断项】
+1) 歌曲涉及的作品 IP 是否在禁用作品名单内（ip_blacklist_hit）；
+2) 歌曲地区是否属于禁用地区（region: cn/jp/kr/western/other/unknown）；
+3) 是否违反公序良俗（morality_risk: none/low/medium/high）；
+4) 是否适合跑操使用（run_suitability: suitable/unknown/unsuitable）；
+5) 综合结论 decision: pass/reject/uncertain。
+
+【判定纪律】
+- 只有明确命中禁用地区 / 禁用名单 / 高公序良俗风险时才可以 reject；
+- 歌名或歌手无法判断地区、IP、歌词内容时，标 uncertain，不要猜；
+- reasons 用面向中学生的简短中文，最多 3 条，不要写内部推理。
+
+只输出 JSON：
+{{"decision":"pass|reject|uncertain","hard_rule_hit":false,
+"ip_blacklist_hit":false,"ip_names":[],"region":"cn|jp|kr|western|other|unknown",
+"morality_risk":"none|low|medium|high",
+"run_suitability":"suitable|unknown|unsuitable",
+"confidence":0.0,"reasons":["..."]}}"""
+
+
+def _clip_list(values, limit: int) -> str:
+    items = [str(item) for item in (values or []) if str(item or "").strip()]
+    if not items:
+        return "（空）"
+    if len(items) > limit:
+        items = items[:limit] + [f"……共 {len(values)} 条"]
+    return "、".join(items)
+
+
+def build_messages(rule, submission: SongSubmission) -> list:
+    blocked = [
+        REGION_LABELS.get(str(item), str(item))
+        for item in (getattr(rule, "blocked_regions", None) or [])
+    ]
+    prompt = _PROMPT.format(
+        title=submission.title,
+        artist=submission.artist,
+        platform=submission.get_platform_display(),  # type: ignore[attr-defined]
+        url=submission.url,
+        blocked_regions="、".join(blocked) if blocked else "（无）",
+        banned_songs=_clip_list(getattr(rule, "banned_song_keys", None), 200),
+        banned_ips=_clip_list(getattr(rule, "banned_ip_keywords", None), 120),
+        banned_artists=_clip_list(getattr(rule, "banned_artists", None), 100),
+        banned_keywords=_clip_list(getattr(rule, "banned_title_keywords", None), 100),
+        allow_instrumental="是" if getattr(rule, "allow_instrumental", True) else "否",
+        custom_prompt=(getattr(rule, "custom_prompt", "") or "（无）")[:2000],
+    )
+    return [
+        {"role": "system", "content": _SYSTEM},
+        {"role": "user", "content": prompt},
+    ]
+
+
+def _as_bool(value) -> bool:
+    return value is True
+
+
+def parse_verdict(text: str) -> dict:
+    """严格解析模型输出；不合规 raise AIClientError（可重试）。"""
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        raise AIClientError("verdict: no json object")
+    try:
+        data = json.loads(text[start : end + 1])
+    except ValueError as exc:
+        raise AIClientError("verdict: bad json") from exc
+    if not isinstance(data, dict):
+        raise AIClientError("verdict: not an object")
+
+    decision = str(data.get("decision") or "").strip().lower()
+    if decision not in ("pass", "reject", "uncertain"):
+        raise AIClientError("verdict: bad decision")
+    region = str(data.get("region") or "unknown").strip().lower()
+    if region not in REGION_LABELS:
+        region = "unknown"
+    morality = str(data.get("morality_risk") or "none").strip().lower()
+    if morality not in ("none", "low", "medium", "high"):
+        morality = "medium"
+    suitability = str(data.get("run_suitability") or "unknown").strip().lower()
+    if suitability not in ("suitable", "unknown", "unsuitable"):
+        suitability = "unknown"
+    try:
+        confidence = float(data.get("confidence") or 0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+    confidence = min(1.0, max(0.0, confidence))
+
+    reasons = data.get("reasons")
+    if not isinstance(reasons, list):
+        reasons = []
+    reasons = [str(item).strip()[:160] for item in reasons[:5] if str(item or "").strip()]
+    ip_names = data.get("ip_names")
+    if not isinstance(ip_names, list):
+        ip_names = []
+
+    return {
+        "decision": decision,
+        "hard_rule_hit": _as_bool(data.get("hard_rule_hit")),
+        "ip_blacklist_hit": _as_bool(data.get("ip_blacklist_hit")),
+        "ip_names": [str(item)[:120] for item in ip_names[:10]],
+        "region": region,
+        "morality_risk": morality,
+        "run_suitability": suitability,
+        "confidence": round(confidence, 2),
+        "reasons": reasons,
+    }
+
+
+def should_reject(verdict: dict, rule) -> tuple[bool, list[str]]:
+    """AI 判定的「自动打回」策略：只打明确命中，不确定转人工。"""
+    reasons = list(verdict.get("reasons") or [])
+    confidence = float(verdict.get("confidence") or 0)
+    if verdict.get("hard_rule_hit") or verdict.get("ip_blacklist_hit"):
+        return True, reasons or ["歌曲涉及禁用作品 / 名单"]
+    if region_blocked(rule, verdict.get("region", "")) and confidence >= 0.8:
+        label = REGION_LABELS.get(verdict.get("region", ""), verdict.get("region", ""))
+        return True, reasons or [f"歌曲地区（{label}）在禁用范围内"]
+    if verdict.get("morality_risk") == "high" and confidence >= 0.6:
+        return True, reasons or ["歌曲内容存在公序良俗风险"]
+    if verdict.get("run_suitability") == "unsuitable" and confidence >= 0.8:
+        return True, reasons or ["歌曲不适合跑操使用"]
+    if verdict.get("decision") == "reject" and confidence >= 0.8:
+        return True, reasons or ["歌曲未通过 AI 初审"]
+    return False, reasons
+
+
+def _rule_for(submission) -> SongRule:
+    return SongRule.objects.filter(season_id=submission.season_id).first() or SongRule()
+
+
+def _settle(submission_id: int, status: str, *, verdict: dict, comment: str, confidence=None):
+    """只在仍处于 ai_pending 时落状态（教师/学生可能已经动过）。"""
+    with transaction.atomic():
+        submission = (
+            SongSubmission.objects.select_for_update()
+            .select_related("student__user", "season")
+            .get(pk=submission_id)
+        )
+        if submission.status != SongSubmission.STATUS_AI_PENDING:
+            return None
+        submission.status = status
+        submission.ai_verdict = verdict
+        submission.ai_comment = (comment or "")[:500]
+        submission.ai_confidence = confidence
+        submission.ai_checked_at = timezone.now()
+        submission.save(update_fields=[
+            "status", "ai_verdict", "ai_comment", "ai_confidence", "ai_checked_at", "updated_at",
+        ])
+        lifecycle.audit(
+            submission.season, None, "ai_review",
+            target_type="submission", target_id=submission.pk,
+            detail={"status": status, "confidence": confidence, "reasons": verdict.get("reasons", [])[:3]},
+        )
+    if status == SongSubmission.STATUS_AI_REJECTED:
+        lifecycle._notify(  # noqa: SLF001 —— 同模块内部通知助手
+            submission.student.user, "ai_rejected", submission,
+            {"note": submission.ai_comment},
+        )
+    else:
+        lifecycle.notify_reviewers(submission)
+    return submission
+
+
+def _to_manual(submission_id: int, reason: str) -> None:
+    with transaction.atomic():
+        submission = (
+            SongSubmission.objects.select_for_update()
+            .select_related("student__user", "season")
+            .get(pk=submission_id)
+        )
+        if submission.status != SongSubmission.STATUS_AI_PENDING:
+            return
+        submission.status = SongSubmission.STATUS_MANUAL_PENDING
+        submission.ai_comment = reason[:500]
+        submission.ai_checked_at = timezone.now()
+        submission.save(update_fields=["status", "ai_comment", "ai_checked_at", "updated_at"])
+        lifecycle.audit(
+            submission.season, None, "ai_fallback",
+            target_type="submission", target_id=submission.pk,
+            detail={"reason": reason[:200]},
+        )
+    lifecycle.notify_reviewers(submission)
+
+
+def review_submission(submission_id: int) -> dict:
+    """同步跑一次 AI 初审（线程体 / 测试直接调用）。"""
+    cfg = SongAIConfig.load()
+    submission = (
+        SongSubmission.objects.select_related("season", "student")
+        .filter(pk=submission_id)
+        .first()
+    )
+    if submission is None:
+        return {"ok": False, "reason": "not_found"}
+    if submission.status != SongSubmission.STATUS_AI_PENDING:
+        return {"ok": False, "reason": "not_pending"}
+
+    rule = _rule_for(submission)
+    hit, reasons = hard_rule_hit(rule, title=submission.title, artist=submission.artist)
+    if hit:
+        _settle(
+            submission.pk, SongSubmission.STATUS_AI_REJECTED,
+            verdict={"decision": "reject", "hard_rule_hit": True, "reasons": reasons},
+            comment="；".join(reasons)[:500], confidence=1.0,
+        )
+        return {"ok": True, "status": "ai_rejected", "source": "hard_rule"}
+
+    if cfg is None or not cfg.ready:
+        _to_manual(submission.pk, "AI 初审未启用，转人工审核")
+        return {"ok": True, "status": "manual_pending", "source": "no_ai"}
+
+    messages = build_messages(rule, submission)
+    last_error = ""
+    for attempt in range(RETRY_ATTEMPTS):
+        if attempt:
+            _sleep(RETRY_BACKOFF[min(attempt - 1, len(RETRY_BACKOFF) - 1)])
+        try:
+            verdict = parse_verdict(chat(cfg, messages))
+        except AIClientError as exc:
+            last_error = str(exc)
+            continue
+
+        reject, ai_reasons = should_reject(verdict, rule)
+        comment = "；".join(ai_reasons or verdict.get("reasons") or [])[:500]
+        if reject:
+            _settle(
+                submission.pk, SongSubmission.STATUS_AI_REJECTED,
+                verdict=verdict, comment=comment, confidence=verdict.get("confidence"),
+            )
+            return {"ok": True, "status": "ai_rejected", "source": "ai"}
+        _settle(
+            submission.pk, SongSubmission.STATUS_MANUAL_PENDING,
+            verdict=verdict, comment=comment or "AI 初审通过，待教师复核",
+            confidence=verdict.get("confidence"),
+        )
+        return {"ok": True, "status": "manual_pending", "source": "ai"}
+
+    _to_manual(submission.pk, f"AI 初审暂不可用（{last_error[:80]}），已转人工审核")
+    return {"ok": False, "status": "manual_pending", "source": "ai_error"}
+
+
+def _worker(submission_id: int) -> None:
+    with _slots:
+        try:
+            review_submission(submission_id)
+        except Exception:  # noqa: BLE001 —— 线程内异常不外泄，兜底转人工
+            try:
+                _to_manual(submission_id, "AI 初审异常，已转人工审核")
+            except Exception:  # noqa: BLE001
+                pass
+
+
+def queue_review(submission_id: int) -> str:
+    """事务提交后调度：AI 未启用同步转人工；启用则后台线程。"""
+    cfg = SongAIConfig.load()
+    if cfg is None or not cfg.ready:
+        _to_manual(submission_id, "AI 初审未启用，转人工审核")
+        return SongSubmission.STATUS_MANUAL_PENDING
+    thread = threading.Thread(
+        target=_worker, args=(submission_id,), daemon=True,
+        name=f"songrequest-ai-{submission_id}",
+    )
+    thread.start()
+    return SongSubmission.STATUS_AI_PENDING

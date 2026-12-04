@@ -126,11 +126,24 @@ def has_member_identity(user):
     return MemberIdentity.objects.filter(user=user).exists()
 
 
+def is_verified_member(user):
+    """站点认证（邮箱 / 人工 / 认证码）已通过——「成员」的判定轴。
+
+    开放注册下「有账号」不等于「是成员」：任何人都能注册成访客。
+    """
+    if not user or not getattr(user, "is_authenticated", False):
+        return False
+    from accounts.models import is_verified
+
+    return is_verified(user)
+
+
 def audience_allows(activity, user, *, need_auth):
     """受众门禁的单一事实源（``need_auth`` 表示调用方是否要求登录/认证）。
 
     - public：任何人；
-    - members：须登录；
+    - members：须登录**且完成站点认证**（issue #376：只查登录态时，
+      开放注册的访客账号就能读取社员活动、进入 members 调研作答）；
     - member_only：须登录且绑定社员名册。
     """
     audience = activity.audience
@@ -142,7 +155,26 @@ def audience_allows(activity, user, *, need_auth):
         return False
     if audience == "member_only":
         return has_member_identity(user)
-    return True
+    return is_verified_member(user)
+
+
+def audience_visible_q(user):
+    """「这个用户能看到哪些受众」的查询条件（非本人内容用）。
+
+    与 :func:`audience_allows` 同一口径，供列表 / 详情 / 他人主页的查询集过滤：
+    未登录 → 仅 public；已认证 → public + members；绑定社员 → 全部。
+    """
+    from django.db.models import Q
+
+    if not getattr(user, "is_authenticated", False):
+        return Q(audience="public")
+    if has_member_identity(user):
+        # 显式列出三种受众、不返回空 Q：`Q(creator=u) | Q()` 在 Django 里
+        # 会把空 Q 丢掉（OR 的单位元不是空 Q），等于把非本人内容全过滤掉。
+        return Q(audience__in=("public", "members", "member_only"))
+    if is_verified_member(user):
+        return Q(audience__in=("public", "members"))
+    return Q(audience="public")
 
 
 def can_respond(activity, user):

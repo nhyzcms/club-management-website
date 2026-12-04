@@ -184,18 +184,22 @@ class ContentVisibilityTest(TestCase):
         from common.targets import target_of
         from reviews.models import Review
 
+        # 受众=公开：本用例只验证审核轴，受众轴另有专测（issue #376）。
         approved = Activity.objects.create(
             type="deliberation", status="open", title="approved", creator=self.owner,
+            audience="public",
         )
         Review.objects.create(target=target_of(approved), status=Review.STATUS_APPROVED)
 
         pending = Activity.objects.create(
             type="deliberation", status="open", title="pending", creator=self.owner,
+            audience="public",
         )
         Review.objects.create(target=target_of(pending), status=Review.STATUS_PENDING)
 
         never_reviewed = Activity.objects.create(
             type="deliberation", status="open", title="bare", creator=self.owner,
+            audience="public",
         )
 
         vis = content_visibility(self.other, self.owner, "activities")
