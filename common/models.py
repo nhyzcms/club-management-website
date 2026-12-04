@@ -28,6 +28,7 @@ from .policy import (
     DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR,
     DEFAULT_DEVICE_IP_HOP_PER_DAY,
     DEFAULT_DEVICE_RISK_ENFORCE_ENABLED,
+    DEFAULT_RISK_BAN_R2_ENABLED,
     DEFAULT_SURVEY_RESPOND_PER_IP_PER_HOUR,
     DEFAULT_SURVEY_RESPOND_PER_DEVICE_PER_HOUR,
     DEFAULT_REGISTER_PER_IP_PER_DAY,
@@ -472,7 +473,12 @@ class RateLimitPolicy(_SingletonPolicy):
     device_risk_enforce_enabled = models.BooleanField(
         "风控拦截开关",
         default=DEFAULT_DEVICE_RISK_ENFORCE_ENABLED,
-        help_text="关闭时只记录风险标记、不拦截；观察期结束后再打开。",
+        help_text="关闭时只记录候选封禁（影子期）、不拦截；观察期结束后再打开。",
+    )
+    risk_ban_r2_enabled = models.BooleanField(
+        "风控：404 洪水封禁",
+        default=DEFAULT_RISK_BAN_R2_ENABLED,
+        help_text="四条规则里唯一可能误伤真人的一条，默认关；R1/R3 不受它控制。",
     )
     survey_respond_per_ip_per_hour = models.PositiveIntegerField(
         "调研作答：每 IP 每小时次数",

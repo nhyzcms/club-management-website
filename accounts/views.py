@@ -277,6 +277,13 @@ def login_view(request):
     previous_key = request.session.session_key
 
     device, is_new_device = get_or_create_device(candidate, request)
+    # 黑名单设备（管理员封禁）：密码对了也不放行——封禁是「不许再登」，不是「重做验证」。
+    if device is not None and device.is_blocked:
+        record_login_event(request, user=candidate, device=device, status="blocked", method="password")
+        return JsonResponse(
+            {"detail": "该设备已被管理员封禁，请更换设备或联系管理员。", "reason": "device_blocked"},
+            status=403,
+        )
     # 陌生设备（未通过过二次验证）→ 有 2FA 就挑战；没有任何 2FA 则本次豁免放行。
     #
     # 设备号来自 ``DeviceTokenMiddleware``（ADR-0047）：即使客户端没带 Cookie，
