@@ -35,11 +35,9 @@ from .member_roster import (
     plan_import,
 )
 from .models import (
-    AccountDeletionLog,
     AccountDevice,
     AccountIdentity,
     AccountLifecycle,
-    AdminAccessLog,
     AuthCode,
     AuthCodeRedemption,
     DeviceToken,
@@ -1102,7 +1100,7 @@ class StepUpEventAdmin(admin.ModelAdmin):
         return False
 
 
-# ---- 账号安全中心（P4）：登录事件 / 设备 / 管理端访问审计 ----
+# ---- 账号安全中心（P4）：登录事件 / 设备（只读）----
 
 @admin.register(LoginEvent)
 class LoginEventAdmin(admin.ModelAdmin):
@@ -1124,22 +1122,6 @@ class LoginEventAdmin(admin.ModelAdmin):
     def has_delete_permission(self, request, obj=None):
         return False
 
-    def changelist_view(self, request, extra_context=None):
-        # 查看即留痕：谁看了谁的登录记录（scope=login_events）
-        target_id = request.GET.get("user__id__exact") or None
-        try:
-            target_id = int(target_id) if target_id else None
-        except (TypeError, ValueError):
-            target_id = None
-        AdminAccessLog.objects.create(
-            actor=request.user,
-            target_id=target_id,
-            scope="login_events",
-            ip=get_client_ip(request),
-        )
-        return super().changelist_view(request, extra_context)
-
-
 @admin.register(AccountDevice)
 class AccountDeviceAdmin(admin.ModelAdmin):
     """设备记录（只读）：信任状态只由二次验证写入，后台不提供手改。"""
@@ -1158,13 +1140,6 @@ class AccountDeviceAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
-
-    def changelist_view(self, request, extra_context=None):
-        AdminAccessLog.objects.create(
-            actor=request.user, target=None, scope="devices", ip=get_client_ip(request),
-        )
-        return super().changelist_view(request, extra_context)
-
 
 @admin.register(DeviceToken)
 class DeviceTokenAdmin(admin.ModelAdmin):
@@ -1205,48 +1180,6 @@ class DeviceTokenAdmin(admin.ModelAdmin):
             row.save(update_fields=["revoked_at"])
             mark_revoked(row.token_id)
         self.message_user(request, f"已封禁 {len(rows)} 个设备令牌。", messages.SUCCESS)
-
-
-@admin.register(AccountDeletionLog)
-class AccountDeletionLogAdmin(admin.ModelAdmin):
-    """彻底删除审计：只读，不给增删改（记录本身就是取证用的）。"""
-
-    list_display = (
-        "created_at", "target_username", "target_id", "mode",
-        "actor_username", "ip",
-    )
-    list_filter = ("mode",)
-    search_fields = ("target_username", "actor_username")
-    date_hierarchy = "created_at"
-    ordering = ("-created_at", "-id")
-
-    def has_add_permission(self, request):
-        return False
-
-    def has_change_permission(self, request, obj=None):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-
-@admin.register(AdminAccessLog)
-class AdminAccessLogAdmin(admin.ModelAdmin):
-    """管理端访问留痕（只读）：监控权本身也要可审计。"""
-
-    list_display = ("created_at", "actor", "target", "scope", "ip")
-    list_filter = ("scope",)
-    search_fields = ("actor__username", "target__username")
-    ordering = ("-created_at",)
-
-    def has_add_permission(self, request):
-        return False
-
-    def has_change_permission(self, request, obj=None):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
 
 
 @admin.register(MemberEquipment)

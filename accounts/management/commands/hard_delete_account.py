@@ -13,7 +13,7 @@
 * ``--yes`` 必填：没有它只做预检并打印将被处理的对象，不落库；
 * 拒绝删除自己（命令行没有「自己」这个概念，所以只保护最后一个超级管理员）；
 * 两种内容模式：``keep``（默认，内容改挂「该用户已注销」墓碑）/ ``purge``（连内容一起删）；
-* 每次执行写一条 ``AccountDeletionLog``（actor 记为 ``cli``）。
+* 每次执行写一条结构化日志（``logger.warning``，actor 记为 ``cli``），不落库。
 """
 from __future__ import annotations
 
