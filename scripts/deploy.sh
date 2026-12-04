@@ -167,12 +167,26 @@ image_present() {
 }
 
 ensure_image() {
-  local tag="$1"
+  local tag="$1" attempts="${PULL_ATTEMPTS:-3}" attempt=1 delay="${PULL_RETRY_DELAY:-15}"
   if image_present "$tag"; then
     log "镜像已存在：$(image_ref "$tag")"
     return 0
   fi
-  run docker pull "$(image_ref "$tag")"
+  # GHCR 的层走 pkg-containers.githubusercontent.com，国内链路会中途断流
+  # （dockerd: "Download failed, retrying (n/5): unexpected EOF"），整次 pull 因此失败。
+  # 单次失败不代表镜像有问题，重跑通常能续上；别让一次断流把整次更新判死。
+  while :; do
+    if run timeout "${PULL_TIMEOUT:-1200}" docker pull "$(image_ref "$tag")"; then
+      return 0
+    fi
+    if [ "$attempt" -ge "$attempts" ]; then
+      die "拉取镜像失败（已试 ${attempt} 次）：$(image_ref "$tag")"
+    fi
+    log "⚠️ 第 ${attempt}/${attempts} 次拉取失败，${delay}s 后重试"
+    sleep "$delay"
+    attempt=$((attempt + 1))
+    delay=$((delay * 2))
+  done
 }
 
 # ── 备份 ────────────────────────────────────────────────────────────────
