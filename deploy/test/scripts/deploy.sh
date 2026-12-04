@@ -41,6 +41,27 @@ wait_health() {
   return 1
 }
 
+# GHCR 的层文件走 pkg-containers.githubusercontent.com，这条链路在国内经常被中途掐断，
+# dockerd 会打「Download failed, retrying (n/5): unexpected EOF」，重试到上限整次失败——
+# 表现出来就是拉十几分钟后超时。单次失败不代表镜像有问题，重跑往往就续上了，
+# 所以这里包一层重试，而不是让一次断流把整次部署判死。
+pull_web() {
+  local attempts="${PULL_ATTEMPTS:-3}" attempt=1 delay="${PULL_RETRY_DELAY:-15}"
+  while :; do
+    # compose 是 shell 函数，timeout 不能直接执行函数——必须写全 docker compose。
+    if timeout "${PULL_TIMEOUT:-900}" docker compose -f "$COMPOSE" pull web; then
+      return 0
+    fi
+    if [ "$attempt" -ge "$attempts" ]; then
+      die "拉取镜像失败（已试 ${attempt} 次）。若持续断流，可用 SKIP_PULL=1 配合 crane/skopeo 预置镜像"
+    fi
+    log "⚠️ 第 ${attempt}/${attempts} 次拉取失败，${delay}s 后重试"
+    sleep "$delay"
+    attempt=$((attempt + 1))
+    delay=$((delay * 2))
+  done
+}
+
 cmd_deploy() {
   local tag="${1:?用法: deploy.sh deploy <tag>}"
   # 只接受可预期的三类 tag，避免把任意字符串拼进镜像引用。
@@ -59,8 +80,7 @@ cmd_deploy() {
     # 本地，再 SKIP_PULL=1 重跑。正常 CI 路径不设这个变量，行为不变。
     log "SKIP_PULL=1：跳过拉取，使用本地已有镜像"
   else
-    # 注意：compose 是 shell 函数，timeout 不能直接执行函数——必须写全 docker compose。
-    timeout 1800 docker compose -f "$COMPOSE" pull web
+    pull_web
   fi
 
   log "数据库迁移"
