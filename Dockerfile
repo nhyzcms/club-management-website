@@ -81,7 +81,7 @@ WORKDIR /app
 COPY --from=deps /app/.venv /app/.venv
 COPY --from=source /src /app
 COPY --from=frontend /build/frontend/dist /app/frontend/dist
-COPY --from=source /src/docker/entrypoint.sh /usr/local/bin/club-entrypoint
+COPY --from=source /src/scripts/entrypoint.sh /usr/local/bin/club-entrypoint
 RUN chmod +x /usr/local/bin/club-entrypoint /app/start.sh
 
 # HEALTHCHECK 探的是 nginx 真正反代的那个 unix socket：socket 能连上，

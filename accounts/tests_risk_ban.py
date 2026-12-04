@@ -5,8 +5,8 @@
 * **每个用例先 ``cache.clear()``**：计分全部走缓存桶，locmem 跨用例共享，
   前一用例攒的命中会算到后一用例头上（症状：第一个请求就被封）。
 * **变更 IP 要显式传 ``REMOTE_ADDR``**：不传永远是 127.0.0.1，"换 IP"根本没换。
-* **影子 / 拦截两种模式都要测**：影子期写的是 ``candidate`` 行且不拦，
-  两者混了会得出"开了开关也没生效"的错误结论。
+* **默认就是拦**（2026-12-04 取消影子期）：命中即写 ``active`` 行。唯一的「不拦」
+  是 ``RISK_BAN_ENABLED=False`` 总闸，以及 R2 自己的策略开关。
 """
 import json
 from datetime import timedelta
@@ -48,59 +48,19 @@ class PrefixTests(TestCase):
 
 
 @override_settings(RISK_BAN_ENABLED=True)
-class ShadowModeTests(TestCase):
-    """影子期：写候选行、绝不拦截。"""
-
-    def setUp(self):
-        cache.clear()
-        set_policy(device_risk_enforce_enabled=False, risk_ban_r2_enabled=False)
-
-    def test_scan_paths_create_candidate_but_do_not_block(self):
-        client = Client()
-        for _ in range(risk.SCAN_THRESHOLD):
-            response = client.get("/.env", REMOTE_ADDR=IP)
-            self.assertEqual(response.status_code, 404)
-
-        ban = RiskBan.objects.get(prefix=IP + "/32")
-        self.assertEqual(ban.rule, RiskBan.RULE_SCAN)
-        self.assertEqual(ban.status, RiskBan.STATUS_CANDIDATE)
-        self.assertIsNone(ban.expires_at)
-
-        # 关键：影子期没有拦。第 4 个请求仍然是 404，不是 403。
-        self.assertEqual(client.get(NO_SUCH, REMOTE_ADDR=IP).status_code, 404)
-
-    def test_two_hits_are_not_enough(self):
-        client = Client()
-        for _ in range(risk.SCAN_THRESHOLD - 1):
-            client.get("/.env", REMOTE_ADDR=IP)
-        self.assertFalse(RiskBan.objects.exists())
-
-    def test_same_prefix_is_deduped(self):
-        client = Client()
-        for _ in range(risk.SCAN_THRESHOLD + 5):
-            client.get("/.env", REMOTE_ADDR=IP)
-        self.assertEqual(RiskBan.objects.filter(prefix=IP + "/32").count(), 1)
-
-    def test_login_spray_records_candidate(self):
-        client = Client()
-        for index in range(risk.LOGIN_FAIL_THRESHOLD):
-            client.post(
-                "/auth/login/",
-                data=json.dumps({"username": f"nobody{index % 5}", "password": "wrong"}),
-                content_type="application/json",
-                REMOTE_ADDR=IP,
-            )
-        ban = RiskBan.objects.get(prefix=IP + "/32")
-        self.assertEqual(ban.rule, RiskBan.RULE_LOGIN)
-        self.assertEqual(ban.status, RiskBan.STATUS_CANDIDATE)
-        self.assertEqual(ban.scope, "login")
-
-
-@override_settings(RISK_BAN_ENABLED=True)
 class EnforceModeTests(TestCase):
     def setUp(self):
         cache.clear()
-        set_policy(device_risk_enforce_enabled=True, risk_ban_r2_enabled=False)
+        set_policy(risk_ban_r2_enabled=False)
+
+    def test_default_policy_enforces_immediately(self):
+        """不再有影子期：什么都没开，第一次命中就是 active 且真的拦。"""
+        client = Client()
+        for _ in range(risk.SCAN_THRESHOLD):
+            client.get("/.env", REMOTE_ADDR=IP2)
+        ban = RiskBan.objects.get(prefix=IP2 + "/32")
+        self.assertEqual(ban.status, RiskBan.STATUS_ACTIVE)
+        self.assertEqual(client.get("/version/", REMOTE_ADDR=IP2).status_code, 403)
 
     def test_block_after_scan_ban(self):
         client = Client()
@@ -188,7 +148,7 @@ class EnforceModeTests(TestCase):
 class FloodRuleTests(TestCase):
     def setUp(self):
         cache.clear()
-        set_policy(device_risk_enforce_enabled=True, risk_ban_r2_enabled=True)
+        set_policy(risk_ban_r2_enabled=True)
 
     def test_fast_flood_creates_ban(self):
         client = Client()
@@ -225,7 +185,6 @@ class FloodRuleTests(TestCase):
 class LoginRuleTests(TestCase):
     def setUp(self):
         cache.clear()
-        set_policy(device_risk_enforce_enabled=True)
 
     def test_single_username_is_not_spray(self):
         request = _req("/auth/login/")
@@ -255,22 +214,13 @@ class DeviceFlagTests(TestCase):
     def _token(self):
         return DeviceToken.objects.create(token_id="a" * 32, issued_ip=IP)
 
-    def test_ip_hop_revokes_token_when_enforcing(self):
-        set_policy(device_risk_enforce_enabled=True)
+    def test_ip_hop_always_revokes_token(self):
         token = self._token()
         risk.note_device_flags(_req(), ["ip_hop"], token.token_id, issued=False)
         token.refresh_from_db()
         self.assertIsNotNone(token.revoked_at)
 
-    def test_ip_hop_does_not_revoke_in_shadow(self):
-        set_policy(device_risk_enforce_enabled=False)
-        token = self._token()
-        risk.note_device_flags(_req(), ["ip_hop"], token.token_id, issued=False)
-        token.refresh_from_db()
-        self.assertIsNone(token.revoked_at)
-
     def test_burst_is_counted_but_never_ban(self):
-        set_policy(device_risk_enforce_enabled=True)
         risk.note_device_flags(_req(), ["new_token_burst"], "b" * 32, issued=True)
         self.assertFalse(RiskBan.objects.exists())
 
@@ -279,7 +229,6 @@ class DeviceFlagTests(TestCase):
 class KillSwitchTests(TestCase):
     def test_nothing_happens_when_switch_is_off(self):
         cache.clear()
-        set_policy(device_risk_enforce_enabled=True)
         client = Client()
         for _ in range(risk.SCAN_THRESHOLD + 2):
             client.get("/.env", REMOTE_ADDR=IP)

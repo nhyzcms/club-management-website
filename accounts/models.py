@@ -787,29 +787,11 @@ class LoginChallenge(models.Model):
         ordering = ["-created_at"]
 
 
-class AdminAccessLog(models.Model):
-    """管理端查看社员登录记录 / 设备的留痕（谁看了谁、何时、从哪）。"""
-
-    actor = models.ForeignKey(User, verbose_name="操作者", on_delete=models.CASCADE, related_name="admin_access_logs")
-    target = models.ForeignKey(
-        User, verbose_name="被查看账号", null=True, blank=True, on_delete=models.SET_NULL,
-        related_name="admin_access_received",
-    )
-    scope = models.CharField("范围", max_length=32)
-    ip = models.GenericIPAddressField("IP", null=True, blank=True)
-    created_at = models.DateTimeField("时间", auto_now_add=True, db_index=True)
-
-    class Meta:
-        verbose_name = "管理端访问记录"
-        verbose_name_plural = "管理端访问记录"
-        ordering = ["-created_at"]
-
-
 class RiskBan(models.Model):
     """IP 段封禁台账（风控 R1–R3，ADR-0053）。
 
     实时判定状态在缓存里（``accounts/risk.py``），这张表只负责回答：**谁在什么时候
-    因为什么被封、封多久、谁解的**。影子期（未开拦截）也写行，状态是 ``candidate``
+    因为什么被封、封多久、谁解的**。R2 关掉时也写行但不拦，状态是 ``candidate``
     ——那正是观察期要看的「如果开了会封谁」。
 
     ``prefix`` 存的是**网段**不是单个地址：IPv4 是 ``/32``，IPv6 一律 ``/64``——IPv6
@@ -830,7 +812,7 @@ class RiskBan(models.Model):
     STATUS_EXPIRED = "expired"
     STATUS_LIFTED = "lifted"
     STATUS_CHOICES = (
-        (STATUS_CANDIDATE, "影子期候选（未拦截）"),
+        (STATUS_CANDIDATE, "候选（未拦截）"),
         (STATUS_ACTIVE, "生效中"),
         (STATUS_EXPIRED, "已到期"),
         (STATUS_LIFTED, "已人工解除"),
@@ -1218,44 +1200,6 @@ class StepUpEvent(models.Model):
 
     def __str__(self):
         return f"{self.user_id} · {self.scope} · {self.method} · {self.result}"
-
-
-class AccountDeletionLog(models.Model):
-    """彻底删除账号的审计记录（ADR-0052）。
-
-    被删账号已经不在 ``User`` 表里，所以目标只存 **id / username 标量快照**，不设外键；
-    操作者用 ``SET_NULL``——操作者日后自己被删，这条记录仍要能读。除此之外**不写**任何
-    个人数据（不含邮箱、实名、IP 归属等），只回答「谁在何时删了哪个账号、为什么、用的
-    哪种内容模式」。
-    """
-
-    MODE_PURGE = "purge"
-    MODE_KEEP = "keep"
-    MODE_CHOICES = (
-        (MODE_PURGE, "彻底删除内容"),
-        (MODE_KEEP, "保留内容并匿名化"),
-    )
-
-    actor = models.ForeignKey(
-        User, verbose_name="操作者", null=True, blank=True,
-        on_delete=models.SET_NULL, related_name="account_deletions_performed",
-    )
-    actor_username = models.CharField("操作者用户名快照", max_length=150, blank=True, default="")
-    target_id = models.IntegerField("被删账号 id")
-    target_username = models.CharField("被删账号用户名", max_length=150)
-    target_nickname = models.CharField("被删账号昵称快照", max_length=50, blank=True, default="")
-    mode = models.CharField("内容处理", max_length=8, choices=MODE_CHOICES, default=MODE_KEEP)
-    reason = models.TextField("原因", blank=True, default="")
-    ip = models.GenericIPAddressField("操作 IP", null=True, blank=True)
-    created_at = models.DateTimeField("时间", auto_now_add=True, db_index=True)
-
-    class Meta:
-        verbose_name = "彻底删除审计"
-        verbose_name_plural = "彻底删除审计"
-        ordering = ["-created_at", "-id"]
-
-    def __str__(self):
-        return f"{self.target_username}(#{self.target_id}) by {self.actor_username or 'cli'}"
 
 
 class MemberEquipment(models.Model):

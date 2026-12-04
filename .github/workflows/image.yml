@@ -20,7 +20,7 @@ on:
     paths:
       - "Dockerfile"
       - ".dockerignore"
-      - "docker/**"
+      - "scripts/entrypoint.sh"
       - ".github/workflows/image.yml"
       - "pyproject.toml"
       - "uv.lock"

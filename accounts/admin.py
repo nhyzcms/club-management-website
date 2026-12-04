@@ -35,11 +35,9 @@ from .member_roster import (
     plan_import,
 )
 from .models import (
-    AccountDeletionLog,
     AccountDevice,
     AccountIdentity,
     AccountLifecycle,
-    AdminAccessLog,
     AuthCode,
     AuthCodeRedemption,
     DeviceToken,
@@ -1102,7 +1100,7 @@ class StepUpEventAdmin(admin.ModelAdmin):
         return False
 
 
-# ---- 账号安全中心（P4）：登录事件 / 设备 / 管理端访问审计 ----
+# ---- 账号安全中心（P4）：登录事件 / 设备（只读）----
 
 @admin.register(LoginEvent)
 class LoginEventAdmin(admin.ModelAdmin):
@@ -1123,22 +1121,6 @@ class LoginEventAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
-
-    def changelist_view(self, request, extra_context=None):
-        # 查看即留痕：谁看了谁的登录记录（scope=login_events）
-        target_id = request.GET.get("user__id__exact") or None
-        try:
-            target_id = int(target_id) if target_id else None
-        except (TypeError, ValueError):
-            target_id = None
-        AdminAccessLog.objects.create(
-            actor=request.user,
-            target_id=target_id,
-            scope="login_events",
-            ip=get_client_ip(request),
-        )
-        return super().changelist_view(request, extra_context)
-
 
 @admin.register(AccountDevice)
 class AccountDeviceAdmin(admin.ModelAdmin):
@@ -1193,13 +1175,6 @@ class AccountDeviceAdmin(admin.ModelAdmin):
     def has_delete_permission(self, request, obj=None):
         return False
 
-    def changelist_view(self, request, extra_context=None):
-        AdminAccessLog.objects.create(
-            actor=request.user, target=None, scope="devices", ip=get_client_ip(request),
-        )
-        return super().changelist_view(request, extra_context)
-
-
 @admin.register(DeviceToken)
 class DeviceTokenAdmin(admin.ModelAdmin):
     """设备令牌签发台账（ADR-0047）：只读 + 封禁。
@@ -1241,48 +1216,6 @@ class DeviceTokenAdmin(admin.ModelAdmin):
         self.message_user(request, f"已封禁 {len(rows)} 个设备令牌。", messages.SUCCESS)
 
 
-@admin.register(AccountDeletionLog)
-class AccountDeletionLogAdmin(admin.ModelAdmin):
-    """彻底删除审计：只读，不给增删改（记录本身就是取证用的）。"""
-
-    list_display = (
-        "created_at", "target_username", "target_id", "mode",
-        "actor_username", "ip",
-    )
-    list_filter = ("mode",)
-    search_fields = ("target_username", "actor_username")
-    date_hierarchy = "created_at"
-    ordering = ("-created_at", "-id")
-
-    def has_add_permission(self, request):
-        return False
-
-    def has_change_permission(self, request, obj=None):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-
-@admin.register(AdminAccessLog)
-class AdminAccessLogAdmin(admin.ModelAdmin):
-    """管理端访问留痕（只读）：监控权本身也要可审计。"""
-
-    list_display = ("created_at", "actor", "target", "scope", "ip")
-    list_filter = ("scope",)
-    search_fields = ("actor__username", "target__username")
-    ordering = ("-created_at",)
-
-    def has_add_permission(self, request):
-        return False
-
-    def has_change_permission(self, request, obj=None):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-
 @admin.register(MemberEquipment)
 class MemberEquipmentAdmin(admin.ModelAdmin):
     """社员设备（2026-11-10）：按社员浏览 / 搜索物品名，管理员可改名或删除。
@@ -1312,7 +1245,7 @@ class MemberEquipmentAdmin(admin.ModelAdmin):
 
 @admin.register(RiskBan)
 class RiskBanAdmin(admin.ModelAdmin):
-    """风控封禁台账（ADR-0053）：只读 + 两个动作（解除 / 影子转正式）。
+    """风控封禁台账（ADR-0053）：只读 + 两个动作（解除 / 候选转正式）。
 
     为什么不让手改：``expires_at`` 与缓存里的封禁是同一件事的两份表述，手改数据库
     不会改缓存——看起来解封了、实际还在拦。要解封请用「解除所选封禁」动作或
@@ -1353,7 +1286,7 @@ class RiskBanAdmin(admin.ModelAdmin):
             total += risk.lift(prefix, actor=request.user)
         self.message_user(request, f"已解除 {total} 条封禁（{len(prefixes)} 个网段）。", messages.SUCCESS)
 
-    @admin.action(description="把影子候选转为正式封禁")
+    @admin.action(description="把候选转为正式封禁")
     def activate_bans(self, request, queryset):
         from . import risk
 

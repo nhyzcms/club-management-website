@@ -9,8 +9,8 @@
 * **封禁不封认证入口**。``/auth/``、``/admin/``、``/static/``、``/media/`` 永远放行。
   否则误封的人连"登录自证"这条路都没有。
 * **IPv6 按 /64 封**。客户端可以随意改低 64 位，封单个地址等于没封。
-* **影子优先**。``device_risk_enforce_enabled=False`` 时只写 ``candidate`` 行、
-  缓存里不落封禁，一个请求都不拦。
+* **默认即生效**（2026-12-04 取消影子期）。``RISK_BAN=0`` 是唯一总闸；命中即封，
+  误杀由人工解除（后台动作 / ``manage.py lift_ban``）。
 * **失败即放行**。缓存故障一律当作"没有封禁"——宁可少拦，不可误伤。
 
 计分全部走缓存桶（按时间片取整的计数器），不依赖 Redis 专有数据结构：
@@ -100,13 +100,12 @@ def enabled() -> bool:
 
 
 def enforce() -> bool:
-    """是否真的拦。False = 影子期（只记录候选）。"""
-    try:
-        from common.policy import get_policy
+    """是否真的拦。
 
-        return bool(get_policy().device_risk_enforce_enabled)
-    except Exception:  # pragma: no cover - 策略表不可用时按影子处理
-        return False
+    2026-12-04 取消影子期：封禁**默认就是生效的**，唯一的总闸是环境变量
+    ``RISK_BAN=0``（应急一键停）。误杀由管理员在后台解封 / ``lift_ban`` 处理。
+    """
+    return enabled()
 
 
 def r2_enabled() -> bool:
