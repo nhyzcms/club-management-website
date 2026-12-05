@@ -22,6 +22,10 @@ from .images import UNSUPPORTED_EXTS, crop_url, fallback_url, needs_fallback, so
 # 生成时按 2 倍像素裁，高分屏不糊，也不至于二次放大。
 THUMB_CROP = (440, 280)
 FEATURE_CROP = (960, 480)
+# 「继续阅读」的封面框宽度是 31%（见 legacy.css 的 .rel-media），高度**不写死**：
+# 图按 520×300（≈1.73）裁好，框宽铺满后高度自然等于 卡宽/1.73，框与图比例一致，
+# 不裁也不压。改这里的比例必须同步改 CSS 里的 .rel-media .ph-img（空框用同一比例撑高）。
+REL_CROP = (520, 300)
 
 # 保守分页：旧浏览器一次请求过多条目容易超时，也给数据库留余量。
 NEWS_PAGE_SIZE = 20
@@ -203,7 +207,7 @@ def crop_for(news, size):
     return ""
 
 
-def news_card(news, feature=False):
+def news_card(news, feature=False, related=False):
     """模板用的轻量结构（避免模板里做逻辑，也让序列化口径集中在一处）。"""
     box = cover_box(news)
     card = {
@@ -223,6 +227,9 @@ def news_card(news, feature=False):
     # 头条大图只有列表页顶部那一张要，别让每张卡片都算一遍。
     if feature:
         card["feature_crop"] = crop_for(news, FEATURE_CROP)
+    # 「继续阅读」的三张卡片同理：只有详情页那三张需要。
+    if related:
+        card["rel_crop"] = crop_for(news, REL_CROP)
     return card
 
 # ==================== 活动（activities） ====================

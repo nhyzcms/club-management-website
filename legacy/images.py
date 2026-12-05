@@ -23,6 +23,7 @@ import os
 import re
 import tempfile
 import threading
+from functools import lru_cache
 from pathlib import Path
 
 from django.conf import settings
@@ -78,6 +79,38 @@ def source_type(path):
         if name.endswith(ext):
             return mime
     return ""
+
+
+def intrinsic_size(url_path):
+    """站内图片的原始像素尺寸 (宽, 高)；读不到返回 None。
+
+    只读文件头：Pillow 的 Image.open 是惰性的，不解码像素，也不生成缓存文件。
+    正文里可能几十张图，每张都解码会把请求线程拖住；这里只回答「多大」。
+    文件不存在 / 格式不认 / 像素超限都按「不知道」处理，页面照旧渲染。
+
+    结果按 URL 缓存：同一篇文章的清洗结果本来就有整页缓存（见 sanitize.py），
+    这里再挡一层，避免不同页面引用同一张图时反复开文件。
+    """
+    return _intrinsic_size_cached(url_path or "")
+
+
+@lru_cache(maxsize=512)
+def _intrinsic_size_cached(url_path):
+    source = _source_path(url_path)
+    if source is None:
+        return None
+    try:
+        from PIL import Image
+
+        with Image.open(source) as img:
+            if img.width <= 0 or img.height <= 0:
+                return None
+            if img.width * img.height > MAX_PIXELS:
+                return None
+            return (img.width, img.height)
+    except Exception:
+        # 坏图 / 没装 Pillow / 解码炸弹，都只意味着「不知道尺寸」。
+        return None
 
 
 def variant_url(token):

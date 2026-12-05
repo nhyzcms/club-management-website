@@ -144,7 +144,7 @@ p { margin: 0 0 14px; }
    所以 IE6 与现代浏览器看到的是同一张图、同一个构图，不需要 object-fit。
    也刻意不再用「50% + 50% 两条浮动」：IE6 取整后会溢出，右栏会掉到图片下面。 */
 .feature { border: 1px solid #e2e8ef; background: #ffffff; margin: 0 0 28px; overflow: hidden; }
-.feature-media { float: left; width: 480px; height: 240px; overflow: hidden; background: #eef2f7; text-align: center; }
+.feature-media { float: left; width: 480px; height: 240px; overflow: hidden; background: #f8fafc; text-align: center; position: relative; }
 /* 裁好的图正好 2:1；万一服务端裁不了（SVG 之类）退回原图时，按框宽铺满、
    多出来的高度由 overflow:hidden 从顶上裁掉——旧浏览器只能做到这一步。 */
 .feature-media img { display: block; width: 100%; height: auto; max-width: none; max-height: none; }
@@ -164,7 +164,7 @@ p { margin: 0 0 14px; }
 
 /* 列表项：缩略图 220px + 文字（主站 grid 220px 1fr） */
 .news-item { padding: 20px 0; border-top: 1px solid #e2e8ef; overflow: hidden; }
-.news-item .thumb { float: left; width: 220px; height: 140px; margin-right: 20px; overflow: hidden; background: #eef2f7; border: 1px solid #e2e8ef; text-align: center; }
+.news-item .thumb { float: left; position: relative; width: 220px; height: 140px; margin-right: 20px; overflow: hidden; background: #eef2f7; border: 1px solid #e2e8ef; text-align: center; }
 /* 同上：图由服务端按 440×280 裁好（2 倍像素），按框宽铺满正好 218×139。
    裁不了的原图按框宽铺满、从顶上裁掉超出 140px 的部分。 */
 .news-item .thumb img { display: block; width: 100%; height: auto; max-width: none; max-height: none; }
@@ -179,12 +179,18 @@ p { margin: 0 0 14px; }
 .news-empty { padding: 48px 0; text-align: center; color: #9aa4b2; }
 .filter-note { margin: 0 0 8px; font-size: 13px; color: #6b7686; }
 
-/* 图片占位（无封面时）：虚线灰块 + 说明文字 */
-.ph-img { display: block; height: 100%; padding-top: 56px; text-align: center; color: #9aa4b2; font-size: 12px; line-height: 1.6; letter-spacing: 1px; background: #f8fafc; }
-.ph-note { display: block; padding: 54px 16px 0; color: #9aa4b2; font-size: 12px; line-height: 1.6; text-align: center; }
-/* 占位块在定高框里：height:100% + 上内边距会高出框被裁，改成「剩余高度 + 内边距」。 */
-.news-item .thumb .ph-img { height: 84px; }
-.feature-media .ph-img { height: 184px; }
+/* 图片占位（无封面时）：一句说明文字。
+   位置只由父框决定，**不写死任何上内边距**：先贴到框高的 50%（top:50%，跟着
+   父框的实际高度走），再回退半个行盒（margin-top:-0.8em，行盒 1.6em = 19px），
+   文字中心就落在框的中线上。父框只要 position:relative + 一个确定的高度，
+   框以后改尺寸也不用重算数字（以前是三处硬编码：.ph-img 56px、
+   .news-item .thumb .ph-img 84px、.exhibit-media .ph-img 78px）。
+   宽度用 width:100% 而不是 left:0 + right:0 —— IE6 对「左右同时定位、宽度 auto」
+   的绝对定位块是收缩到内容宽再贴左边，文字会跑到框的左边缘。
+   CSS 2.1 没有真正的垂直居中；两行以上的长文案仍会略偏上，可接受。 */
+.ph-img { display: block; position: absolute; left: 0; width: 100%; top: 50%; height: 1.6em; margin-top: -0.8em; padding: 0; text-align: center; color: #9aa4b2; font-size: 12px; line-height: 1.6; letter-spacing: 1px; background: none; }
+/* 格式不支持时的说明文案（比占位长，可能折行）：上下对称留白，不假设框高。 */
+.ph-note { display: block; padding: 40px 16px; color: #9aa4b2; font-size: 12px; line-height: 1.6; text-align: center; }
 
 /* 分页 */
 .pager { margin: 28px 0 0; text-align: center; }
@@ -239,7 +245,7 @@ p { margin: 0 0 14px; }
 .article-meta .date { font-family: Consolas, "Courier New", monospace; }
 
 .article-hero { margin: 0 0 24px; padding: 0; background: #f1f5f9; border: 1px solid #e2e8ef; text-align: center; }
-.article-hero img { display: block; max-width: 100%; margin: 0 auto; }
+.article-hero img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 
 /* 正文（对齐主站 .prose：17px/1.85、h2 24、引用块浅蓝底） */
 .prose { font-size: 17px; line-height: 1.85; color: #1f2a36; }
@@ -251,7 +257,7 @@ p { margin: 0 0 14px; }
 .prose li { margin: 0 0 8px; }
 .prose blockquote { margin: 24px 0; padding: 14px 20px; background: #ecf5fe; border-left: 4px solid #3da5f3; color: #052b56; }
 .prose blockquote p:last-child { margin-bottom: 0; }
-.prose img { display: block; max-width: 100%; margin: 16px 0; }
+.prose img { display: block; max-width: 100%; height: auto; margin: 16px 0; }
 /* IE8 把 <figure>/<figcaption> 当未知元素（caniuse html5semantic：IE8 是 partial，
    缺的只是默认 display），不显式给块级，图注会挤到图片右边。现代浏览器本来就是块级。 */
 .prose figure { display: block; margin: 20px 0; }
@@ -286,8 +292,15 @@ p { margin: 0 0 14px; }
 .related-grid { margin-top: 20px; overflow: hidden; }
 .rel-card { float: left; width: 31%; margin-right: 3.5%; background: #ffffff; border: 1px solid #e2e8ef; }
 .rel-card.last { margin-right: 0; }
-.rel-media { height: 150px; overflow: hidden; background: #eef2f7; text-align: center; line-height: 150px; }
-.rel-media img { width: auto; height: auto; max-width: 100%; max-height: 150px; vertical-align: middle; }
+.rel-media { overflow: hidden; background: #eef2f7; text-align: center; position: relative; }
+/* 同列表缩略图：图由服务端按 520×300 裁好（queries.REL_CROP）。
+   框高刻意不写死：按 520:300 的比例随卡宽自然长出来，任何栏宽下都不裁不压。
+   （以前是 height:150px 定高，卡片一宽、图就被底部裁掉一截，跟主站 cover 的观感不一样。） */
+.rel-media img { display: block; width: 100%; height: auto; max-width: none; max-height: none; }
+/* 没有封面时才需要自己撑出高度（有图时框高由图片决定）。padding 的百分比在 CSS 2.1
+   里按**宽度**算，上下各 25% 再加一行文字的行盒 ≈ REL_CROP 的 300/520，
+   于是空框和有图的框高度接近，且跟着卡宽缩放，不写死像素。 */
+.rel-media .ph-img { display: block; position: static; height: auto; margin-top: 0; padding: 25% 0; line-height: 1.6; background: none; }
 .rel-body { padding: 14px 16px 18px; }
 .rel-body .date { font-size: 12px; color: #9aa4b2; font-family: Consolas, "Courier New", monospace; }
 .rel-body h3 { margin: 8px 0 0; font-size: 15px; line-height: 1.45; }
@@ -320,8 +333,10 @@ p { margin: 0 0 14px; }
   font-size: 14px; color: #6b7686;
 }
 .type-tab:hover { color: #0c63b4; text-decoration: none; background: #f8fafc; }
-.type-tab.active { background: #0756a2; border-color: #0756a2; color: #ffffff; font-weight: 700; }
-.type-tab.active:hover { color: #ffffff; }
+/* IE6 把 :hover 的优先级算高了：选中项只写 .type-tab.active 时，鼠标划过仍会被上面那条
+   的浅底盖住，蓝底变白。把 :hover 一起写进这条（特异性 0,3,0）才压得住，
+   IE8 及现代浏览器结果不变。 */
+.type-tab.active, .type-tab.active:hover { background: #0756a2; border-color: #0756a2; color: #ffffff; font-weight: 700; }
 
 /* ---------- 活动卡片（主站 .prop-card：标题 + 一行徽章，整卡可点） ---------- */
 .prop-card { padding: 18px 20px; border: 1px solid #e2e8ef; border-top: 0; background: #ffffff; }
@@ -362,9 +377,8 @@ p { margin: 0 0 14px; }
 .exhibit-grid { margin-top: 4px; overflow: hidden; }
 .exhibit-card { float: left; width: 48.5%; margin: 0 3% 18px 0; background: #ffffff; border: 1px solid #e2e8ef; }
 .exhibit-card.last { margin-right: 0; }
-.exhibit-media { height: 180px; overflow: hidden; background: #eef2f7; border-bottom: 1px solid #e2e8ef; text-align: center; line-height: 180px; }
+.exhibit-media { position: relative; height: 180px; overflow: hidden; background: #eef2f7; border-bottom: 1px solid #e2e8ef; text-align: center; line-height: 180px; }
 .exhibit-media img { width: auto; height: auto; max-width: 100%; max-height: 180px; vertical-align: middle; }
-.exhibit-media .ph-img { padding-top: 78px; }
 .exhibit-body { padding: 12px 14px 14px; }
 .exhibit-body h4 { margin: 0 0 6px; font-size: 15px; line-height: 1.45; font-weight: 600; color: #1f2a36; }
 .exhibit-votes { font-size: 12px; color: #9aa4b2; font-family: Consolas, "Courier New", monospace; }
@@ -372,9 +386,12 @@ p { margin: 0 0 14px; }
 /* ---------- 教程卡片网格：31.3% × 3 + 3% × 2 = 100% ---------- */
 .tgrid { margin: 0 -1.5%; overflow: hidden; }
 .tcard { float: left; width: 30.3%; margin: 0 1.5% 22px; background: #ffffff; border: 1px solid #e2e8ef; }
-.tcard-cover { height: 170px; overflow: hidden; background: #eef2f7; border-bottom: 1px solid #e2e8ef; text-align: center; line-height: 170px; }
+.tcard-cover { height: 170px; overflow: hidden; background: #eef2f7; border-bottom: 1px solid #e2e8ef; text-align: center; line-height: 170px; position: relative; }
 .tcard-cover img { width: auto; height: auto; max-width: 100%; max-height: 170px; vertical-align: middle; }
-.tcard-ph { display: block; padding-top: 62px; font-size: 34px; color: #9aa4b2; }
+/* 教程卡没有封面时放类型字样（以前是 ▶ / ▤ 两个字符，XP 的宋体没有字形，
+   显示成豆腐块）。位置同样不写死上内边距：top:50% 取 170px 框高，
+   再回退半个行盒，框高以后改了也不用重算。 */
+.tcard-ph { position: absolute; left: 0; width: 100%; top: 50%; height: 1.6em; margin-top: -0.8em; padding: 0; font-size: 20px; line-height: 1.6; letter-spacing: 4px; color: #9aa4b2; }
 .tcard-body { padding: 14px 16px 16px; }
 .tcard-body h3 { margin: 0 0 10px; font-size: 15px; line-height: 1.45; font-weight: 700; }
 .tcard-body h3 a { color: #1f2a36; }
@@ -391,7 +408,7 @@ p { margin: 0 0 14px; }
   padding: 0; background: #eef2f7; border: 1px solid #e2e8ef;
   text-align: center; overflow: hidden;
 }
-.media-box img { display: block; max-width: 100%; margin: 0 auto; }
+.media-box img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 .media-ph { display: block; padding: 70px 0; font-size: 16px; color: #6b7686; }
 .media-note { margin: 12px 0 0; font-size: 13px; line-height: 1.7; color: #6b7686; }
 .media-actions { margin: 16px 0 0; }
@@ -465,7 +482,6 @@ p { margin: 0 0 14px; }
   /* ---------- 头条卡：图在上、字在下，作者行不再绝对定位 ---------- */
   .feature-media { float: none; width: 100%; height: auto; line-height: normal; }
   .feature-media img { width: 100%; height: auto; max-height: none; }
-  .feature-media .ph-img { padding-top: 40px; }
   .feature-body { margin-left: 0; min-height: 0; }
   .feature-inner { padding: 16px 16px 0; }
   .feature-body h2 { font-size: 19px; }
@@ -476,7 +492,9 @@ p { margin: 0 0 14px; }
   .news-item .thumb img { width: 100%; height: auto; max-height: none; }
   .news-item-body { margin-left: 0; }
   .news-item h3 { font-size: 17px; }
-  .ph-img { padding-top: 34px; }
+  /* 窄屏里图片框不再定高（height:auto），绝对定位的占位文字会把父框压成 0 高，
+     所以回到普通流：上下留白代替「框高中线」。 */
+  .ph-img, .rel-media .ph-img { position: static; height: auto; margin-top: 0; padding: 34px 0; }
 
   /* ---------- 详情正文 ---------- */
   .detail-layout { padding: 20px 0 8px; }
@@ -502,14 +520,13 @@ p { margin: 0 0 14px; }
   .exhibit-card { float: none; width: 100%; margin: 0 0 16px; }
   .exhibit-media { height: auto; line-height: normal; }
   .exhibit-media img { width: 100%; max-height: none; }
-  .exhibit-media .ph-img { padding-top: 42px; }
 
   /* ---------- 教程：三栏网格改单列 ---------- */
   .tgrid { margin: 0; }
   .tcard { float: none; width: 100%; margin: 0 0 16px; }
   .tcard-cover { height: auto; line-height: normal; }
   .tcard-cover img { width: 100%; max-height: none; }
-  .tcard-ph { padding: 34px 0; }
+  .tcard-ph { position: static; height: auto; margin-top: 0; padding: 34px 0; }
   .media-ph { padding: 44px 0; }
 
   /* ---------- 其它 ---------- */
@@ -562,8 +579,8 @@ p { margin: 0 0 14px; }
    2. min-height 失效 → 首页头条右栏塌到内容高度，absolute 的作者行会压住正文；
    3. float + margin-left 在 IE6 上翻倍 → 搜索框和按钮挤在一起；
    4. 教程封面「定高图框 + max-height」失效 → 图片按原尺寸撑开、被 overflow:hidden
-      裁成左上角一块（教程封面 170px、图集 180px、相关阅读 150px）。这几处改成
-      定宽（width: 100%），代价是小图会被放大。
+      裁成左上角一块（教程封面 170px、图集 180px）。这两处改成定宽（width: 100%），
+      代价是小图会被放大。
    5. 头条 480×240 与列表缩略图 220×140 不能再靠 max-width/max-height 约束：
       IE6 两个属性都不认。这两处的图改由服务端按框的像素裁好（cover：等比盖满后
       从中心裁掉多余，见 legacy/images.py 的 crop_url），页面只把宽高定死，
@@ -585,6 +602,11 @@ p { margin: 0 0 14px; }
 body { word-wrap: break-word; }
 * html .feature-body { height: 240px; }
 * html .btn-mini { margin-left: 4px; font-family: "PingFang SC", "Microsoft YaHei", Arial, sans-serif; }
+/* 定框封面（第 5 条）：服务端已按 2 倍像素裁好（440×280 / 960×480），这里把宽高都写死，
+   不再留 height: auto —— IE6 在图片尺寸未知时先拿行高/容器高去摆，图片解码完又不重排，
+   表现就是「第一次进来是扁的、点进详情再回来才正常」。宽高与裁切比例一致，不会变形。 */
+* html .news-item .thumb img { width: 220px; height: 140px; }
+* html .feature-media img { width: 480px; height: 240px; }
 * html .article-hero img,
 * html .prose img { width: 100%; height: auto; }
 * html .tcard-cover img,
@@ -606,6 +628,7 @@ body { word-wrap: break-word; }
 * html .detail-layout,
 * html .meta-row,
 * html .related-grid,
+* html .rel-media,
 * html .type-tabs,
 * html .pc-meta,
 * html .when-row,
@@ -616,9 +639,8 @@ body { word-wrap: break-word; }
 * html .article pre,
 * html .prose pre,
 * html .media-box { height: 1%; }
-/* 头条卡（见第 8 条）：媒体框留在左边 50%，正文改成普通块 + margin-left 跟进——
-   两条 50% 的浮动在 IE6 上会取整溢出，右栏被挤到图片下方。图片按框宽满铺，
-   比框高的部分由 overflow:hidden 从顶部裁掉（IE6 做不到居中裁剪）。 */
+/* 头条卡（见第 8 条）：媒体框是定死 480px 的浮动，正文是普通块 + margin-left 跟进，
+   不依赖百分比，两种内核结果一致；框里的图由上面的两条规则钉死宽高。 */
 /* 教程卡：display: inline 抵消 IE6 的浮动双倍 margin（见第 9 条），
    再把左边距归零，让第一列与页头的左边框对齐。 */
 * html .tcard { display: inline; margin-left: 0; }
