@@ -174,6 +174,10 @@ IE8 时代原文，现站已下架，存档：
     覆盖，观感不变；顺带在图片下载前占住位置，页面不跳。作者自己写了
     `width`/`height` 的一律保留。
 
+    列表缩略图、头条、继续阅读的封面同样补属性（`queries.box_size`：裁过的图直接用
+    `THUMB_CROP`/`FEATURE_CROP`/`REL_CROP` 的像素，退回原图时读文件头）。IE6 里
+    这几处曾出现「首帧被拉长、重排后回正」，根因与正文图相同。
+
 **为什么不用区分 quirks 模式**：`legacy/base.html` 用的是带 system id 的 HTML 4.01
 Transitional DOCTYPE，IE6/7/8 一律按 standards 解析（真机截图也印证了盒模型正常：`.thumb` 的
 220px 是内容宽，不是含边框宽）。而本节修的是 hasLayout——IE6 的引擎级概念，quirks 下同样存在，

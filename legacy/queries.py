@@ -16,7 +16,14 @@ from news.models import News
 from reviews.visibility import public_q
 from tutorials.models import Tutorial
 
-from .images import UNSUPPORTED_EXTS, crop_url, fallback_url, needs_fallback, source_type
+from .images import (
+    UNSUPPORTED_EXTS,
+    crop_url,
+    fallback_url,
+    intrinsic_size,
+    needs_fallback,
+    source_type,
+)
 
 # 页面里封面框的实际像素（由 legacy.css 定死）：列表 220×140、头条 480×240。
 # 生成时按 2 倍像素裁，高分屏不糊，也不至于二次放大。
@@ -207,9 +214,22 @@ def crop_for(news, size):
     return ""
 
 
+def box_size(crop_url, crop_size, url):
+    """图框的像素尺寸：裁过的图直接就是框的尺寸，原图读文件头。
+
+    IE6 排图片时只认 <img> 上的 width/height 属性，没有就按错的比例算高度
+    （首帧被纵向拉伸，重排一次才回正）。模板把这两个值写成属性，现代浏览器
+    由 CSS 的 width:100%; height:auto 覆盖，不影响观感。
+    """
+    if crop_url:
+        return crop_size
+    return intrinsic_size(url) if url else None
+
+
 def news_card(news, feature=False, related=False):
     """模板用的轻量结构（避免模板里做逻辑，也让序列化口径集中在一处）。"""
     box = cover_box(news)
+    thumb_crop = crop_for(news, THUMB_CROP)
     card = {
         "id": news.pk,
         "title": news.title,
@@ -222,14 +242,20 @@ def news_card(news, feature=False, related=False):
         "thumb_note": box["note"],
         "author": author_name(news),
         "featured": news.featured,
-        "thumb_crop": crop_for(news, THUMB_CROP),
+        "thumb_crop": thumb_crop,
+        "thumb_dim": box_size(thumb_crop, THUMB_CROP, box["url"] or box["fallback"]),
     }
     # 头条大图只有列表页顶部那一张要，别让每张卡片都算一遍。
     if feature:
-        card["feature_crop"] = crop_for(news, FEATURE_CROP)
+        feature_crop = crop_for(news, FEATURE_CROP)
+        card["feature_crop"] = feature_crop
+        # 没有可裁的源图时模板退回缩略图那张，尺寸也跟着缩略图走。
+        card["feature_dim"] = FEATURE_CROP if feature_crop else card["thumb_dim"]
     # 「继续阅读」的三张卡片同理：只有详情页那三张需要。
     if related:
-        card["rel_crop"] = crop_for(news, REL_CROP)
+        rel_crop = crop_for(news, REL_CROP)
+        card["rel_crop"] = rel_crop
+        card["rel_dim"] = REL_CROP if rel_crop else card["thumb_dim"]
     return card
 
 # ==================== 活动（activities） ====================
