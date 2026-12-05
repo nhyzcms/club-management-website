@@ -133,12 +133,15 @@ IE8 时代原文，现站已下架，存档：
 
 1. **头条与列表缩略图改由服务端裁切**（`legacy/images.py` 的 `crop_url()` + `ImageOps.fit(centering=(0.5, 0.5))`）：
    头条框 `480×240`（`FEATURE_CROP = (960, 480)`，二倍图）、列表缩略图 `220×140`（`THUMB_CROP = (440, 280)`）。
-   页面只写死框宽高、图 `width: 100%; height: auto`，IE6/IE8/现代浏览器拿到的是同一张已经裁好的 JPEG。
+   页面只写死框宽高；现代浏览器用 `width: 100%; height: auto`，IE6 这两处额外把宽高都钉死
+   （`220×140` / `480×240`）——图已经是裁好的 2 倍图，宽高定死不会变形，还能绕开 IE6
+   「图片解码前先按容器高摆、解码后不重排」的老毛病（表现为首次进入封面是扁的、点进详情再回来才对）。
    IE6–8 既没有 `object-fit` 也没有 `background-size`、还不许挂脚本，浏览器端无解，只能服务端先裁。
    裁切尺寸进缓存键（`_token_for` 带 `WxH`），同一张原图的不同框各占一份缓存文件。
-2. 其余定高图框仍在 `* html` 里补定宽——教程封面 `170px`、图集 `180px`、相关阅读 `150px`、
-   正文图与文章头图。这些父级都是固定尺寸 + `overflow: hidden`，IE6 里 `max-width/max-height`
-   失效，图片按原尺寸撑开只会露出左上角。
+2. 其余定高图框仍在 `* html` 里补定宽——教程封面 `170px`、图集 `180px`、正文图与文章头图。
+   这些父级是**固定高度** + `overflow: hidden`，IE6 里 `max-width/max-height` 失效，图片按
+   原尺寸撑开只会露出左上角。「继续阅读」的卡片不在此列：它的框高不写死，图由服务端按
+   `520:300` 裁好、按框宽铺满，框与图宽高比一致，任何栏宽下都不裁不压（见 `queries.REL_CROP`）。
 3. `.feature-body` 补 `height: 240px`：IE6 把 height 当 min-height 用，等价于把 `min-height`
    补回来，否则右栏塌到内容高度、绝对定位的作者行会压住正文。
 4. `.btn-mini` 补 `margin-left: 4px` 和显式字体栈：IE6 的 float + margin-left 会翻倍，
@@ -156,13 +159,27 @@ IE8 时代原文，现站已下架，存档：
 8. 浮动元素的水平 margin 在 IE6 上翻倍：`.tcard` 的 `1.5%` 左边距变成 `3%`，
    第一列比标题栏右移一截。给 `.tcard` 补 `display: inline`（官方解法）并把左边距归零，
    第一列因此与页头的左边框对齐。
+9. 无封面时的占位文字一律**由父框定位**，不写死「上内边距 = 半个框高」：
+   `.ph-img { position: absolute; left: 0; width: 100%; top: 50%; height: 1.6em; margin-top: -0.8em }`，
+   父框给 `position: relative` + 一个确定的高度即可。以前是三处硬编码（`.ph-img` 56px、
+   列表缩略图 84px、图集 78px），框一改尺寸文字就偏，现在换框尺寸不用重算数字。
+   「继续阅读」的空框没有定高，改用百分比内边距（`padding: 25% 0`——CSS 2.1 里按**宽度**算）
+   撑出与服务端裁切同比例的高度，卡片一宽一窄都跟得上。
+
+10. 正文 `<img>` 一律补上原始像素 `width`/`height`（`sanitize.py` 的
+    `_with_intrinsic_size`，尺寸来自 `images.intrinsic_size()`，只读文件头、不解码）。
+    IE6 给图片设了 CSS 宽度却拿不到宽高比时，**首帧**会把高度算错——真机表现为
+    「第一次点开某篇新闻，正文图被纵向拉长，改窗口大小或重新进入就正常」。属性把
+    比例提前交给排版引擎，首帧即正确。现代浏览器由 `max-width: 100%; height: auto`
+    覆盖，观感不变；顺带在图片下载前占住位置，页面不跳。作者自己写了
+    `width`/`height` 的一律保留。
 
 **为什么不用区分 quirks 模式**：`legacy/base.html` 用的是带 system id 的 HTML 4.01
 Transitional DOCTYPE，IE6/7/8 一律按 standards 解析（真机截图也印证了盒模型正常：`.thumb` 的
 220px 是内容宽，不是含边框宽）。而本节修的是 hasLayout——IE6 的引擎级概念，quirks 下同样存在，
 `height: 1%` 两种模式行为一致；即使哪天 DOCTYPE 被弄丢、页面掉进 quirks，这 21 条规则照样生效
-（顺带：quirks 里 `width` 含边框，缩略图的 `220px` 会算出 218 的内容宽——服务端裁好的图就按
-218 画，两种模式下都刚好填满）。`* html` 前缀是 IE6/5.5 专属——IE7 修好了选择器引擎，
+（顺带：真掉进 quirks 时 `width` 会含边框，缩略图的 `220px` 只剩 218 的内容宽，钉死的
+`220×140` 会被 `overflow: hidden` 裁掉右边和下边各 2px——可见范围内不变形，可以接受）。`* html` 前缀是 IE6/5.5 专属——IE7 修好了选择器引擎，
 `* html` 在 IE7/8（含兼容性视图）里永远匹配不到，所以对 IE8 零影响；
 `LegacyCssCompatTest.test_block_is_ie6_only` 会盯住这条边界。
 
@@ -202,9 +219,9 @@ SECRET_KEY=dev DJANGO_DEBUG=1 python manage.py test legacy
 - **`/legacy/` 下任何没匹配上的路径**：走 `urls.py` 末尾的兜底路由，回 legacy 自己的中文 404 页。
 - **改了 WebP 处理逻辑后现代浏览器也看不到图**：说明兜底被写成了唯一路径。检查模板是否
   还在用 `<picture>`、`cover_mime` 是否为空（空 `type` 会让浏览器跳过 `<source>`）。
-- **图片被压扁**：封面走服务端裁切（`crop_url()`），页面只给框宽高、图 `width: 100%; height: auto`，
-  天然不变形。剩下 `article-hero` / `prose` 里的图是满铺，同样只吃宽度。IE8 没有 `object-fit`，
-  任何时候都别同时写死宽高。
+- **图片被压扁**：封面走服务端裁切（`crop_url()`），裁切比例与框完全一致，所以 IE6 里同时
+  钉死宽高也不会变形。反过来，**没有裁过的图**（`article-hero` / `prose` / 教程封面）绝不能
+  同时写死宽高——那些图比例未知，只吃宽度。
 - **把站内图判成外链**：`_own_hosts()` 决定哪些主机名算自己（请求 Host / ALLOWED_HOSTS /
   FRONTEND_URL）；换域名或改用 IP 访问时，新主机名要能被这三处之一覆盖，否则正文里的绝对地址会被拦。
 - **手机窄屏样式**：只写在 `legacy.css` 末尾的 `@media only screen and (...)` 里。必须带 `only`：

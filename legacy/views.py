@@ -49,7 +49,7 @@ from .queries import (
     tutorials_page,
     vote_options,
 )
-from .images import fallback_file
+from .images import fallback_file, intrinsic_size
 from .sanitize import bare_host, sanitize_legacy_html
 
 
@@ -383,6 +383,7 @@ def news_detail(request, pk):
         news.content, _own_hosts(request),
     )
     cover = cover_box(news)
+    cover_size = intrinsic_size(cover["fallback"] or cover["url"])
     return _render("legacy/news_detail.html", {
         "news": news,
         "card": news_card(news),
@@ -391,10 +392,11 @@ def news_detail(request, pk):
         "cover_fallback": cover["fallback"],
         "cover_mime": cover["mime"],
         "cover_note": cover["note"],
+        "cover_size": cover_size,
         "content_html": content_html,
         "external_total": external_total,
         "unsupported_total": unsupported_total,
-        "related": [news_card(n) for n in related_news(news)],
+        "related": [news_card(n, related=True) for n in related_news(news)],
     })
 
 
