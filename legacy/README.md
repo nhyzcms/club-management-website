@@ -109,6 +109,47 @@ IE8 时代原文，现站已下架，存档：
 结论：`/legacy/` 在 IE8 上是"CSS 2.1 + 未知元素降级"，不会白屏，也不用 polyfill；
 真正的红线只有两条 —— **别用 CSS3 选择器兜底列表**、**别把图片的兜底从 `<img>` 挪走**。
 
+## IE6/7 象征性兼容（2026-12）
+
+能到 IE6/7 手里的只有一条通道：**测试环境的明文 http**（`http://8.153.145.175:52603/legacy/`）。
+生产只开 TLS 1.2/1.3，XP/2003 上的 IE6/7 连握手都过不去，页面根本到不了浏览器——所以这里的
+目标只是「万一连上了不至于读不了」，不是像素还原。
+
+依据仍是官方表（`cc351024`，列依次为 IE5 / 5.5 / IE6 / IE7 / IE8 / IE9）：
+
+| 我们用到的 | IE6 | 依据 | 本仓库的处理 |
+| --- | --- | --- | --- |
+| `max-width` / `min-width` / `max-height` / `min-height` | **不支持** | 官方表四行都是 No,No,No,Yes,Yes,Yes → IE7 起才有 | 定高图框改定宽；`.feature-body` 用 `height` 顶替 `min-height`（IE6 把 height 当最小值） |
+| `overflow-x` / `overflow-y` | Partial | 只认 `overflow` 简写 | 只写 `overflow: hidden`，没分开写过 |
+| `position` | Partial | 没有 `fixed` | 全站没用 `fixed` |
+| `display` | Partial | `inline-block` 只对原生 inline 元素生效 | 徽标/chip/分页都挂在 `a`/`span` 上，恰好是原生 inline |
+| `word-wrap` | **支持** | 官方表：IE5 起全 Yes | `body { word-wrap: break-word }`，长 URL 不会撑破版心；现代浏览器同样受益，因此不需要 hack |
+| `float` / `clear` / `line-height` / 背景图 | 支持 | 官方表全 Yes | 版式主力 |
+| `.a.b` 复合类选择器 | 只按 `.b` 匹配 | 官方表 `css-sel2` IE6 = Partial | `.type-tab.active`、各种 `.xxx.last` 在 IE6 会命中页面上所有 `.active`/`.last`；**已知降级，不拆** |
+| `@media` / `:last-child` / `rgba()` / 圆角 / 阴影 | 不支持 | 与 IE8 同一批证据，见上一节 | IE6 补丁里一条都不写（`LegacyCssCompatTest` 会拦） |
+
+落地的只有 `static/legacy/legacy.css` 末尾的「IE6 象征性兼容」一节，全部用 `* html` 前缀
+（IE6/5.5 认、IE7 起忽略），外加一条对全站生效的 `body { word-wrap: break-word }`：
+
+1. 定高图框里的图改成定宽——头条 `240px` 高、列表缩略图 `220×140`、教程封面 `170px`、
+   图集 `180px`、相关阅读 `150px`。这些父级都是固定尺寸 + `overflow: hidden`，IE6 里
+   `max-width/max-height` 失效，图片按原尺寸撑开只会露出左上角。
+2. `.feature-body` 补 `height: 240px`：IE6 把 height 当 min-height 用，等价于把 `min-height`
+   补回来，否则右栏塌到内容高度、绝对定位的作者行会压住正文。
+3. `.btn-mini` 补 `margin-left: 4px` 和显式字体栈：IE6 的 float + margin-left 会翻倍，
+   且不认 `font-family: inherit`（会退回 Times）。
+
+明确**不做**的两件事，都是取舍而不是遗漏：
+
+- **正文大图不缩放**（`.article img` / `.prose img`）。IE6 里会撑出横向滚动条；但把一张
+  300px 的截图拉到 700px 只会更糊，裁切更糟，宁可让读者横向滚。
+- **复合类选择器不拆**（`.prop-card.last`、`.type-tab.active` 等）。拆成单类要同时改模板和
+  测试，收益只是几根分隔线；IE6 上多出来的边框/少掉的分隔线属于可接受降级。
+
+验收限制：Playwright 没有 IE 引擎，测试客户端只验 HTML 不验 CSS 引擎，所以
+`LegacyCssCompatTest` 钉的是**边界**（`* html` 前缀、属性白名单、禁止 CSS3、四个图框都有宽度），
+真正的观感只能在装了 IE6 的 XP 虚拟机里看。
+
 ## 新增一个页面（4 步）
 
 1. `legacy/queries.py` 加查询（复用 `public_*()` 的过滤链，别新写 `filter()`）。

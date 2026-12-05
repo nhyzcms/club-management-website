@@ -1301,3 +1301,60 @@ class SiteEnvironmentTest(TestCase):
         self.assertIn('PRODUCTION_URL = "%s"' % PRODUCTION_URL, source)
         self.assertIn('TEST_ENV_URL = "%s"' % TEST_ENV_URL, source)
 
+
+class LegacyCssCompatTest(TestCase):
+    """IE6 的 * html 补丁是手写 CSS，没有浏览器能替我们验收，只能把边界钉在测试里。
+
+    IE6 缺 max/min-width/height、overflow-x/y、position:fixed；对 .a.b 只按 .b 匹配；
+    媒体查询与 CSS3 选择器一概不认。这一节只留给「不补就读不下去」的几处：一旦有人顺手
+    加进 rgba/border-radius，IE6 会把整条规则连同后面的声明一起丢掉，而真机上没人会发现。
+    所以白名单写在这里，改之前先改 README 的核对表。
+    """
+
+    CSS_PATH = Path(__file__).resolve().parent.parent / "static" / "legacy" / "legacy.css"
+    MARKER = "/* ==================== IE6 象征性兼容"
+    #: 只允许 CSS 2.1 + 官方表里 IE6 = Yes 的声明。
+    ALLOWED_PROPS = {"height", "width", "margin-left", "font-family", "word-wrap"}
+
+    def setUp(self):
+        self.css = self.CSS_PATH.read_text(encoding="utf-8")
+        self.assertIn(self.MARKER, self.css, "IE6 补丁整节不见了？")
+        # 从 /* 开始切：少了开头，注释剥不掉，注释里的属性名会被当成声明。
+        self.block = self.css[self.css.index(self.MARKER):]
+        # 注释里也写着属性名（「max/min-width」之类），先剥掉再按声明解析。
+        self.code = re.sub(r"/\*.*?\*/", "", self.block, flags=re.S)
+
+    def test_block_is_ie6_only(self):
+        # * html 是唯一「IE6 认、IE7 起忽略」的写法；换成别的就不是 IE6 专属了。
+        for selector in re.findall(r"([^{}]+)\{", self.code):
+            selector = selector.strip()
+            if not selector:
+                continue
+            self.assertTrue(
+                selector == "body" or selector.startswith("* html "),
+                "IE6 补丁里的选择器必须以 '* html ' 开头（或是对全站生效的 body）：%r" % selector,
+            )
+
+    def test_block_uses_only_ie6_safe_properties(self):
+        props = set(re.findall(r"([a-z-]+)\s*:", self.code))
+        self.assertTrue(props, "IE6 补丁是空的：等于没补")
+        self.assertLessEqual(props, self.ALLOWED_PROPS)
+
+    def test_no_css3_in_ie6_block(self):
+        for token in ("rgba(", "border-radius", "box-shadow", "text-shadow", "transform",
+                      "flex", "grid", "rem", "calc(", ":last-child", "opacity"):
+            self.assertNotIn(token, self.code, "IE6 不认 %s，别写进这一节" % token)
+
+    def test_long_words_wrap_for_every_browser(self):
+        # word-wrap 从 IE5.5 起就支持，所以这条不需要 hack：现代浏览器也只是「需要时才断」。
+        rules = re.findall(r"([^{}]+)\{([^{}]*)\}", re.sub(r"/\*.*?\*/", "", self.css, flags=re.S))
+        wrapping = [sel.strip() for sel, decl in rules if "word-wrap" in decl]
+        self.assertTrue(any("body" in sel for sel in wrapping), "全站缺少 word-wrap: break-word")
+
+    def test_known_boxed_images_are_capped(self):
+        # 这些图框高度写死、父级 overflow:hidden；IE6 里不给宽度就只能看到图片左上角。
+        for selector in (".feature-media img", ".news-item .thumb img",
+                         ".tcard-cover img", ".exhibit-media img", ".rel-media img"):
+            self.assertIn(selector, self.code, "IE6 补丁漏了 %s" % selector)
+
+
