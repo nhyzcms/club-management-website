@@ -4,6 +4,34 @@
 
 _（下个版本待归类；发版时整段移到版本小节下。）_
 
+## [1.5.0] - 2026-12-04
+
+### Added
+
+- **security**: 取消风控影子期，命中即封；删掉「拦截开关」 (7518ab9)
+- **admin**: 账号设备支持「封禁该设备」；429 给浏览器一张页面 (1fc771f)
+- **security**: IP 封禁（R1 扫描路径 / R2 404 洪水 / R3 撞库），默认影子期 (33b26d5)
+- **events**: 新增跑操点歌（学生投稿 / 教师审核 / 周轮换 / 广播台） (74a3a25)
+
+### Fixed
+
+- **deploy**: 生产拉镜像也加 3 次重试，别让一次断流判死整次更新 (17e0909)
+- **migrations**: 删表迁移顺延为 0045（0044 已是设备封禁字段） (ae71308)
+- **migrations**: 删表迁移重编为 0044，依赖 0043_riskban (9cc1ba4)
+- **migrations**: 合并 develop 后重编风控迁移，消除重复 0042 叶节点 (34138df)
+- **security**: 阶梯时长只数「生效过的封禁」，影子期候选不计入 (65ffdde)
+- **security**: /admin/ 支持 IP 白名单，非白名单来源一律 404（issue #382） (5ce5f31)
+- **activities**: 问卷附件上传加设备 / IP 日配额，避免单点耗尽全局额度（issue #381） (b4388ce)
+- **accounts**: 注册 / 改资料不再按「姓名 + 校牌号」自动绑定社员名册（issue #378） (1ecd962)
+- **accounts**: 用户目录脱敏学号、管理员徽章与社员识别码分级下发（issue #379） (d1b4a00)
+- **activities**: members 受众要求完成账号认证，读取与作答同一口径 (9b1e308)
+- **auth**: 登录跳转不再落到 404 HTML，未登录 XHR 统一 401 JSON (5c804ec)
+- **test-env**: Cookie 名按 SITE_ENV 隔离，非 JSON 响应不再伪装成网络错误 (b7ec518)
+- **song**: 修复 PostgreSQL 下 FOR UPDATE 与可空外连接冲突 (8e16c88)
+- **song**: 管理端 / 广播台读取 /auth/me 的 permissions 路径 (6d7dc26)
+- **events**: 跑操点歌首屏不跨学期建周计划；补 accounts 0042 迁移 (763a6d1)
+- **common**: test 环境 Basic 认证首次通过后种签名 Cookie (9e35d99)
+
 ## [1.4.1] - 2026-11-29
 
 ### Added
