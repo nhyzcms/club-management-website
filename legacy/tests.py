@@ -1277,6 +1277,15 @@ class CoverCropTest(LegacyTestCase):
         self.assertTrue(url.startswith("/legacy/img/"), url)
         self.assertEqual(self._size(url), (520, 300))
 
+    def test_cropped_images_carry_their_pixel_size(self):
+        # IE6 只认 <img> 上的 width/height：缺了它，图片首帧会按错的比例拉高，
+        # 要等一次重排（改窗口大小 / 重新进页面）才回正。
+        body = self._body()
+        self.assertIn('width="440" height="280"', body)
+        self.assertIn('width="960" height="480"', body)
+        detail = self._body("/legacy/news/%d/" % self.approved.pk)
+        self.assertIn('width="520" height="300"', detail)
+
     def test_sizes_get_separate_cache_files(self):
         body = self._body()
         thumb = self._src_in(body, "thumb")
