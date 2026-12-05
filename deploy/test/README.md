@@ -1,6 +1,7 @@
 # test 环境（测试服务器）
 
-一条独立的长期分支 `test-env` 维护的完整测试栈：**应用 + PostgreSQL + Redis 全部在容器里**，
+一条独立的长期分支 `test-env` 维护的测试栈：**应用 + PostgreSQL 在容器里**，Redis 复用
+宿主机实例（DB 1，与生产的 DB 0 隔离），
 不经过 nginx，直接把 `52603` 发布到公网，Django 以 `DEBUG=1` 运行，整站套一层 HTTP Basic 登录。
 
 用于在合并进 `main` 之前点真实页面、看真实报错。`develop` 每次前进，CI 会自动把
@@ -45,7 +46,7 @@ develop ──push──► Actions「Test Env」
 | compose project | `club` | `club-test` |
 | 应用 | `club-app`（host 网络，nginx 反代 unix socket） | `club-test-web`（bridge，直发 52603） |
 | 数据库 | 宿主机 PG `club`（经 pgbouncer 6432） | 容器内 PG `club_test`（直连 5432） |
-| Redis | 宿主机 `127.0.0.1:6379/0` | 容器内 `redis:6379/0` |
+| Redis | 宿主机 `127.0.0.1:6379/0` | 宿主机同一实例 `host.docker.internal:6379/1`（DB 1） |
 | 媒体 / 静态 | `/opt/club/*` | `/opt/club-test/*` |
 | nginx | 有 | **无**（Django 自己服务 `/static/`、`/media/`） |
 | 访问控制 | 无（公网站点） | HTTP Basic（应用层中间件） |
@@ -162,8 +163,13 @@ docker compose --env-file .env -f deploy/test/docker-compose.debug.yml up -d --b
 
 ## 已知取舍
 
-- **PG / Redis / web 都在同一台机器上**：隔离的是「容器与数据面」，不是物理机。
-  测试负载不大（内存上限 450m + 320m + 96m），不会把生产挤到 OOM；真压测请另找机器。
+- **PG / web 在容器里，Redis 用宿主机那一份**：省掉一份常驻 redis 容器内存。
+  两边 `REDIS_URL` 只靠 DB 号分开（生产 DB 0 / test DB 1）：settings 里 cache 的
+  `KEY_PREFIX` 与 channels 的 `prefix` 都是写死的 `club`，共用 DB 会互相覆盖。
+  宿主机 `/etc/redis.conf` 必须 `bind 127.0.0.1 172.17.0.1`——容器经
+  `host.docker.internal`（docker0 网关）访问；只 bind `127.0.0.1` 时容器连不上。
+  测试负载不大（web 450m + PG 320m，Redis 与生产共用 128m maxmemory），不会把生产挤到 OOM；
+  真压测请另找机器。
 - **镜像来自 Docker Hub 的 DaoCloud 镜像站**（`docker.m.daocloud.io/library/...`）：
   本机到 Docker Hub 直连 12s 超时，实测该镜像站可拉。镜像站失效时改 compose 里的两行即可。
 - **`restart: unless-stopped`**：机器重启后 test 环境会自己起来。它现在跟的是 develop，

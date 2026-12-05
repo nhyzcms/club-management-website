@@ -1,14 +1,18 @@
-# test 环境（测试服务器）：整栈容器化，与生产零共享。
+# test 环境（测试服务器）：应用 + PostgreSQL 容器化，Redis 复用宿主机实例（DB 1）。
 #
 # 这个文件由 test-env 分支维护，由 .github/workflows/test-env.yml 用
 # `ssh ... sync` 覆盖到 /opt/club-test/docker-compose.yml，再 `deploy <tag>`。
 #
 # 与生产 deploy/docker-compose.yml 的差别是刻意的：
-#   - 应用 / PostgreSQL / Redis 全在这一个 compose project 里，独立 bridge 网络；
-#     不碰宿主机的 club 库、pgbouncer、redis，也不需要 network_mode: host。
+#   - 应用 / PostgreSQL 在同一个 compose project 里，独立 bridge 网络；
+#     不碰宿主机的 club 库、pgbouncer、nginx。
+#   - Redis 不单独起容器（省一份常驻内存），直接连宿主机 redis 的 DB 1：
+#     两边 cache key 前缀都写死 "club"，只能靠 DB 号隔离，不能共用 DB 0。
+#     容器里用 host.docker.internal → docker0 网关（172.17.0.1）。
+#     宿主机 /etc/redis.conf 的 bind 必须含 172.17.0.1，否则容器连不上。
 #   - 不经过 nginx：web 直接把 52603 发布到公网，Django 以 DEBUG=1 运行
 #     （错误页要能看见 traceback）。访问权限由应用层 HTTP Basic 闸门兜住。
-#   - PG / Redis 不 publish 端口，只在 compose 网络内可见。
+#   - PG 不 publish 端口，只在 compose 网络内可见。
 #
 # 数据目录（/opt/club-test/*）与生产（/opt/club/*）完全分开；
 # 停掉、重建、删目录都不会影响线上。
@@ -43,20 +47,6 @@ services:
     mem_limit: 320m
     <<: *default-logging
 
-  redis:
-    image: docker.m.daocloud.io/library/redis:7-alpine
-    container_name: club-test-redis
-    restart: unless-stopped
-    # 纯缓存 + 频道层：不落盘，容器重建即清空（test 环境不需要持久化）。
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 3s
-      retries: 10
-    mem_limit: 96m
-    <<: *default-logging
-
   web:
     image: ${CLUB_TEST_IMAGE:-ghcr.io/nhyzcms/club-management-website:test}
     container_name: club-test-web
@@ -70,6 +60,10 @@ services:
       SITE_ENV: "test"
       PORT: "8000"
       BIND: "0.0.0.0"
+    # 宿主机 redis 只 bind 了 127.0.0.1 与 docker0（172.17.0.1）；
+    # host-gateway 让容器用 host.docker.internal 指到 docker0 网关。
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     command: ["web-tcp"]
     ports:
       # 唯一下沉的端口。52603 在安全组已放行（2026-11-27 实测：外部连接立即被拒
@@ -77,8 +71,6 @@ services:
       - "0.0.0.0:52603:8000"
     depends_on:
       db:
-        condition: service_healthy
-      redis:
         condition: service_healthy
     volumes:
       # media / private_media 落在独立目录（.env 里 CLUB_DATA_DIR=/app/data）
