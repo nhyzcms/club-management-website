@@ -26,7 +26,7 @@ from reviews.lifecycle import open_review
 
 from .queries import image_box, public_news
 from .sanitize import MAX_HTML_CHARS, sanitize_legacy_html
-from .views import LegacyImageThrottle
+from .views import PRODUCTION_URL, TEST_ENV_URL, LegacyImageThrottle
 
 #: 用例共用 127.0.0.1 这一个 IP，真实阈值（300/min）会让彼此干扰；限流本身另有专测。
 _TEST_RATE = "100000/min"
@@ -1197,4 +1197,107 @@ class WebpFallbackTest(LegacyTestCase):
         self.assertIn("<picture>", body)
         self.assertIn('alt="正文图"', body)
         self.assertNotIn("旧版浏览器无法直接显示", body)
+
+
+class SiteEnvironmentTest(TestCase):
+    """同一镜像跑生产与 test：横幅/页脚是两边唯一的可见差别。
+
+    这两处误判的代价很不对称——生产页脚若挂出横幅，读者会以为看到的是假站；
+    test 页脚若没有「测试环境」，投稿人会把测试数据当成真的录进来。
+    """
+
+    def _body(self, path="/legacy/"):
+        response = self.client.get(path)
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode("utf-8")
+
+    def test_production_has_env_entry_but_no_banner(self):
+        body = self._body()
+        self.assertNotIn('class="test-banner"', body)
+        self.assertIn('class="footer-test-env"', body)
+        self.assertIn(TEST_ENV_URL, body)
+
+    @override_settings(SITE_ENV="test")
+    def test_test_env_shows_banner_and_hides_entry(self):
+        body = self._body()
+        self.assertIn('class="test-banner"', body)
+        self.assertIn("测试环境 · 数据与生产隔离 · 请勿录入真实数据", body)
+        self.assertIn("返回生产", body)
+        self.assertIn(PRODUCTION_URL, body)
+        self.assertNotIn('class="footer-test-env"', body)
+
+    @override_settings(SITE_ENV="TEST")
+    def test_env_name_is_case_insensitive(self):
+        # compose 里手抄成 SITE_ENV=TEST 不该让横幅消失。
+        self.assertIn('class="test-banner"', self._body())
+
+    @override_settings(SITE_ENV="test")
+    def test_404_also_carries_banner(self):
+        # 测试环境里最容易撞见的就是 404：地址还是生产的、路径已改过。
+        response = self.client.get("/legacy/definitely-not-here/")
+        self.assertEqual(response.status_code, 404)
+        self.assertIn('class="test-banner"', response.content.decode("utf-8"))
+
+    @staticmethod
+    def _build_info(**kwargs):
+        info = {
+            "version": "1.5.0",
+            "base_version": "1.5.0",
+            "channel": "release",
+            "tag": "v1.5.0",
+            "commit": "e9c18c985ad7e0b47180fbbd4588c793c1712428",
+            "commit_short": "e9c18c9",
+            "commits_since_tag": 0,
+            "built_at": "2026-12-05T08:00:00Z",
+            "built_by": "ci",
+            "source": "build_info.json",
+        }
+        info.update(kwargs)
+        return info
+
+    def test_footer_shows_short_version_for_release(self):
+        with mock.patch("legacy.views.build_info", return_value=self._build_info()):
+            body = self._body()
+        self.assertIn(">v1.5.0</span>", body)
+        self.assertIn('class="footer-changelog"', body)
+
+    def test_footer_shows_commits_since_tag_for_dev(self):
+        # 与主站 formatVersion() 同形：dev 版写 v1.5.0+3，完整串只进 title。
+        dev = self._build_info(
+            version="1.5.0-dev.3.g3e698c6", channel="dev", commits_since_tag=3,
+        )
+        with mock.patch("legacy.views.build_info", return_value=dev):
+            body = self._body()
+        self.assertIn(">v1.5.0+3</span>", body)
+        self.assertIn("v1.5.0 之后第 3 个提交", body)
+
+    def test_changelog_page_renders_current_release(self):
+        entry = {
+            "version": "1.5.0",
+            "released": "2026-12-01",
+            "summary": "本次更新说明摘要",
+            "sections": [{"title": "新增", "items": ["第一条变更"]}],
+        }
+        with mock.patch("legacy.views.changelog_entry", return_value=entry):
+            body = self._body("/legacy/changelog/")
+        self.assertIn("本次更新说明摘要", body)
+        self.assertIn("第一条变更", body)
+        self.assertIn("发布于 2026-12-01", body)
+
+    def test_changelog_page_without_entry_is_not_an_error(self):
+        with mock.patch("legacy.views.changelog_entry", return_value=None):
+            body = self._body("/legacy/changelog/")
+        self.assertIn("没有写发行说明", body)
+
+    def test_changelog_page_is_get_only(self):
+        self.assertEqual(self.client.post("/legacy/changelog/").status_code, 405)
+
+    def test_entry_urls_match_frontend_constants(self):
+        # 两处地址各写一份（服务端模板拿不到前端常量），改一边忘了另一边会当场失败。
+        source_path = Path(settings.BASE_DIR) / "frontend" / "src" / "constants.ts"
+        if not source_path.is_file():
+            self.skipTest("镜像里没有前端源码，只有 dist")
+        source = source_path.read_text(encoding="utf-8")
+        self.assertIn('PRODUCTION_URL = "%s"' % PRODUCTION_URL, source)
+        self.assertIn('TEST_ENV_URL = "%s"' % TEST_ENV_URL, source)
 

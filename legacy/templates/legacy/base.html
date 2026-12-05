@@ -8,7 +8,8 @@
 <link rel="stylesheet" type="text/css" href="{% static 'legacy/legacy.css' %}?v={{ asset_version }}">
 </head>
 <body>
-<div class="topbar"><div class="topbar-inner">
+{% if is_test_env %}<div class="test-banner"><span class="test-badge">TEST</span>测试环境 · 数据与生产隔离 · 请勿录入真实数据<a class="test-banner-link" href="{{ production_url }}">返回生产 →</a></div>
+{% endif %}<div class="topbar"><div class="topbar-inner">
   <h1><a href="{% url 'legacy:home' %}">南汇一中 · 传媒社</a></h1>
   <ul class="topbar-nav">
     <li><a href="{% url 'legacy:home' %}">首页</a></li>
@@ -27,6 +28,10 @@
   <p class="footer-note">
     <strong>本页为兼容性精简版，仅提供阅读</strong>；内容可能滞后，完整功能请使用现代浏览器访问 <a href="/">主站</a>。
     <br>南汇一中传媒社 · 社团管理系统
+  </p>
+  <p class="footer-meta">
+    {% if not is_test_env %}<a class="footer-test-env" href="{{ test_env_url }}">测试环境</a>{% endif %}<span class="footer-version" title="{{ version_title }}">{{ version_label }}</span>
+    <a class="footer-changelog" href="{{ changelog_url }}">更新日志</a>
   </p>
 </div></div>
 </body>

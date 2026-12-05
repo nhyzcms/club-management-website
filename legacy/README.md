@@ -25,6 +25,24 @@
 6. **兜底图是缓存文件，不是站点数据**：存在 `CLUB_DATA_DIR/legacy-cache/`，
    token 带源图 mtime+size，源图换了 URL 就换；别把它挪进 MEDIA_ROOT 当内容发。
 
+## 环境标识：同一个镜像跑生产与 test
+
+`deploy/test/` 那套 compose 与生产用同一个镜像，只靠环境变量 `SITE_ENV=test` 区分。
+legacy 因此要在页面上把「你在哪」说清楚，否则读者分不清自己看到的是不是真站：
+
+- **test 环境**（`SITE_ENV` 大小写不敏感，见 `views._site_env()`）在页面最顶部挂
+  `.test-banner`：`TEST` 徽标 +「测试环境 · 数据与生产隔离 · 请勿录入真实数据」+
+  「返回生产 →」。404 页也挂——测试环境里最容易撞见的就是 404。
+- **生产**页脚给一个 `.footer-test-env` 链接，指向 test 环境的 `/legacy/`；test 环境不显示它。
+- 页脚每个环境都有版本 chip（发布版 `v1.4.1`，开发版 `v1.4.1+3`，规则与主站
+  `formatVersion()` 一致）和「更新日志」入口，链到 `/legacy/changelog/`：当前这一版的
+  发行说明，数据源与主站是同一个 `common.changelog.changelog_entry()`；没有内容时给空状态
+  而不是 404（「这一版没写说明」不该看起来像页面挂了）。
+
+两个地址写在 `views.py` 顶部（`PRODUCTION_URL` / `TEST_ENV_URL`），与
+`frontend/src/constants.ts` 是同一对值；`SiteEnvironmentTest` 会读那个文件比对字面值，
+改一边忘了另一边会当场失败。横幅只能用 class——CSP 是 `style-src 'self'`，内联样式会被拦。
+
 ## 2026-11 安全审计后的约定
 
 审计报告打的是线上 1.2.1。下面每一条都配了回归测试，改这些代码前先看测试名。
