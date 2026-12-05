@@ -35,7 +35,7 @@ from urllib.parse import urlsplit
 import bleach
 from django.core.cache import cache
 
-from .images import UNSUPPORTED_EXTS, fallback_url, source_type
+from .images import UNSUPPORTED_EXTS, fallback_url, intrinsic_size, source_type
 
 ALLOWED_TAGS = [
     "p", "br", "hr", "strong", "b", "em", "i", "u", "s", "del", "sub", "sup",
@@ -69,7 +69,7 @@ MAX_HTML_CHARS = 256 * 1024
 CACHE_MIN_CHARS = 4096
 CACHE_SECONDS = 7 * 24 * 3600
 # 清洗逻辑一改就得让旧缓存失效，动逻辑时把这个 tag 一起改。
-CACHE_TAG = "legacy-render-1"
+CACHE_TAG = "legacy-render-2"
 
 # 超限截断的占位说明：静态文字，不经过任何解析。
 _TRUNCATED_NOTE = '<p class="legacy-truncated">（正文过长，只显示前一部分）</p>'
@@ -250,6 +250,32 @@ def _external_placeholder(src):
     return '<div class="legacy-extimg">外链图片未自动加载：' + escape(host) + link + "</div>"
 
 
+def _with_intrinsic_size(attrs, path):
+    """给 <img> 补上原始像素宽高。
+
+    IE6（IE7/IE8 偶发）在只给 CSS 宽度、又没有 width/height 属性时，首帧会按
+    错的比例算高度——图片被纵向拉长，要等一次重排（改窗口大小 / 重新进页面）
+    才回正。属性把宽高比提前交给排版引擎，首帧就是对的。
+
+    现代浏览器被 CSS 的 max-width: 100%; height: auto 覆盖，观感不变；
+    附带好处是图片下载完成前就占住位置，页面不会跳一下。正文自带
+    width/height 的，一律保留作者写的值。
+    """
+    names = {name for name, _value in attrs}
+    if "width" in names and "height" in names:
+        return attrs
+    size = intrinsic_size(path)
+    if not size:
+        return attrs
+    width, height = size
+    extra = []
+    if "width" not in names:
+        extra.append(("width", str(width)))
+    if "height" not in names:
+        extra.append(("height", str(height)))
+    return attrs + extra
+
+
 def _picture_with_fallback(path, attrs, fallback):
     """同源 WebP：原图放 <source>，JPEG 兜底放 <img>。
 
@@ -354,13 +380,15 @@ class _ImageRewriter(HTMLParser):
         if _is_unsupported(path):
             fallback = fallback_url(path)
             if fallback:
-                return _picture_with_fallback(path, kept, fallback)
+                sized = _with_intrinsic_size(kept, path)
+                return _picture_with_fallback(path, sized, fallback)
             self.unsupported += 1
             return _format_placeholder(path)
-        if path == src:
+        sized = _with_intrinsic_size(kept, path)
+        if path == src and sized == kept:
             return None
         # 同源绝对地址 → 相对路径：少一次 DNS，也不会把主机名写进页面。
-        return _tag("img", [(name, path if name == "src" else value) for name, value in kept])
+        return _tag("img", [(name, path if name == "src" else value) for name, value in sized])
 
 
 def _rewrite_images(cleaned, hosts):
