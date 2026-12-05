@@ -1,3 +1,4 @@
+import logging
 import time
 from zoneinfo import ZoneInfo
 
@@ -18,6 +19,8 @@ from .utils import (
     touch_user_session,
 )
 from .validity import enforce_account_validity
+
+logger = logging.getLogger(__name__)
 
 # 惰性有效期检查的会话级节流间隔（秒）：同一会话内至多隔这么久做一次检查。
 #
@@ -175,6 +178,33 @@ class LoginThrottleMiddleware:
         return self.get_response(request)
 
 
+class ApiLoginRedirectMiddleware:
+    """把 `@login_required` 的 302 改写为 401 JSON（只作用于登录跳转本身）。
+
+    XHR 拿到 302 会跟着跳到 HTML 页，前端把非 JSON 归成「网络错误」——
+    真实原因（未登录）被彻底掩盖。这里只认「Location 指向 LOGIN_URL」这一种 302：
+    真正的重定向（登录成功、APPEND_SLASH 等）保持原样。
+
+    浏览器导航到 HTML 页面不经过本中间件（站内页面全在 SPA 里，受保护页由前端
+    SessionGuard 处理）；`/legacy/` 只读版不读 session，不受影响。
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        if (
+            response.status_code in (301, 302)
+            and response.headers.get("Location", "").startswith(settings.LOGIN_URL)
+        ):
+            return JsonResponse(
+                {"error": "未登录。", "login_required": True},
+                status=401,
+            )
+        return response
+
+
 class DeviceTokenMiddleware:
     """统一设备令牌（ADR-0047）：验签 / 签发 / 挂 ``request.device_token``。
 
@@ -198,8 +228,9 @@ class DeviceTokenMiddleware:
         if is_legacy_readonly_path(request.path):
             return self.get_response(request)
 
+        cookie_name = device_token.cookie_name()
         token_id = device_token.verify_cookie_value(
-            request.COOKIES.get(device_token.COOKIE_NAME, "")
+            request.COOKIES.get(cookie_name, "")
         )
         issued = False
         if not token_id:
@@ -219,7 +250,7 @@ class DeviceTokenMiddleware:
 
         if issued:
             response.set_cookie(
-                device_token.COOKIE_NAME,
+                cookie_name,
                 device_token.build_cookie_value(token_id),
                 max_age=device_token.COOKIE_MAX_AGE,
                 httponly=True,
@@ -451,3 +482,49 @@ class ValidityEnforcementMiddleware:
         session = getattr(request, "session", None)
         if session is not None:
             session[_VALIDITY_CHECKED_AT_KEY] = time.time()
+
+
+class RiskGuardMiddleware:
+    """风控封禁闸门（ADR-0053）。
+
+    请求阶段：查缓存里有没有生效封禁（一次 GET），命中且作用于本请求 → 403。
+    响应阶段：把这次请求交给 ``accounts.risk`` 计分（R1 扫描路径 / R2 404 洪水），
+    并把设备令牌信号（R4 IP 跳变 / R5 发号爆发）接上处置。
+
+    **必须放在 ``DeviceTokenMiddleware`` 之后**：响应阶段要读
+    ``request.device_risk_flags`` 与 ``request.device_token``。
+
+    中间件本身永不抛异常：风控坏掉不能变成整站 500。
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        from . import risk
+
+        if not risk.enabled() or is_legacy_readonly_path(request.path):
+            return self.get_response(request)
+        try:
+            ban = risk.active_ban(request)
+            if risk.should_block(request, ban):
+                risk.note_stat("blocked")
+                return risk.blocked_response(request, ban)
+        except Exception:  # pragma: no cover - 判定故障 = 放行
+            logger.exception("risk guard 判定失败 path=%s", request.path)
+
+        response = self.get_response(request)
+
+        try:
+            risk.note_response(request, response.status_code)
+            flags = getattr(request, "device_risk_flags", ())
+            if flags:
+                risk.note_device_flags(
+                    request,
+                    flags,
+                    token_id=getattr(request, "device_token", ""),
+                    issued=getattr(request, "device_token_issued", False),
+                )
+        except Exception:  # pragma: no cover - 计分故障不影响响应
+            logger.exception("risk guard 计分失败 path=%s", request.path)
+        return response

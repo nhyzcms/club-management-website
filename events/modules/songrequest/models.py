@@ -1,0 +1,474 @@
+"""跑操点歌 · 数据模型（events 形态模块）。
+
+所有模型 ``app_label = "events"``：新增形态不加 Django app（modules 框架约定），
+迁移集中在 ``events/migrations/``。模型注册靠 ``events.apps.ready()`` 导入本模块。
+
+领域形状：学期（SongSeason）→ 年级（SongGrade）→ 班级（SongClass）；
+学生在**每个学期**一条档案（SongStudent），因此「班级首次登记锁死、下学期
+自动解锁」= 新学期没有旧行的自然结果。投稿（SongSubmission）走
+AI 初审 → 人工审核 → 待播池；每周每个年级一个名额（SongDraw），班级轮换
+游标落在 SongGrade / SongClass 上。
+"""
+from __future__ import annotations
+
+from decimal import Decimal
+
+from django.conf import settings
+from django.core.validators import MaxValueValidator, MinValueValidator
+from django.db import models
+from django.db.models import Q
+
+
+def _default_run_weekdays() -> list[int]:
+    """默认周一至周五（ISO 星期：1=周一 … 7=周日）。"""
+    return [1, 2, 3, 4, 5]
+
+
+def _default_blocked_regions() -> list[str]:
+    """默认非日韩：日本 / 韩国歌曲不进跑操歌单。"""
+    return ["jp", "kr"]
+
+
+class SongSeason(models.Model):
+    """学期（一次点歌活动的完整周期）。"""
+
+    STATUS_DRAFT = "draft"
+    STATUS_ACTIVE = "active"
+    STATUS_ARCHIVED = "archived"
+    STATUS_CHOICES = [
+        (STATUS_DRAFT, "草稿"),
+        (STATUS_ACTIVE, "进行中"),
+        (STATUS_ARCHIVED, "已归档"),
+    ]
+
+    name = models.CharField("学期名称", max_length=80)
+    start_date = models.DateField("开始日期")
+    end_date = models.DateField("结束日期")
+    #: ISO 星期几：1=周一 … 7=周日；空 = 不跑操。
+    run_weekdays = models.JSONField("跑操日（ISO 星期）", default=_default_run_weekdays, blank=True)
+    status = models.CharField("状态", max_length=12, choices=STATUS_CHOICES, default=STATUS_DRAFT)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="创建人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="song_seasons",
+    )
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌学期"
+        verbose_name_plural = "跑操点歌学期"
+        ordering = ["-start_date", "-id"]
+        permissions = [
+            ("manage_songrequest", "可管理跑操点歌（配置/审核/广播）"),
+            ("review_songrequest", "可审核跑操点歌"),
+            ("broadcast_songrequest", "可操作跑操点歌广播台"),
+        ]
+        constraints = [
+            # 同一时间只能有一个进行中的学期：开学时先归档旧的，再激活新的。
+            models.UniqueConstraint(
+                fields=["status"],
+                condition=Q(status="active"),
+                name="songrequest_one_active_season",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.name}（{self.get_status_display()}）"  # type: ignore[attr-defined]
+
+    def is_running_on(self, day) -> bool:
+        """该自然日是否在学期内且是跑操日（纯读，不做状态流转）。"""
+        if self.status != self.STATUS_ACTIVE:
+            return False
+        if day < self.start_date or day > self.end_date:
+            return False
+        return day.isoweekday() in (self.run_weekdays or [])
+
+
+class SongGrade(models.Model):
+    """年级（每学期一组；同时承载该年级的班级轮换游标）。"""
+
+    season = models.ForeignKey(
+        SongSeason, verbose_name="学期", on_delete=models.CASCADE, related_name="grades",
+    )
+    key = models.SlugField("年级键", max_length=24)
+    label = models.CharField("年级名称", max_length=24)
+    sort = models.PositiveSmallIntegerField("排序", default=0)
+    #: 当前轮次（从 1 开始）；一轮 = 该年级所有班级各被消费一次（轮空也算）。
+    round_no = models.PositiveIntegerField("当前轮次", default=1)
+    #: 下一轮从哪个班级开始（SongClass.sort 的索引；越界取模）。
+    cursor = models.PositiveIntegerField("轮换游标", default=0)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌年级"
+        verbose_name_plural = "跑操点歌年级"
+        ordering = ["sort", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["season", "key"], name="songrequest_unique_grade_key"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.season.name} · {self.label}"
+
+
+class SongClass(models.Model):
+    """班级（轮换状态落在这一行）。"""
+
+    grade = models.ForeignKey(
+        SongGrade, verbose_name="年级", on_delete=models.CASCADE, related_name="classes",
+    )
+    name = models.CharField("班级名称", max_length=32)
+    sort = models.PositiveSmallIntegerField("排序", default=0)
+    #: 最近被消费的轮次（播过或轮空都算）；< 当前 round_no 即本轮未消费。
+    last_round = models.PositiveIntegerField("最近消费轮次", default=0)
+    #: 本轮轮空（无稿件）→ 下一轮优先补。
+    makeup_due = models.BooleanField("待补播", default=False)
+    last_played_at = models.DateTimeField("最近播放时间", null=True, blank=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌班级"
+        verbose_name_plural = "跑操点歌班级"
+        ordering = ["sort", "id"]
+        constraints = [
+            models.UniqueConstraint(fields=["grade", "name"], name="songrequest_unique_class_name"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.grade.label} {self.name}"
+
+
+class SongStudent(models.Model):
+    """学生本学期档案：姓名 / 年级 / 班级 + 提交与成功次数。"""
+
+    season = models.ForeignKey(
+        SongSeason, verbose_name="学期", on_delete=models.CASCADE, related_name="students",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="账号", on_delete=models.CASCADE,
+        related_name="song_students",
+    )
+    real_name = models.CharField("点歌人姓名", max_length=64)
+    grade = models.ForeignKey(
+        SongGrade, verbose_name="年级", null=True, blank=True,
+        on_delete=models.PROTECT, related_name="students",
+    )
+    klass = models.ForeignKey(
+        SongClass, verbose_name="班级", null=True, blank=True,
+        on_delete=models.PROTECT, related_name="students",
+    )
+    #: 首次提交后锁定；新学期新行 = 自动解锁。
+    class_locked_at = models.DateTimeField("班级锁定时间", null=True, blank=True)
+    submit_count = models.PositiveSmallIntegerField("本学期提交次数", default=0)
+    success_count = models.PositiveSmallIntegerField("本学期成功播放次数", default=0)
+    last_submit_date = models.DateField("最近提交日期", null=True, blank=True)
+    day_submit_count = models.PositiveSmallIntegerField("当日提交次数", default=0)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌学生档案"
+        verbose_name_plural = "跑操点歌学生档案"
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["season", "user"], name="songrequest_unique_student_season"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.real_name}（{self.grade.label if self.grade_id else '未分年级'}）"
+
+    @property
+    def can_submit(self) -> bool:
+        """是否还有本学期提交资格（成功播放后不再收稿）。"""
+        return self.success_count == 0 and self.submit_count < 3
+
+
+class SongRule(models.Model):
+    """学期准入规则（教师可改；AI prompt 与硬规则共用一份真源）。"""
+
+    season = models.OneToOneField(
+        SongSeason, verbose_name="学期", on_delete=models.CASCADE, related_name="rule",
+    )
+    #: 官方 38 部网络动漫名单（可增删）；命中即 AI 硬打回。
+    banned_ip_keywords = models.JSONField("黑名单 IP / 作品", default=list, blank=True)
+    #: 官方 120 首网络音乐名单（「歌名（歌手）」）；命中即 AI 硬打回。
+    banned_song_keys = models.JSONField("黑名单歌曲", default=list, blank=True)
+    banned_artists = models.JSONField("禁用歌手", default=list, blank=True)
+    banned_title_keywords = models.JSONField("禁用歌名词", default=list, blank=True)
+    #: 禁用地区：jp / kr / western / other；默认日韩。
+    blocked_regions = models.JSONField("禁用地区", default=_default_blocked_regions, blank=True)
+    allow_instrumental = models.BooleanField("允许纯音乐", default=True)
+    custom_prompt = models.TextField("教师补充规则", blank=True, default="")
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="最后修改人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="song_rules_updated",
+    )
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌准入规则"
+        verbose_name_plural = "跑操点歌准入规则"
+
+    def __str__(self) -> str:
+        return f"{self.season.name} · 准入规则"
+
+
+class SongSubmission(models.Model):
+    """一首投稿（从提交到播放/失效的完整生命周期）。"""
+
+    STATUS_AI_PENDING = "ai_pending"
+    STATUS_MANUAL_PENDING = "manual_pending"
+    STATUS_APPROVED = "approved"
+    STATUS_SCHEDULED = "scheduled"
+    STATUS_PLAYED = "played"
+    STATUS_AI_REJECTED = "ai_rejected"
+    STATUS_REJECTED = "rejected"
+    STATUS_WITHDRAWN = "withdrawn"
+    STATUS_INVALID = "invalid"
+    STATUS_CHOICES = [
+        (STATUS_AI_PENDING, "AI 初审中"),
+        (STATUS_MANUAL_PENDING, "待人工审核"),
+        (STATUS_APPROVED, "待播放"),
+        (STATUS_SCHEDULED, "已排期"),
+        (STATUS_PLAYED, "已播放"),
+        (STATUS_AI_REJECTED, "初审未通过"),
+        (STATUS_REJECTED, "审核未通过"),
+        (STATUS_WITHDRAWN, "已撤回"),
+        (STATUS_INVALID, "链接失效"),
+    ]
+    #: 「同一时间只能有一首」的活跃状态。
+    ACTIVE_STATUSES = (STATUS_AI_PENDING, STATUS_MANUAL_PENDING, STATUS_APPROVED, STATUS_SCHEDULED)
+
+    PLATFORM_NETEASE = "netease"
+    PLATFORM_QQ = "qq"
+    PLATFORM_KUGOU = "kugou"
+    PLATFORM_OTHER = "other"
+    PLATFORM_CHOICES = [
+        (PLATFORM_NETEASE, "网易云音乐"),
+        (PLATFORM_QQ, "QQ 音乐"),
+        (PLATFORM_KUGOU, "酷狗音乐"),
+        (PLATFORM_OTHER, "其他"),
+    ]
+
+    season = models.ForeignKey(
+        SongSeason, verbose_name="学期", on_delete=models.CASCADE, related_name="submissions",
+    )
+    student = models.ForeignKey(
+        SongStudent, verbose_name="学生", on_delete=models.CASCADE, related_name="submissions",
+    )
+    title = models.CharField("歌名", max_length=120)
+    artist = models.CharField("演唱者", max_length=120)
+    platform = models.CharField("平台", max_length=12, choices=PLATFORM_CHOICES, default=PLATFORM_NETEASE)
+    url = models.CharField("单曲链接", max_length=500)
+    #: 归一化曲目键 ``平台:曲目ID``；同曲去重的主键。
+    url_key = models.CharField("曲目键", max_length=120, db_index=True)
+    title_norm = models.CharField("歌名归一化", max_length=120, blank=True, default="")
+    artist_norm = models.CharField("演唱者归一化", max_length=120, blank=True, default="")
+    status = models.CharField(
+        "状态", max_length=16, choices=STATUS_CHOICES, default=STATUS_AI_PENDING,
+    )
+    ai_verdict = models.JSONField("AI 判定快照", default=dict, blank=True)
+    ai_comment = models.CharField("AI 理由", max_length=500, blank=True, default="")
+    ai_confidence = models.FloatField("AI 置信度", null=True, blank=True)
+    ai_checked_at = models.DateTimeField("AI 审核时间", null=True, blank=True)
+    review_note = models.CharField("人工审核理由", max_length=500, blank=True, default="")
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="审核人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="song_submissions_reviewed",
+    )
+    reviewed_at = models.DateTimeField("人工审核时间", null=True, blank=True)
+    #: AI 打回后申请人工复核（每首一次）。
+    appeal_requested = models.BooleanField("已申请人工复核", default=False)
+    created_at = models.DateTimeField("提交时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+    played_at = models.DateTimeField("播放时间", null=True, blank=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌投稿"
+        verbose_name_plural = "跑操点歌投稿"
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            # 同一学生同一时间最多一首活跃投稿（DB 兜底，不靠视图自觉）。
+            models.UniqueConstraint(
+                fields=["student"],
+                condition=Q(status__in=["ai_pending", "manual_pending", "approved", "scheduled"]),
+                name="songrequest_one_active_submission",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["season", "status"], name="songreq_season_status_idx"),
+            models.Index(fields=["season", "title_norm", "artist_norm"], name="songreq_title_artist_idx"),
+            models.Index(fields=["season", "url_key"], name="songreq_url_key_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.title} - {self.artist}（{self.get_status_display()}）"  # type: ignore[attr-defined]
+
+    @property
+    def is_active(self) -> bool:
+        return self.status in self.ACTIVE_STATUSES
+
+
+class SongWeek(models.Model):
+    """周计划：每个年级每周恰好一个名额（grade_order 决定本周谁先播）。"""
+
+    season = models.ForeignKey(
+        SongSeason, verbose_name="学期", on_delete=models.CASCADE, related_name="weeks",
+    )
+    iso_year = models.PositiveSmallIntegerField("ISO 年")
+    iso_week = models.PositiveSmallIntegerField("ISO 周")
+    #: 本周年级顺序（SongGrade id 列表）；每周轮转，保证不同星期几都轮到。
+    grade_order = models.JSONField("年级顺序", default=list, blank=True)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌周计划"
+        verbose_name_plural = "跑操点歌周计划"
+        ordering = ["-iso_year", "-iso_week"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["season", "iso_year", "iso_week"], name="songrequest_unique_week",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.season.name} · {self.iso_year}-W{self.iso_week:02d}"
+
+
+class SongDraw(models.Model):
+    """抽取记录：周名额 + 班级 + 歌曲 + 广播操作状态。"""
+
+    STATUS_PENDING = "pending"
+    STATUS_SCHEDULED = "scheduled"
+    STATUS_DEFERRED = "deferred"
+    STATUS_PLAYED = "played"
+    STATUS_INVALID = "invalid"
+    STATUS_VACANT = "vacant"
+    STATUS_CHOICES = [
+        (STATUS_PENDING, "待排期"),
+        (STATUS_SCHEDULED, "已排期"),
+        (STATUS_DEFERRED, "顺延"),
+        (STATUS_PLAYED, "已播放"),
+        (STATUS_INVALID, "链接失效"),
+        (STATUS_VACANT, "无候选"),
+    ]
+
+    week = models.ForeignKey(
+        SongWeek, verbose_name="周计划", on_delete=models.CASCADE, related_name="draws",
+    )
+    grade = models.ForeignKey(
+        SongGrade, verbose_name="年级", on_delete=models.PROTECT, related_name="draws",
+    )
+    klass = models.ForeignKey(
+        SongClass, verbose_name="班级", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="draws",
+    )
+    submission = models.ForeignKey(
+        SongSubmission, verbose_name="歌曲", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="draws",
+    )
+    slot_index = models.PositiveSmallIntegerField("周内序号", default=1)
+    scheduled_date = models.DateField("排期日期", null=True, blank=True)
+    status = models.CharField("状态", max_length=12, choices=STATUS_CHOICES, default=STATUS_PENDING)
+    #: 候选 ID 快照（审计：当时池子里有哪些歌）。
+    pool_snapshot = models.JSONField("候选快照", default=list, blank=True)
+    #: 从哪一天顺延过来的（停跑 / 节假日）。
+    deferred_from = models.DateField("原排期日期", null=True, blank=True)
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="操作人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="song_draws_decided",
+    )
+    decided_at = models.DateTimeField("操作时间", null=True, blank=True)
+    note = models.CharField("备注", max_length=300, blank=True, default="")
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌抽取记录"
+        verbose_name_plural = "跑操点歌抽取记录"
+        ordering = ["week__iso_year", "week__iso_week", "slot_index"]
+        constraints = [
+            models.UniqueConstraint(fields=["week", "grade"], name="songrequest_one_slot_per_grade"),
+        ]
+        indexes = [
+            models.Index(fields=["week", "scheduled_date"], name="songreq_draw_date_idx"),
+            models.Index(fields=["week", "status"], name="songreq_draw_status_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.grade.label} · {self.scheduled_date or '待排期'}（{self.get_status_display()}）"  # type: ignore[attr-defined]
+
+
+class SongAIConfig(models.Model):
+    """AI 连接配置：全局单例（连接参数跨学期复用）。
+
+    ``api_key`` 写后不可读：管理端 GET 只回 ``api_key_set`` 布尔，绝不回显
+    明文。只在 Django 后台配置；教师端只读显示是否启用。
+    """
+
+    base_url = models.CharField("Base URL（OpenAI 兼容，含 /v1）", max_length=256, blank=True, default="")
+    api_key = models.CharField("API Key", max_length=512, blank=True, default="")
+    model = models.CharField("模型 ID", max_length=128, blank=True, default="")
+    extra_headers = models.JSONField("自定义请求头", default=dict, blank=True)
+    timeout_seconds = models.PositiveSmallIntegerField("单次调用超时（秒）", default=20)
+    temperature = models.DecimalField(
+        "温度", max_digits=3, decimal_places=1, default=Decimal("0.0"),
+        validators=[MinValueValidator(Decimal("0")), MaxValueValidator(Decimal("2"))],
+    )
+    prompt_prefix = models.TextField("前置提示词", blank=True, default="")
+    enabled = models.BooleanField("启用 AI 审核", default=False)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌 AI 审核配置"
+        verbose_name_plural = "跑操点歌 AI 审核配置"
+
+    def __str__(self) -> str:
+        return "跑操点歌 AI 审核配置"
+
+    @classmethod
+    def load(cls):
+        """取单例（无则 None——未配置 = AI 关闭，投稿直接转人工）。"""
+        return cls.objects.order_by("pk").first()
+
+    @property
+    def ready(self) -> bool:
+        """AI 可用：启用 + base_url + model 齐备（api_key 允许空）。"""
+        return bool(self.enabled and self.base_url.strip() and self.model.strip())
+
+
+class SongAuditLog(models.Model):
+    """审核 / 重抽 / 广播操作审计（只增不改）。"""
+
+    season = models.ForeignKey(
+        SongSeason, verbose_name="学期", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="audit_logs",
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="操作人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="song_audit_logs",
+    )
+    action = models.CharField("动作", max_length=32)
+    target_type = models.CharField("对象类型", max_length=32, blank=True, default="")
+    target_id = models.PositiveIntegerField("对象 ID", null=True, blank=True)
+    detail = models.JSONField("详情", default=dict, blank=True)
+    created_at = models.DateTimeField("时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌审计"
+        verbose_name_plural = "跑操点歌审计"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["season", "action"], name="songreq_audit_action_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.action} · {self.created_at:%Y-%m-%d %H:%M}"

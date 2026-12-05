@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from django.conf import settings
 from django.test import TestCase
 
+from common.middleware import BASIC_AUTH_COOKIE_NAME
+
 USER = "tester"
 PASSWORD = "s3cret-pass"
 
@@ -70,6 +72,28 @@ class BasicAuthGateTest(TestCase):
         with basic_auth_env(USER, PASSWORD):
             response = self.client.get("/site-policy/", **basic_header(USER, PASSWORD))
         self.assertEqual(response.status_code, 200)
+
+    def test_cookie_remembers_login(self):
+        """首次 Basic 通过后种 Cookie，后续请求不再弹窗（修复「多次 http auth」）。"""
+        with basic_auth_env(USER, PASSWORD):
+            first = self.client.get("/site-policy/", **basic_header(USER, PASSWORD))
+            self.assertEqual(first.status_code, 200)
+            self.assertIn(BASIC_AUTH_COOKIE_NAME, first.cookies)
+            second = self.client.get("/site-policy/")
+            self.assertEqual(second.status_code, 200)
+
+    def test_tampered_cookie_rejected(self):
+        with basic_auth_env(USER, PASSWORD):
+            self.client.cookies[BASIC_AUTH_COOKIE_NAME] = "not-a-signed-token"
+            response = self.client.get("/site-policy/")
+        self.assertEqual(response.status_code, 401)
+
+    def test_cookie_invalidated_when_password_changes(self):
+        with basic_auth_env(USER, PASSWORD):
+            self.client.get("/site-policy/", **basic_header(USER, PASSWORD))
+        with basic_auth_env(USER, "another-password"):
+            response = self.client.get("/site-policy/")
+        self.assertEqual(response.status_code, 401)
 
     def test_healthz_is_exempt(self):
         """容器 healthcheck 拿不到用户密码，探活端点必须放行。"""

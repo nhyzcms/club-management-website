@@ -645,6 +645,10 @@ class AccountDevice(models.Model):
     #: 旧标识体系退役（ADR-0047）：该行对应 ``club_device`` 时代的设备号，与新
     #: ``device_token`` 无法对应。行保留做审计，但设备列表 / 信任判定只看未退役的。
     retired_at = models.DateTimeField("标识退役时间", null=True, blank=True)
+    #: 管理员封禁（2026-12-04）。与「撤销」的区别：撤销只是让这台设备重新做一次
+    #: 二次验证；封禁是**不许再登**，只有管理员解除。封禁同时吊销它名下的在线会话。
+    blocked_at = models.DateTimeField("封禁时间", null=True, blank=True)
+    blocked_reason = models.CharField("封禁原因", max_length=200, blank=True, default="")
 
     class Meta:
         verbose_name = "账号设备"
@@ -659,11 +663,16 @@ class AccountDevice(models.Model):
         return f"{self.user.username} · {self.label or self.device_id[-4:]}"
 
     @property
+    def is_blocked(self) -> bool:
+        return self.blocked_at is not None
+
+    @property
     def is_trusted(self) -> bool:
         return (
             self.trusted_at is not None
             and self.revoked_at is None
             and self.retired_at is None
+            and not self.is_blocked
         )
 
 
@@ -778,22 +787,72 @@ class LoginChallenge(models.Model):
         ordering = ["-created_at"]
 
 
-class AdminAccessLog(models.Model):
-    """管理端查看社员登录记录 / 设备的留痕（谁看了谁、何时、从哪）。"""
+class RiskBan(models.Model):
+    """IP 段封禁台账（风控 R1–R3，ADR-0053）。
 
-    actor = models.ForeignKey(User, verbose_name="操作者", on_delete=models.CASCADE, related_name="admin_access_logs")
-    target = models.ForeignKey(
-        User, verbose_name="被查看账号", null=True, blank=True, on_delete=models.SET_NULL,
-        related_name="admin_access_received",
+    实时判定状态在缓存里（``accounts/risk.py``），这张表只负责回答：**谁在什么时候
+    因为什么被封、封多久、谁解的**。R2 关掉时也写行但不拦，状态是 ``candidate``
+    ——那正是观察期要看的「如果开了会封谁」。
+
+    ``prefix`` 存的是**网段**不是单个地址：IPv4 是 ``/32``，IPv6 一律 ``/64``——IPv6
+    客户端可以随意改低 64 位，封单个地址等于没封。
+    """
+
+    RULE_SCAN = "r1_scan"
+    RULE_FLOOD = "r2_404_flood"
+    RULE_LOGIN = "r3_login_spray"
+    RULE_CHOICES = (
+        (RULE_SCAN, "扫描敏感路径"),
+        (RULE_FLOOD, "404 洪水"),
+        (RULE_LOGIN, "登录撞库/喷洒"),
     )
-    scope = models.CharField("范围", max_length=32)
-    ip = models.GenericIPAddressField("IP", null=True, blank=True)
+
+    STATUS_CANDIDATE = "candidate"
+    STATUS_ACTIVE = "active"
+    STATUS_EXPIRED = "expired"
+    STATUS_LIFTED = "lifted"
+    STATUS_CHOICES = (
+        (STATUS_CANDIDATE, "候选（未拦截）"),
+        (STATUS_ACTIVE, "生效中"),
+        (STATUS_EXPIRED, "已到期"),
+        (STATUS_LIFTED, "已人工解除"),
+    )
+
+    SCOPE_ALL = "all"
+    SCOPE_LOGIN = "login"
+    SCOPE_CHOICES = (
+        (SCOPE_ALL, "全站（认证入口除外）"),
+        (SCOPE_LOGIN, "仅登录接口"),
+    )
+
+    prefix = models.CharField("IP / 网段", max_length=64, db_index=True)
+    rule = models.CharField("触发规则", max_length=24, choices=RULE_CHOICES)
+    status = models.CharField(
+        "状态", max_length=16, choices=STATUS_CHOICES, default=STATUS_CANDIDATE,
+    )
+    scope = models.CharField("生效范围", max_length=8, choices=SCOPE_CHOICES, default=SCOPE_ALL)
+    #: 30 天内同规则的第几次：阶梯时长的输入（1 → 24h，2 → 7d，3 → 30d）。
+    strike = models.PositiveSmallIntegerField("30 天内第几次", default=1)
+    evidence = models.JSONField("判定依据", default=dict, blank=True)
     created_at = models.DateTimeField("时间", auto_now_add=True, db_index=True)
+    expires_at = models.DateTimeField("到期时间", null=True, blank=True, db_index=True)
+    lifted_at = models.DateTimeField("解除时间", null=True, blank=True)
+    lifted_by = models.ForeignKey(
+        User, verbose_name="解除人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="risk_bans_lifted",
+    )
 
     class Meta:
-        verbose_name = "管理端访问记录"
-        verbose_name_plural = "管理端访问记录"
-        ordering = ["-created_at"]
+        verbose_name = "风控封禁"
+        verbose_name_plural = "风控封禁"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["prefix", "status"], name="risk_ban_prefix_idx"),
+            models.Index(fields=["expires_at"], name="risk_ban_expires_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.prefix} {self.rule} {self.status}"
 
 
 class UserSession(models.Model):
@@ -1141,44 +1200,6 @@ class StepUpEvent(models.Model):
 
     def __str__(self):
         return f"{self.user_id} · {self.scope} · {self.method} · {self.result}"
-
-
-class AccountDeletionLog(models.Model):
-    """彻底删除账号的审计记录（ADR-0052）。
-
-    被删账号已经不在 ``User`` 表里，所以目标只存 **id / username 标量快照**，不设外键；
-    操作者用 ``SET_NULL``——操作者日后自己被删，这条记录仍要能读。除此之外**不写**任何
-    个人数据（不含邮箱、实名、IP 归属等），只回答「谁在何时删了哪个账号、为什么、用的
-    哪种内容模式」。
-    """
-
-    MODE_PURGE = "purge"
-    MODE_KEEP = "keep"
-    MODE_CHOICES = (
-        (MODE_PURGE, "彻底删除内容"),
-        (MODE_KEEP, "保留内容并匿名化"),
-    )
-
-    actor = models.ForeignKey(
-        User, verbose_name="操作者", null=True, blank=True,
-        on_delete=models.SET_NULL, related_name="account_deletions_performed",
-    )
-    actor_username = models.CharField("操作者用户名快照", max_length=150, blank=True, default="")
-    target_id = models.IntegerField("被删账号 id")
-    target_username = models.CharField("被删账号用户名", max_length=150)
-    target_nickname = models.CharField("被删账号昵称快照", max_length=50, blank=True, default="")
-    mode = models.CharField("内容处理", max_length=8, choices=MODE_CHOICES, default=MODE_KEEP)
-    reason = models.TextField("原因", blank=True, default="")
-    ip = models.GenericIPAddressField("操作 IP", null=True, blank=True)
-    created_at = models.DateTimeField("时间", auto_now_add=True, db_index=True)
-
-    class Meta:
-        verbose_name = "彻底删除审计"
-        verbose_name_plural = "彻底删除审计"
-        ordering = ["-created_at", "-id"]
-
-    def __str__(self):
-        return f"{self.target_username}(#{self.target_id}) by {self.actor_username or 'cli'}"
 
 
 class MemberEquipment(models.Model):

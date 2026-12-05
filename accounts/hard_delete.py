@@ -1,8 +1,8 @@
 """账号彻底删除（物理删除，ADR-0052）。
 
 与自服务注销（:mod:`accounts.deletion`，软删除）不同，这里**真的把 ``User`` 行从库里
-删掉**，只在 ``AccountDeletionLog`` 里留一条最小审计记录（操作者快照 / 被删账号
-id + username / 模式 / 原因 / 时间 / IP）。触发入口：
+删掉**，并写一条结构化日志（操作者 / 被删账号 id + username / 模式 / 原因 / IP）。
+触发入口：
 
 * Django 后台 User 列表的「强制彻底删除」动作（``accounts.admin``）；
 * 管理命令 ``manage.py hard_delete_account``（服务器侧应急）。
@@ -28,12 +28,14 @@ TOTP/恢复码、会话与设备、登录事件、通知与已读状态、明信
 
 * 不能删自己；不能删掉**最后一个**可用超级管理员；
 * 操作者必须是 ``is_staff``；管理员只能删非管理员的账号，删管理员/超管需要超级管理员；
-* 审计记录留存，但目标账号的 id/username 是纯标量，账号删除后仍可追溯。
+* 审计走 ``logger.warning``（grep ``hard_delete``），不落库——后台的「彻底删除审计」
+  页零使用，2026-12-04 连同表一起移除。
 
 文件删除放在 ``transaction.on_commit``：数据库回滚时不会出现「文件已删、行还在」。
 """
 from __future__ import annotations
 
+import logging
 import secrets
 from dataclasses import dataclass, field
 
@@ -43,8 +45,9 @@ from django.db import models, transaction
 from django.utils import timezone
 
 from .identity_review import revoke_user_sessions
+
+logger = logging.getLogger(__name__)
 from .models import (
-    AccountDeletionLog,
     AccountDevice,
     AccountLifecycle,
     AuthCodeRedemption,
@@ -116,7 +119,6 @@ class HardDeleteResult:
     reassigned: dict[str, int] = field(default_factory=dict)
     deleted_files: int = 0
     tombstone_id: int | None = None
-    audit_id: int | None = None
 
 
 def _model(app_label: str, name: str):
@@ -297,15 +299,13 @@ def hard_delete_account(
 
     _delete_on_commit(files)
 
-    audit = AccountDeletionLog.objects.create(
-        actor=actor,
-        actor_username=getattr(actor, "username", "") or "cli",
-        target_id=target_id,
-        target_username=target_username,
-        target_nickname=nickname[:50],
-        mode=mode,
-        reason=(reason or "")[:2000],
-        ip=ip,
+    # 审计落结构化日志，不落库：``AccountDeletionLog`` 这张后台表零使用，
+    # 2026-12-04 已连同 admin 页一并移除。物理删除是不可逆操作，日志必须能查——
+    # 生产走 journald（``journalctl -u club``），grep ``hard_delete`` 即可。
+    logger.warning(
+        "hard_delete target=%s(%s) actor=%s mode=%s ip=%s reason=%s",
+        target_username, target_id, getattr(actor, "username", "") or "cli",
+        mode, ip, (reason or "")[:200],
     )
 
     return HardDeleteResult(
@@ -315,5 +315,4 @@ def hard_delete_account(
         reassigned=reassigned,
         deleted_files=len({(id(s), n) for s, n in files}),
         tombstone_id=tombstone.pk if tombstone is not None else None,
-        audit_id=audit.pk,
     )

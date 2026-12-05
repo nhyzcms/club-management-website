@@ -207,6 +207,11 @@ def record_login_failure(request, username=""):
     _attach_ident(request, username)
     LoginIpThrottle().allow_request(request, None)
     LoginUsernameThrottle().allow_request(request, None)
+    # R3（ADR-0053）：单账号的失败已经由上面两条 throttle 兜住；这里补的是
+    # 「同一 IP 换着用户名试」的喷洒，那是 per-username 计数看不见的。
+    from . import risk
+
+    risk.note_login_failure(request, username)
 
 
 def login_retry_after(request, username=""):

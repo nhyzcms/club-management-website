@@ -50,11 +50,26 @@ def _activity(**overrides):
     return SimpleNamespace(**base)
 
 
+class _VerifiedRows:
+    """``user.verifications`` 的替身：任何过滤后都「有记录」。"""
+
+    def filter(self, *args, **kwargs):  # noqa: ARG002
+        return self
+
+    def exists(self):
+        return True
+
+
 class _User:
-    """建站权限的替身：只让 creator 分支命中（has_perm 恒 False）。"""
+    """建站权限的替身：只让 creator 分支命中（has_perm 恒 False）。
+
+    ``verifications`` 让 ``is_verified`` 为真——这组差分测试比较的是状态机，
+    用户侧一律取「已认证成员」，不在这里重复验证认证轴。
+    """
 
     pk = 1
     is_authenticated = True
+    verifications = _VerifiedRows()
 
     def has_perm(self, perm):  # noqa: ARG002
         return False

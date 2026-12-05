@@ -1,4 +1,4 @@
-"""账号彻底删除（ADR-0052）：物理删除 + 内容保留/清除两种模式 + 审计与保护规则。"""
+"""账号彻底删除（ADR-0052）：物理删除 + 内容保留/清除两种模式 + 审计日志与保护规则。"""
 import os
 import shutil
 import tempfile
@@ -21,7 +21,6 @@ from .hard_delete import (
     hard_delete_account,
 )
 from .models import (
-    AccountDeletionLog,
     AccountIdentity,
     Profile,
     is_deleted_user,
@@ -74,10 +73,11 @@ class HardDeleteTest(TestCase):
         )
 
     def test_keep_mode_moves_content_to_tombstone(self):
-        with self.captureOnCommitCallbacks(execute=True):
-            result = hard_delete_account(
-                self.target, actor=self.admin, mode=MODE_KEEP, reason="冒用他人身份",
-            )
+        with self.assertLogs("accounts.hard_delete", level="WARNING") as logs:
+            with self.captureOnCommitCallbacks(execute=True):
+                result = hard_delete_account(
+                    self.target, actor=self.admin, mode=MODE_KEEP, reason="冒用他人身份",
+                )
 
         self.assertFalse(User.objects.filter(pk=result.target_id).exists())
         self.assertFalse(Profile.objects.filter(user_id=result.target_id).exists())
@@ -100,13 +100,11 @@ class HardDeleteTest(TestCase):
         # 头像文件在提交后删除
         self.assertFalse(self.avatar_storage.exists(self.avatar_name))
 
-        audit = AccountDeletionLog.objects.get(pk=result.audit_id)
-        self.assertEqual(audit.target_username, "alice")
-        self.assertEqual(audit.target_id, result.target_id)
-        self.assertEqual(audit.actor, self.admin)
-        self.assertEqual(audit.actor_username, "ops")
-        self.assertEqual(audit.mode, MODE_KEEP)
-        self.assertEqual(audit.reason, "冒用他人身份")
+        # 审计进日志（表已移除）：grep hard_delete 能查到谁删了谁
+        line = "\n".join(logs.output)
+        self.assertIn("hard_delete target=alice", line)
+        self.assertIn("actor=ops", line)
+        self.assertIn("mode=keep", line)
 
     def test_purge_mode_deletes_content_and_files(self):
         self.news.cover_image.save("cover.png", ContentFile(b"cover-bytes"), save=True)
@@ -114,10 +112,11 @@ class HardDeleteTest(TestCase):
         cover_storage = self.news.cover_image.storage
         news_pk = self.news.pk
 
-        with self.captureOnCommitCallbacks(execute=True):
-            result = hard_delete_account(
-                self.target, actor=self.admin, mode=MODE_PURGE,
-            )
+        with self.assertLogs("accounts.hard_delete", level="WARNING") as logs:
+            with self.captureOnCommitCallbacks(execute=True):
+                result = hard_delete_account(
+                    self.target, actor=self.admin, mode=MODE_PURGE,
+                )
 
         self.assertFalse(User.objects.filter(pk=result.target_id).exists())
         self.assertFalse(News.objects.filter(pk=news_pk).exists())
@@ -126,8 +125,7 @@ class HardDeleteTest(TestCase):
         self.assertFalse(self.avatar_storage.exists(self.avatar_name))
         self.assertIsNone(result.tombstone_id)
 
-        audit = AccountDeletionLog.objects.get(pk=result.audit_id)
-        self.assertEqual(audit.mode, MODE_PURGE)
+        self.assertIn("mode=purge", "\n".join(logs.output))
 
     def test_self_delete_is_forbidden(self):
         with self.assertRaises(HardDeleteError) as ctx:
@@ -199,7 +197,6 @@ class HardDeleteAdminActionTest(TestCase):
         )
         self.assertEqual(resp.status_code, 302)
         self.assertFalse(User.objects.filter(pk=self.target.pk).exists())
-        self.assertEqual(AccountDeletionLog.objects.count(), 1)
 
     def test_wrong_confirmation_text_keeps_account(self):
         resp = self.client.post(
@@ -207,7 +204,6 @@ class HardDeleteAdminActionTest(TestCase):
         )
         self.assertEqual(resp.status_code, 302)
         self.assertTrue(User.objects.filter(pk=self.target.pk).exists())
-        self.assertEqual(AccountDeletionLog.objects.count(), 0)
 
 
 @override_settings(
@@ -220,13 +216,13 @@ class HardDeleteCommandTest(TestCase):
 
         call_command("hard_delete_account", "alice")
         self.assertTrue(User.objects.filter(pk=target.pk).exists())
-        self.assertEqual(AccountDeletionLog.objects.count(), 0)
 
-        call_command("hard_delete_account", str(target.pk), yes=True, reason="应急")
+        with self.assertLogs("accounts.hard_delete", level="WARNING") as logs:
+            call_command("hard_delete_account", str(target.pk), yes=True, reason="应急")
         self.assertFalse(User.objects.filter(pk=target.pk).exists())
-        audit = AccountDeletionLog.objects.get()
-        self.assertEqual(audit.actor_username, "cli")
-        self.assertEqual(audit.reason, "应急")
+        line = "\n".join(logs.output)
+        self.assertIn("actor=cli", line)
+        self.assertIn("reason=应急", line)
 
         with self.assertRaises(CommandError):
             call_command("hard_delete_account", "alice", yes=True)

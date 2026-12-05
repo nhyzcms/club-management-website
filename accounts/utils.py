@@ -157,6 +157,14 @@ def record_user_session(request, user, session_key):
 
     device, _ = get_or_create_device(user, request)
 
+    # 封禁设备：登录信号照样会跑到这里，但绝不能给它建会话——建了就等于封禁失效。
+    # 顺手把该设备残留的在线会话一并吊销（幂等）。
+    if device is not None and device.is_blocked:
+        UserSession.objects.filter(
+            user=user, account_device=device, revoked_at__isnull=True,
+        ).update(revoked_at=now, revoked_reason=UserSession.REVOKE_SECURITY)
+        return
+
     UserSession.objects.update_or_create(
         session_key=session_key,
         defaults={
