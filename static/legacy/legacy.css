@@ -523,3 +523,21 @@ p { margin: 0 0 14px; }
   .type-tab { padding: 7px 9px; }
   .about-nav li { width: 100%; }
 }
+
+/* ==================== 测试环境标识（与主站 TestEnvBanner / AppShell 页脚对齐） ====================
+   CSP 是 style-src 'self'，横幅只能用 class，不能内联 style；
+   IE8 没有圆角，用实色底 + 1px 边框代替主站的圆角胶囊。 */
+.test-banner { padding: 7px 16px; background: #fdf0cf; border-bottom: 1px solid #e8c07a; font-size: 12px; line-height: 1.6; color: #4a3800; text-align: center; }
+.test-badge { display: inline-block; margin: 0 6px 0 0; padding: 1px 7px; background: #e8a33d; color: #2b1d00; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+.test-banner-link { margin: 0 0 0 8px; color: #7a4a00; }
+.test-banner-link:hover { color: #4a2c00; }
+
+.footer-meta { margin: 12px 0 0; padding: 0; font-size: 12px; color: #8fa8c0; }
+.footer-test-env { display: inline-block; margin: 0 8px 0 0; padding: 1px 8px; border: 1px dashed #4d7ea8; color: #b3d9fb; font-size: 11px; }
+.footer-test-env:hover { border-color: #86b6dd; text-decoration: none; }
+.footer-version { display: inline-block; margin: 0 8px 0 0; padding: 1px 8px; border: 1px solid #2f5c8a; color: #cfe4f5; font-family: Consolas, "Courier New", monospace; font-size: 11px; }
+.footer-changelog { font-size: 11px; color: #b3d9fb; }
+
+/* 更新日志页 */
+.plain-list { margin: 0 0 16px; padding: 0 0 0 22px; }
+.plain-list li { margin: 0 0 6px; line-height: 1.7; }
