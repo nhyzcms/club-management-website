@@ -119,8 +119,8 @@ IE8 时代原文，现站已下架，存档：
 
 | 我们用到的 | IE6 | 依据 | 本仓库的处理 |
 | --- | --- | --- | --- |
-| `max-width` / `min-width` / `max-height` / `min-height` | **不支持** | 官方表四行都是 No,No,No,Yes,Yes,Yes → IE7 起才有 | 定高图框改定宽；`.feature-body` 用 `height` 顶替 `min-height`（IE6 把 height 当最小值） |
-| `overflow-x` / `overflow-y` | Partial | 只认 `overflow` 简写 | 只写 `overflow: hidden`，没分开写过 |
+| `max-width` / `min-width` / `max-height` / `min-height` | **不支持** | 官方表四行都是 No,No,No,Yes,Yes,Yes → IE7 起才有 | 封面不再靠 CSS 缩放：头条与列表缩略图由**服务端按框裁好**（`ImageOps.fit`，居中裁），页面只写死框宽高；其余定高图框在 `* html` 里补定宽；正文/头图按栏宽满铺；`.feature-body` 用 `height` 顶替 `min-height`（IE6 把 height 当最小值） |
+| `overflow-x` / `overflow-y` | Partial | 只认 `overflow` 简写 | 只写 `overflow: hidden`，没分开写过。注意它**不触发 IE6 的 hasLayout**（IE7 才进触发清单），所以清浮动要另配 `height: 1%`，见下第 4 条 |
 | `position` | Partial | 没有 `fixed` | 全站没用 `fixed` |
 | `display` | Partial | `inline-block` 只对原生 inline 元素生效 | 徽标/chip/分页都挂在 `a`/`span` 上，恰好是原生 inline |
 | `word-wrap` | **支持** | 官方表：IE5 起全 Yes | `body { word-wrap: break-word }`，长 URL 不会撑破版心；现代浏览器同样受益，因此不需要 hack |
@@ -131,18 +131,43 @@ IE8 时代原文，现站已下架，存档：
 落地的只有 `static/legacy/legacy.css` 末尾的「IE6 象征性兼容」一节，全部用 `* html` 前缀
 （IE6/5.5 认、IE7 起忽略），外加一条对全站生效的 `body { word-wrap: break-word }`：
 
-1. 定高图框里的图改成定宽——头条 `240px` 高、列表缩略图 `220×140`、教程封面 `170px`、
-   图集 `180px`、相关阅读 `150px`。这些父级都是固定尺寸 + `overflow: hidden`，IE6 里
-   `max-width/max-height` 失效，图片按原尺寸撑开只会露出左上角。
-2. `.feature-body` 补 `height: 240px`：IE6 把 height 当 min-height 用，等价于把 `min-height`
+1. **头条与列表缩略图改由服务端裁切**（`legacy/images.py` 的 `crop_url()` + `ImageOps.fit(centering=(0.5, 0.5))`）：
+   头条框 `480×240`（`FEATURE_CROP = (960, 480)`，二倍图）、列表缩略图 `220×140`（`THUMB_CROP = (440, 280)`）。
+   页面只写死框宽高、图 `width: 100%; height: auto`，IE6/IE8/现代浏览器拿到的是同一张已经裁好的 JPEG。
+   IE6–8 既没有 `object-fit` 也没有 `background-size`、还不许挂脚本，浏览器端无解，只能服务端先裁。
+   裁切尺寸进缓存键（`_token_for` 带 `WxH`），同一张原图的不同框各占一份缓存文件。
+2. 其余定高图框仍在 `* html` 里补定宽——教程封面 `170px`、图集 `180px`、相关阅读 `150px`、
+   正文图与文章头图。这些父级都是固定尺寸 + `overflow: hidden`，IE6 里 `max-width/max-height`
+   失效，图片按原尺寸撑开只会露出左上角。
+3. `.feature-body` 补 `height: 240px`：IE6 把 height 当 min-height 用，等价于把 `min-height`
    补回来，否则右栏塌到内容高度、绝对定位的作者行会压住正文。
-3. `.btn-mini` 补 `margin-left: 4px` 和显式字体栈：IE6 的 float + margin-left 会翻倍，
+4. `.btn-mini` 补 `margin-left: 4px` 和显式字体栈：IE6 的 float + margin-left 会翻倍，
    且不认 `font-family: inherit`（会退回 Times）。
+5. 全站清浮动的容器（`.news-item`、`.feature`、`.news-layout`、`.stat-row`、`.tgrid` 等，
+   共 21 个选择器）补 `height: 1%`。`overflow: hidden` 在 IE6 里不触发 hasLayout，float
+   会直接逃出父框、在行内横向累积：新闻列表一条比一条右移成阶梯状，首页「社团概览」的
+   键值行塌成 0 高、把下面的链接顶进行里。IE6 把 `height` 兼作 min-height，父高 auto 时
+   按 auto 解析，所以不会压扁内容。
+6. 头条卡不再双浮动：左右各 50% 的 `float` 在 IE6 里取整后超出 100%，右栏被挤到图片下方。
+   现在两种内核走同一条路径——图 `float: left` 定宽 `480px`，正文用 `margin-left: 480px`
+   的普通块（窄屏媒体查询里 `margin-left: 0`），不再依赖 IE6 的浮动取整行为。
+7. 正文图与文章头图按栏宽满铺（`width: 100%`）。IE6 没有 `max-width`，1600px 的截图会把
+   整个版面撑出横向滚动条；小图会被放大一点，但横向滚动的文章更难读。
+8. 浮动元素的水平 margin 在 IE6 上翻倍：`.tcard` 的 `1.5%` 左边距变成 `3%`，
+   第一列比标题栏右移一截。给 `.tcard` 补 `display: inline`（官方解法）并把左边距归零，
+   第一列因此与页头的左边框对齐。
 
-明确**不做**的两件事，都是取舍而不是遗漏：
+**为什么不用区分 quirks 模式**：`legacy/base.html` 用的是带 system id 的 HTML 4.01
+Transitional DOCTYPE，IE6/7/8 一律按 standards 解析（真机截图也印证了盒模型正常：`.thumb` 的
+220px 是内容宽，不是含边框宽）。而本节修的是 hasLayout——IE6 的引擎级概念，quirks 下同样存在，
+`height: 1%` 两种模式行为一致；即使哪天 DOCTYPE 被弄丢、页面掉进 quirks，这 21 条规则照样生效
+（顺带：quirks 里 `width` 含边框，缩略图的 `220px` 会算出 218 的内容宽——服务端裁好的图就按
+218 画，两种模式下都刚好填满）。`* html` 前缀是 IE6/5.5 专属——IE7 修好了选择器引擎，
+`* html` 在 IE7/8（含兼容性视图）里永远匹配不到，所以对 IE8 零影响；
+`LegacyCssCompatTest.test_block_is_ie6_only` 会盯住这条边界。
 
-- **正文大图不缩放**（`.article img` / `.prose img`）。IE6 里会撑出横向滚动条；但把一张
-  300px 的截图拉到 700px 只会更糊，裁切更糟，宁可让读者横向滚。
+明确**不做**的一件事，是取舍而不是遗漏：
+
 - **复合类选择器不拆**（`.prop-card.last`、`.type-tab.active` 等）。拆成单类要同时改模板和
   测试，收益只是几根分隔线；IE6 上多出来的边框/少掉的分隔线属于可接受降级。
 
@@ -177,8 +202,9 @@ SECRET_KEY=dev DJANGO_DEBUG=1 python manage.py test legacy
 - **`/legacy/` 下任何没匹配上的路径**：走 `urls.py` 末尾的兜底路由，回 legacy 自己的中文 404 页。
 - **改了 WebP 处理逻辑后现代浏览器也看不到图**：说明兜底被写成了唯一路径。检查模板是否
   还在用 `<picture>`、`cover_mime` 是否为空（空 `type` 会让浏览器跳过 `<source>`）。
-- **图片被压扁**：容器给了固定高度时，图片只能用 `width/height:auto + max-width/max-height`
-  （IE8 没有 `object-fit`，同时写死宽高必然变形），垂直居中靠容器的 `line-height` + `vertical-align:middle`。
+- **图片被压扁**：封面走服务端裁切（`crop_url()`），页面只给框宽高、图 `width: 100%; height: auto`，
+  天然不变形。剩下 `article-hero` / `prose` 里的图是满铺，同样只吃宽度。IE8 没有 `object-fit`，
+  任何时候都别同时写死宽高。
 - **把站内图判成外链**：`_own_hosts()` 决定哪些主机名算自己（请求 Host / ALLOWED_HOSTS /
   FRONTEND_URL）；换域名或改用 IP 访问时，新主机名要能被这三处之一覆盖，否则正文里的绝对地址会被拦。
 - **手机窄屏样式**：只写在 `legacy.css` 末尾的 `@media only screen and (...)` 里。必须带 `only`：

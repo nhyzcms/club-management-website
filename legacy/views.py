@@ -359,7 +359,7 @@ def news_list(request):
     if page.number == 1 and not keyword.strip():
         top = featured_news()
         if top is not None:
-            feature = news_card(top)
+            feature = news_card(top, feature=True)
             items = [i for i in items if i["id"] != feature["id"]]
     return _render("legacy/news_list.html", {
         "keyword": keyword.strip()[:80],

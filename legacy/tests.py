@@ -4,6 +4,7 @@
 Playwright 没有 IE 引擎，旧浏览器只能用「给定 UA → 断言 HTML 片段」的方式验收。
 """
 
+import io
 import re
 import shutil
 from datetime import timedelta
@@ -1199,6 +1200,97 @@ class WebpFallbackTest(LegacyTestCase):
         self.assertNotIn("旧版浏览器无法直接显示", body)
 
 
+class CoverCropTest(LegacyTestCase):
+    """封面在服务端按框的像素尺寸裁好（cover：盖满后居中裁掉多余）。
+
+    旧浏览器没有 object-fit / background-size，IE6 连 max-width 都不认，
+    浏览器端做不出「定框 + 居中裁切」。所以裁切前移到服务端：页面里只把宽高
+    定死，现代浏览器和 IE6 拿到的是同一张图、同一个构图。
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = Path(settings.BASE_DIR) / ".tmp-legacy-crop"
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.media = self.tmp / "media"
+        covers = self.media / "news_covers" / "covers"
+        covers.mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.overridden = override_settings(MEDIA_ROOT=self.media, DATA_DIR=self.tmp)
+        self.overridden.enable()
+        self.addCleanup(self.overridden.disable)
+        # 3:2 的源图：裁成 440×280 / 960×480 都要切掉左右或上下。
+        Image.new("RGB", (1200, 800), (10, 80, 160)).save(covers / "wide.jpg", "JPEG")
+        self.approved.cover_image.name = "news_covers/covers/wide.jpg"
+        self.approved.featured = True
+        self.approved.save(update_fields=["cover_image", "featured"])
+        # 头条会从列表里被剔除，缩略图那条要另找一条新闻。
+        self.other = News.objects.create(
+            title="列表里的另一条新闻",
+            summary="列表摘要",
+            content="<p>正文</p>",
+            author=self.author,
+            is_published=True,
+            published_at=timezone.now() - timedelta(minutes=30),
+        )
+        open_review(news=self.other, actor=self.author, force_publish=True)
+        self.other.cover_image.name = "news_covers/covers/wide.jpg"
+        self.other.save(update_fields=["cover_image"])
+
+    def _body(self, path="/legacy/news/"):
+        response = self.client.get(path)
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    @staticmethod
+    def _src_in(body, class_name):
+        block = re.search(
+            r'<div class="%s">(.*?)</div>' % re.escape(class_name), body, flags=re.S,
+        )
+        if not block:
+            return ""
+        src = re.search(r'<img src="([^"]+)"', block.group(1))
+        return src.group(1) if src else ""
+
+    def _size(self, url):
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        body = b"".join(response.streaming_content)
+        self.assertTrue(body.startswith(b"\xff\xd8"), "不是 JPEG")
+        return Image.open(io.BytesIO(body)).size
+
+    def test_list_thumb_is_cropped_to_the_box(self):
+        # 框是 220×140，按 2 倍像素生成 → 440×280，页面按框宽铺满正好 218×139。
+        url = self._src_in(self._body(), "thumb")
+        self.assertTrue(url.startswith("/legacy/img/"), url)
+        self.assertEqual(self._size(url), (440, 280))
+
+    def test_feature_cover_is_cropped_to_the_box(self):
+        url = self._src_in(self._body(), "feature-media")
+        self.assertTrue(url.startswith("/legacy/img/"), url)
+        self.assertEqual(self._size(url), (960, 480))
+
+    def test_sizes_get_separate_cache_files(self):
+        body = self._body()
+        thumb = self._src_in(body, "thumb")
+        feature = self._src_in(body, "feature-media")
+        self.assertNotEqual(thumb, feature, "两种尺寸必须各占一份缓存，否则互相覆盖")
+        self.assertNotIn("<picture>", body, "能裁的图不再需要 <picture> 分层")
+
+    def test_svg_cover_falls_back_to_text_note(self):
+        svg = self.media / "news_covers" / "covers" / "logo.svg"
+        svg.write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>',
+            encoding="utf-8",
+        )
+        for news in (self.approved, self.other):
+            news.cover_image.name = "news_covers/covers/logo.svg"
+            news.save(update_fields=["cover_image"])
+        body = self._body()
+        self.assertEqual(self._src_in(body, "thumb"), "")
+        self.assertIn("SVG 格式", body)
+
+
 class SiteEnvironmentTest(TestCase):
     """同一镜像跑生产与 test：横幅/页脚是两边唯一的可见差别。
 
@@ -1314,7 +1406,10 @@ class LegacyCssCompatTest(TestCase):
     CSS_PATH = Path(__file__).resolve().parent.parent / "static" / "legacy" / "legacy.css"
     MARKER = "/* ==================== IE6 象征性兼容"
     #: 只允许 CSS 2.1 + 官方表里 IE6 = Yes 的声明。
-    ALLOWED_PROPS = {"height", "width", "margin-left", "font-family", "word-wrap"}
+    ALLOWED_PROPS = {
+        "height", "width", "display", "float", "position", "padding",
+        "padding-top", "margin-left", "line-height", "font-family", "word-wrap",
+    }
 
     def setUp(self):
         self.css = self.CSS_PATH.read_text(encoding="utf-8")
@@ -1341,9 +1436,13 @@ class LegacyCssCompatTest(TestCase):
         self.assertLessEqual(props, self.ALLOWED_PROPS)
 
     def test_no_css3_in_ie6_block(self):
+        # 先去掉空白再比对，这样「display: grid」「display:grid」两种写法都拦得住；
+        # 不能直接查 "grid"/"flex" —— 清浮动的选择器名里就有 .home-grid / .related-grid。
+        flat = re.sub(r"\s+", "", self.code)
         for token in ("rgba(", "border-radius", "box-shadow", "text-shadow", "transform",
-                      "flex", "grid", "rem", "calc(", ":last-child", "opacity"):
-            self.assertNotIn(token, self.code, "IE6 不认 %s，别写进这一节" % token)
+                      "display:flex", "display:grid", "grid-template", "flex:", "rem",
+                      "calc(", ":last-child", "opacity"):
+            self.assertNotIn(token, flat, "IE6 不认 %s，别写进这一节" % token)
 
     def test_long_words_wrap_for_every_browser(self):
         # word-wrap 从 IE5.5 起就支持，所以这条不需要 hack：现代浏览器也只是「需要时才断」。
@@ -1351,10 +1450,74 @@ class LegacyCssCompatTest(TestCase):
         wrapping = [sel.strip() for sel, decl in rules if "word-wrap" in decl]
         self.assertTrue(any("body" in sel for sel in wrapping), "全站缺少 word-wrap: break-word")
 
+    def test_float_containers_get_haslayout(self):
+        """IE6 的 hasLayout 只认 height/width/float/zoom，overflow 是 IE7 才进触发清单。
+
+        所以任何「靠 overflow 清浮动、自己又没定高定宽」的容器，在 IE6 里都关不住 float：
+        子浮动逃出父框后会在行内横向累积，新闻列表因此一条比一条右移成阶梯状、键值行塌成
+        0 高把后面的链接顶进行里。这类容器必须在 IE6 补丁里补 height: 1%（IE6 的 hasLayout
+        开关，父高 auto 时解析成 auto，不会压扁内容）。
+        """
+        base = self.css[: self.css.index(self.MARKER)]
+        base = re.sub(r"/\*.*?\*/", "", base, flags=re.S)
+        # 媒体查询里的规则 IE6 一条都不生效，清掉再比对（否则会误报窄屏样式）。
+        base = re.sub(r"@media[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}", "", base)
+        needs = set()
+        for selector, decl in re.findall(r"([^{}]+)\{([^{}]*)\}", base):
+            if "overflow" not in decl:
+                continue
+            if re.search(r"(?:^|[;\s])(?:height|width)\s*:", decl):
+                continue  # 自己定高定宽 → 本来就有 hasLayout
+            for one in selector.split(","):
+                one = " ".join(one.split())
+                if one and not one.startswith("@"):
+                    needs.add(one)
+        patched = set()
+        for selector, decl in re.findall(r"([^{}]+)\{([^{}]*)\}", self.code):
+            if "height" not in decl:
+                continue
+            for one in selector.split(","):
+                one = " ".join(one.split())
+                if one.startswith("* html "):
+                    patched.add(one[len("* html "):])
+        self.assertEqual(
+            sorted(needs - patched), [],
+            "这些容器在 IE6 里没有 hasLayout（overflow 不触发），浮动会逃出父框",
+        )
+
+    def test_content_images_fill_the_column(self):
+        # 正文/头图在 IE6 里 max-width 等于没写：1600px 的截图会把版面撑出横向滚动条。
+        # IE6 没有「最大宽度」可依，只能按栏宽满铺；这两条漏了就等于没修。
+        for selector in (".article-hero img", ".prose img"):
+            self.assertIn("* html " + selector, self.code, "IE6 补丁漏了 %s" % selector)
+
+    def test_cover_boxes_are_fixed_size(self):
+        # 封面框的像素尺寸是服务端裁切的依据（queries.THUMB_CROP / FEATURE_CROP
+        # 按它乘 2 生成），改这里必须同步改 queries，否则图会被拉伸。
+        base = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        self.assertIn(".news-item .thumb { float: left; width: 220px; height: 140px;", base)
+        self.assertIn(".news-item .thumb img { display: block; width: 100%; height: auto;", base)
+        self.assertIn(".feature-media { float: left; width: 480px; height: 240px;", base)
+        self.assertIn(".feature-body { margin-left: 480px;", base)
+
+    def test_feature_body_does_not_float(self):
+        # 两条 50% 浮动在 IE6 上取整后溢出，右栏会掉到图片下面、作者行错位。
+        # 现在正文是普通块 + 固定左外边距，两种内核结果一致。
+        base = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        body = re.search(r"\.feature-body\s*\{([^}]*)\}", base).group(1)
+        self.assertNotIn("float", body)
+        self.assertIn("margin-left: 480px", body)
+
+    def test_floated_card_margins_are_not_doubled(self):
+        # IE6 会把浮动元素的水平 margin 翻倍，.tcard 的 1.5% 左边距变成 3%，
+        # 第一列因此比标题栏右移一截。display: inline 是官方给的解。
+        self.assertIn("* html .tcard { display: inline; margin-left: 0; }", self.code)
+
     def test_known_boxed_images_are_capped(self):
         # 这些图框高度写死、父级 overflow:hidden；IE6 里不给宽度就只能看到图片左上角。
-        for selector in (".feature-media img", ".news-item .thumb img",
-                         ".tcard-cover img", ".exhibit-media img", ".rel-media img"):
+        # 头条与列表缩略图已改由服务端裁切，不再靠这一节兜（见 CoverCropTest）。
+        for selector in (".tcard-cover img", ".exhibit-media img", ".rel-media img",
+                         ".media-box img", ".article-hero img", ".prose img"):
             self.assertIn(selector, self.code, "IE6 补丁漏了 %s" % selector)
 
 
