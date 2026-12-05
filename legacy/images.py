@@ -41,6 +41,13 @@ MAX_PIXELS = 40_000_000
 MAX_EDGE = 1600
 JPEG_QUALITY = 82
 CACHE_KEEP = 400
+# 服务端裁切（cover）：旧浏览器没有 object-fit / background-size，IE6/IE7 连
+# max-width 都不认，浏览器端做不出「定框 + 居中裁切」。所以封面先由这里按框的
+# 实际像素裁好（等比放大到盖满框，再从中心裁掉多余），页面只要把宽高定死，
+# 现代浏览器与 IE6 看到的就是同一张图。上限沿用 MAX_EDGE，防止有人拿
+# 夸张的尺寸让服务器去解码 / 生成巨图。
+MAX_CROP_EDGE = 1600
+MIN_CROP_EDGE = 16
 
 # <picture><source type> 的取值：浏览器据此决定用不用这张图。
 SOURCE_TYPES = {
@@ -99,8 +106,15 @@ def _source_path(url_path):
     return source if source.is_file() else None
 
 
-def _token_for(rel, stat_result):
-    raw = "%s|%d|%d" % (rel, int(stat_result.st_mtime), int(stat_result.st_size))
+def _token_for(rel, stat_result, width=0, height=0):
+    """缓存键：源文件路径 + mtime + 大小 + 裁切尺寸。
+
+    尺寸必须进来，否则同一张源图的「220×140 缩略图」和「480×240 头条图」
+    会抢同一个文件，谁后写谁生效。
+    """
+    raw = "%s|%d|%d|%dx%d" % (
+        rel, int(stat_result.st_mtime), int(stat_result.st_size), width, height,
+    )
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
@@ -117,12 +131,17 @@ def _prune():
             pass
 
 
-def _convert(source, target):
-    """把任意 Pillow 能读的图转成 JPEG。转不了（SVG / 坏文件）返回 False。"""
+def _convert(source, target, size=None):
+    """把任意 Pillow 能读的图转成 JPEG。
+
+    size 给 (宽, 高) 时做 cover 裁切（等比盖满后从中心裁掉多余），
+    不给就只按 MAX_EDGE 缩边（格式兜底）。转不了（SVG / 坏文件）返回 False。
+    """
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
     except ImportError:
         return False
+    resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", None)
     tmp = None
     try:
         with Image.open(source) as img:
@@ -137,7 +156,12 @@ def _convert(source, target):
                 img = flat
             else:
                 img = img.convert("RGB")
-            img.thumbnail((MAX_EDGE, MAX_EDGE))
+            if size is None:
+                img.thumbnail((MAX_EDGE, MAX_EDGE))
+            else:
+                # fit() 先按「盖满」等比缩放，再以 (0.5, 0.5) 为中心裁切，
+                # 输出的就是 size 本身，不多不少。
+                img = ImageOps.fit(img, size, method=resample, centering=(0.5, 0.5))
             # 临时名必须唯一：多 worker 会同时对同一张源图首次转码，
             # 固定叫 <token>.tmp 时两边会互相覆写（Windows 直接一方失败，
             # Linux 上可能产出半截 JPEG 然后被 max-age 长期缓存）。
@@ -168,10 +192,11 @@ def _discard(path):
         pass
 
 
-def fallback_url(url_path):
-    """站内图片路径 → 兜底 JPEG 的站内 URL；做不了兜底返回空串。
+def _prepare(url_path, width=0, height=0):
+    """生成（或复用）缓存文件，返回站内 URL；做不了返回空串。
 
     只处理 MEDIA_ROOT 下的本地文件：对象存储 / 外链不转，也不代理。
+    width/height 都为 0 时是格式兜底（只转码缩边），否则按该尺寸 cover 裁切。
     """
     source = _source_path(url_path)
     if source is None:
@@ -183,7 +208,7 @@ def fallback_url(url_path):
     if stat_result.st_size <= 0 or stat_result.st_size > MAX_SOURCE_BYTES:
         return ""
     rel = str(source.relative_to(Path(settings.MEDIA_ROOT).resolve())).replace(os.sep, "/")
-    token = _token_for(rel, stat_result)
+    token = _token_for(rel, stat_result, width, height)
     target = _cache_file(token)
     if target.is_file():
         return variant_url(token)
@@ -194,10 +219,33 @@ def fallback_url(url_path):
             cache_dir().mkdir(parents=True, exist_ok=True)
         except OSError:
             return ""
-        if not _convert(source, target):
+        size = (width, height) if width and height else None
+        if not _convert(source, target, size):
             return ""
         _prune()
     return variant_url(token)
+
+
+def fallback_url(url_path):
+    """站内图片路径 → 兜底 JPEG 的站内 URL；做不了兜底返回空串。"""
+    return _prepare(url_path)
+
+
+def crop_url(url_path, width, height):
+    """站内图片路径 → 按 width×height 居中裁好的 JPEG 站内 URL。
+
+    尺寸不合法、源图不在 MEDIA_ROOT、转码失败都返回空串，调用方退回原图。
+    """
+    try:
+        width = int(width)
+        height = int(height)
+    except (TypeError, ValueError):
+        return ""
+    if not (MIN_CROP_EDGE <= width <= MAX_CROP_EDGE):
+        return ""
+    if not (MIN_CROP_EDGE <= height <= MAX_CROP_EDGE):
+        return ""
+    return _prepare(url_path, width, height)
 
 
 def fallback_file(token):

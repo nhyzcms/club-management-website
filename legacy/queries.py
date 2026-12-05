@@ -16,7 +16,12 @@ from news.models import News
 from reviews.visibility import public_q
 from tutorials.models import Tutorial
 
-from .images import UNSUPPORTED_EXTS, fallback_url, needs_fallback, source_type
+from .images import UNSUPPORTED_EXTS, crop_url, fallback_url, needs_fallback, source_type
+
+# 页面里封面框的实际像素（由 legacy.css 定死）：列表 220×140、头条 480×240。
+# 生成时按 2 倍像素裁，高分屏不糊，也不至于二次放大。
+THUMB_CROP = (440, 280)
+FEATURE_CROP = (960, 480)
 
 # 保守分页：旧浏览器一次请求过多条目容易超时，也给数据库留余量。
 NEWS_PAGE_SIZE = 20
@@ -179,10 +184,29 @@ def cover_url(news):
     return cover_box(news)["url"]
 
 
-def news_card(news):
+def crop_for(news, size):
+    """封面按框的像素尺寸裁好；没有能裁的源图返回空串（模板退回 <picture>）。
+
+    缩略图优先用主站已经缩过的那张（快），头条优先用原图（清楚）。
+    """
+    order = ("cover_image", "cover_thumbnail") if size == FEATURE_CROP else ("cover_thumbnail", "cover_image")
+    for field in order:
+        image = getattr(news, field, None)
+        if not image:
+            continue
+        url = _file_url(image)
+        if not url:
+            continue
+        cropped = crop_url(url, size[0], size[1])
+        if cropped:
+            return cropped
+    return ""
+
+
+def news_card(news, feature=False):
     """模板用的轻量结构（避免模板里做逻辑，也让序列化口径集中在一处）。"""
     box = cover_box(news)
-    return {
+    card = {
         "id": news.pk,
         "title": news.title,
         "summary": news.summary,
@@ -194,7 +218,12 @@ def news_card(news):
         "thumb_note": box["note"],
         "author": author_name(news),
         "featured": news.featured,
+        "thumb_crop": crop_for(news, THUMB_CROP),
     }
+    # 头条大图只有列表页顶部那一张要，别让每张卡片都算一遍。
+    if feature:
+        card["feature_crop"] = crop_for(news, FEATURE_CROP)
+    return card
 
 # ==================== 活动（activities） ====================
 

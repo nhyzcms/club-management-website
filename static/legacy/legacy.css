@@ -139,15 +139,18 @@ p { margin: 0 0 14px; }
 .news-main { float: left; width: 72%; }
 .news-side { float: right; width: 25%; }
 
-/* 头条：媒体 50% + 文字 50%（主站 1.1fr / 1fr 的两栏卡） */
+/* 头条：左边是定死 480×240 的媒体框，右边是普通块（margin-left 让开媒体框）。
+   框是定死的，里面的图由服务端按 960×480 裁好（见 legacy/images.py 的 crop_url），
+   所以 IE6 与现代浏览器看到的是同一张图、同一个构图，不需要 object-fit。
+   也刻意不再用「50% + 50% 两条浮动」：IE6 取整后会溢出，右栏会掉到图片下面。 */
 .feature { border: 1px solid #e2e8ef; background: #ffffff; margin: 0 0 28px; overflow: hidden; }
-.feature-media { float: left; width: 50%; height: 240px; overflow: hidden; background: #eef2f7; text-align: center; line-height: 240px; }
-/* 图片只按最大边界缩放，宽高都不定死：IE8 没有 object-fit，
-   写死 width+height 会把不合比例的图压扁（曾把 4:3 的封面压成 2:1）。 */
-.feature-media img { width: auto; height: auto; max-width: 100%; max-height: 240px; vertical-align: middle; }
-/* 文字列不再用「百分比宽度 + 百分比内边距」：老内核里两者都按父宽算，
-   44% + 3% + 3% 会顶到 50% 边界，IE6/7 常因此换行。改成 50% 无内边距 + 内层留白。 */
-.feature-body { float: right; width: 50%; min-height: 240px; position: relative; padding: 0; }
+.feature-media { float: left; width: 480px; height: 240px; overflow: hidden; background: #eef2f7; text-align: center; }
+/* 裁好的图正好 2:1；万一服务端裁不了（SVG 之类）退回原图时，按框宽铺满、
+   多出来的高度由 overflow:hidden 从顶上裁掉——旧浏览器只能做到这一步。 */
+.feature-media img { display: block; width: 100%; height: auto; max-width: none; max-height: none; }
+/* 文字列不用浮动、也不用百分比宽度：老内核里百分比宽度 + 百分比内边距都按父宽算，
+   44% + 3% + 3% 会顶到 50% 边界，IE6/7 常因此换行。普通块 + 固定左外边距最稳。 */
+.feature-body { margin-left: 480px; min-height: 240px; position: relative; padding: 0; }
 /* 底部留 60px 给绝对定位的作者行，标题多两行也不会压到它 */
 .feature-inner { padding: 24px 26px 60px; }
 .feature-body h2 { margin: 10px 0 10px; font-size: 24px; line-height: 1.35; font-weight: 800; }
@@ -161,8 +164,10 @@ p { margin: 0 0 14px; }
 
 /* 列表项：缩略图 220px + 文字（主站 grid 220px 1fr） */
 .news-item { padding: 20px 0; border-top: 1px solid #e2e8ef; overflow: hidden; }
-.news-item .thumb { float: left; width: 220px; height: 140px; margin-right: 20px; overflow: hidden; background: #eef2f7; border: 1px solid #e2e8ef; text-align: center; line-height: 140px; }
-.news-item .thumb img { width: auto; height: auto; max-width: 100%; max-height: 140px; vertical-align: middle; }
+.news-item .thumb { float: left; width: 220px; height: 140px; margin-right: 20px; overflow: hidden; background: #eef2f7; border: 1px solid #e2e8ef; text-align: center; }
+/* 同上：图由服务端按 440×280 裁好（2 倍像素），按框宽铺满正好 218×139。
+   裁不了的原图按框宽铺满、从顶上裁掉超出 140px 的部分。 */
+.news-item .thumb img { display: block; width: 100%; height: auto; max-width: none; max-height: none; }
 .news-item-body { margin-left: 240px; }
 .news-item h3 { margin: 0 0 8px; font-size: 18px; line-height: 1.45; font-weight: 700; }
 .news-item h3 a { color: #1f2a36; }
@@ -177,7 +182,9 @@ p { margin: 0 0 14px; }
 /* 图片占位（无封面时）：虚线灰块 + 说明文字 */
 .ph-img { display: block; height: 100%; padding-top: 56px; text-align: center; color: #9aa4b2; font-size: 12px; line-height: 1.6; letter-spacing: 1px; background: #f8fafc; }
 .ph-note { display: block; padding: 54px 16px 0; color: #9aa4b2; font-size: 12px; line-height: 1.6; text-align: center; }
-.feature-media .ph-img { padding-top: 104px; }
+/* 占位块在定高框里：height:100% + 上内边距会高出框被裁，改成「剩余高度 + 内边距」。 */
+.news-item .thumb .ph-img { height: 84px; }
+.feature-media .ph-img { height: 184px; }
 
 /* 分页 */
 .pager { margin: 28px 0 0; text-align: center; }
@@ -459,7 +466,7 @@ p { margin: 0 0 14px; }
   .feature-media { float: none; width: 100%; height: auto; line-height: normal; }
   .feature-media img { width: 100%; height: auto; max-height: none; }
   .feature-media .ph-img { padding-top: 40px; }
-  .feature-body { float: none; width: 100%; min-height: 0; }
+  .feature-body { margin-left: 0; min-height: 0; }
   .feature-inner { padding: 16px 16px 0; }
   .feature-body h2 { font-size: 19px; }
   .feature-meta { position: static; left: auto; right: auto; bottom: auto; margin: 0; padding: 0 16px 16px; }
@@ -550,20 +557,68 @@ p { margin: 0 0 14px; }
    display（inline-block 只对原生 inline 元素生效）、position:fixed；
    而 word-wrap、float、clear、line-height、背景图从 IE5.5 起就是 Yes —— 能修的不需要 hack。
 
-   只补「不补就读不下去」的四处，不追求像素一致：
+   只补「不补就读不下去」的八处，不追求像素一致：
    1. 长 URL / 无空格串把版心撑宽（正文、页脚、卡片说明都可能有）；
    2. min-height 失效 → 首页头条右栏塌到内容高度，absolute 的作者行会压住正文；
    3. float + margin-left 在 IE6 上翻倍 → 搜索框和按钮挤在一起；
-   4. 定高图框里 max-width/max-height 失效 → 图片按原尺寸撑开、被 overflow:hidden
-      裁成左上角一块（头条 240px、列表缩略图 220×140、教程封面 170px、图集 180px、
-      相关阅读 150px）。这几处改成定宽，代价是小图会被放大；正文大图不缩——
-      把 300px 的截图拉到版心宽只会更糊，横向滚动条是可接受的降级。
+   4. 教程封面「定高图框 + max-height」失效 → 图片按原尺寸撑开、被 overflow:hidden
+      裁成左上角一块（教程封面 170px、图集 180px、相关阅读 150px）。这几处改成
+      定宽（width: 100%），代价是小图会被放大。
+   5. 头条 480×240 与列表缩略图 220×140 不能再靠 max-width/max-height 约束：
+      IE6 两个属性都不认。这两处的图改由服务端按框的像素裁好（cover：等比盖满后
+      从中心裁掉多余，见 legacy/images.py 的 crop_url），页面只把宽高定死，
+      于是现代浏览器和 IE6 拿到的是同一张图、同一个构图，页面侧不需要任何 hack。
+      服务端裁不了时（SVG 等）退回原图按框宽铺满、从顶上裁掉超出部分。
+   6. 正文与头图没有「最大宽度」可用：1600px 的截图会把整个版面撑出横向滚动条。
+      这里按栏宽满铺（width: 100%），代价是小图会被放大——但横向滚动的文章更难读。
+   7. overflow:hidden 在 IE6 上不是 hasLayout 触发条件（IE7 才加进触发清单），
+      所以全站靠它清浮动的容器在 IE6 里一条都没生效：float 直接逃出父框、在行内
+      横向累积——新闻列表会一条比一条右移成阶梯状，首页「社团概览」的键值行也会
+      塌成 0 高、把下面的「查看关于页全文」顶到行里。给这些容器补 height: 1%
+      （IE6 里 height 兼作 min-height，父高 auto 时按 auto 解析，不会压扁）。
+   8. 头条卡以前是「50% + 50% 两条浮动」：IE6 取整后超出 100%，右栏被挤到图片
+      下方，absolute 的作者行随之错位、压住摘要。现在媒体框是定死 480px 的浮动，
+      正文是普通块 + margin-left: 480px，不依赖百分比，两种内核结果一致。
+   9. 浮动元素的水平 margin 在 IE6 上会翻倍：.tcard 的 1.5% 左边距变成 3%，第一列比
+      标题栏右移一截。display: inline 是官方给的解，布局本身不变。
    维护底线：这一节只能用 CSS 2.1 + 上表 IE6 = Yes 的属性，LegacyCssCompatTest 会拦。 */
 body { word-wrap: break-word; }
 * html .feature-body { height: 240px; }
 * html .btn-mini { margin-left: 4px; font-family: "PingFang SC", "Microsoft YaHei", Arial, sans-serif; }
-* html .feature-media img { width: 100%; }
-* html .news-item .thumb img { width: 218px; }
+* html .article-hero img,
+* html .prose img { width: 100%; height: auto; }
 * html .tcard-cover img,
 * html .exhibit-media img,
-* html .rel-media img { width: 100%; }
+* html .rel-media img,
+* html .media-box img { width: 100%; }
+/* 清浮动的容器：overflow:hidden 在 IE6 里不触发 hasLayout，float 会逃出父框。
+   height: 1% 是 IE6 的 hasLayout 开关（父高 auto 时解析成 auto，元素仍按内容高）；
+   .topbar-inner 自己有 64px 定高、本来就有 hasLayout，别覆盖。 */
+* html .home-grid,
+* html .stat-row,
+* html .footer-inner,
+* html .news-layout,
+* html .feature,
+* html .news-item,
+* html .hot-list li,
+* html .tag-cloud,
+* html .search,
+* html .detail-layout,
+* html .meta-row,
+* html .related-grid,
+* html .type-tabs,
+* html .pc-meta,
+* html .when-row,
+* html .exhibit-grid,
+* html .tgrid,
+* html .tutorial-layout,
+* html .about-layout,
+* html .article pre,
+* html .prose pre,
+* html .media-box { height: 1%; }
+/* 头条卡（见第 8 条）：媒体框留在左边 50%，正文改成普通块 + margin-left 跟进——
+   两条 50% 的浮动在 IE6 上会取整溢出，右栏被挤到图片下方。图片按框宽满铺，
+   比框高的部分由 overflow:hidden 从顶部裁掉（IE6 做不到居中裁剪）。 */
+/* 教程卡：display: inline 抵消 IE6 的浮动双倍 margin（见第 9 条），
+   再把左边距归零，让第一列与页头的左边框对齐。 */
+* html .tcard { display: inline; margin-left: 0; }
