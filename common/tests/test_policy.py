@@ -10,6 +10,8 @@
 - 造数据用 `set_policy(**fields)`（按字段名找表）
 - admin 断言从「一个 33 字段的 fieldsets」变成「每张表只装本领域的字段」
 """
+import copy
+
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.test import TestCase, override_settings
@@ -29,6 +31,7 @@ from common.models import (
 )
 from common.policy import (
     SitePolicy,
+    CACHE_KEY,
     DEFAULT_AUTHCODE_REDEEM_PER_USER_PER_HOUR,
     DEFAULT_COMMENT_MAX_DEPTH,
     DEFAULT_FEEDBACK_ANON_PER_IP_PER_DAY,
@@ -114,6 +117,25 @@ class SitePolicyDefaultsTest(TestCase):
         self.assertEqual(get_policy().register_per_ip_per_day, 1)
         invalidate_policy_cache()
         self.assertEqual(get_policy().register_per_ip_per_day, 9)
+
+    def test_stale_cached_snapshot_is_rebuilt(self):
+        """旧快照缺字段 / 多字段时重建，而不是原样返回。
+
+        缓存无 TTL：发版增删 dataclass 字段后，旧快照反序列化仍是 SitePolicy
+        实例，但 __dict__ 与当前字段集不一致。原实现只判 isinstance，返回后
+        读新字段抛 AttributeError（生产实测：调研作答端点因节流器读缺失字段
+        而全量 500）。
+        """
+        current = get_policy()
+        stale = copy.copy(current)
+        del stale.__dict__["survey_respond_per_ip_per_hour"]
+        stale.__dict__["legacy_field"] = 1  # 模拟已删除的旧字段
+        cache.set(CACHE_KEY, stale, timeout=None)
+
+        rebuilt = get_policy()
+
+        self.assertIn("survey_respond_per_ip_per_hour", vars(rebuilt))
+        self.assertNotIn("legacy_field", vars(rebuilt))
 
     def test_partial_tables_fall_back_per_field(self):
         """只配了频控、没配上传：频控生效，上传仍是默认。
