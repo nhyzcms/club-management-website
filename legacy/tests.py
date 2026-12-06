@@ -1689,3 +1689,30 @@ class IntrinsicSizeTest(TestCase):
 
 
 
+
+
+class Ie8StylesheetTest(TestCase):
+    '''IE8 单独一张补丁表：它的“最大宽度”缩宽后不重算高度。
+
+    实测（Win7 / IE8 标准模式）：max-width: 100% 与 height: auto 一起写会把图压扁，
+    width: 100% 与 height: auto 才等比缩放（IE9 才修了这个缺陷）。条件注释只被 IE
+    解析，现代浏览器不会请求这张表；IE6 仍走 legacy.css 里的 * html 段。
+    '''
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def test_base_loads_it_for_ie8_only(self):
+        source = (
+            self.ROOT / "legacy" / "templates" / "legacy" / "base.html"
+        ).read_text(encoding="utf-8")
+        self.assertIn("<!--[if IE 8]>", source)
+        self.assertIn("legacy/ie8.css", source)
+        self.assertNotIn("[if lt IE 9]", source)
+
+    def test_it_uses_width_for_content_images(self):
+        css = (self.ROOT / "static" / "legacy" / "ie8.css").read_text(encoding="utf-8")
+        body = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+        for selector in (".article-hero img", ".prose img", ".article img", ".media-box img"):
+            self.assertIn(selector, body)
+        self.assertIn("width: 100%", body)
+        self.assertNotIn("max-width", body)

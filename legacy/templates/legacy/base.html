@@ -6,6 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}南汇一中 · 传媒社{% endblock %}</title>
 <link rel="stylesheet" type="text/css" href="{% static 'legacy/legacy.css' %}?v={{ asset_version }}">
+<!--[if IE 8]><link rel="stylesheet" type="text/css" href="{% static 'legacy/ie8.css' %}?v={{ asset_version }}"><![endif]-->
 </head>
 <body>
 {% if is_test_env %}<div class="test-banner"><span class="test-badge">TEST</span>测试环境 · 数据与生产隔离 · 请勿录入真实数据<a class="test-banner-link" href="{{ production_url }}">返回生产 →</a></div>
