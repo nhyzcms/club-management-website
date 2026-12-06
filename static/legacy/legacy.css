@@ -614,6 +614,10 @@ body { word-wrap: break-word; }
    表现就是「第一次进来是扁的、点进详情再回来才正常」。宽高与裁切比例一致，不会变形。 */
 * html .news-item .thumb img { width: 220px; height: 140px; }
 * html .feature-media img { width: 480px; height: 240px; }
+/* 正文图在 IE6 里没有 CSS 尺寸（见下），但内联图会跟着前面的文字占同一行：
+   图前后都有文字时，图片被挤到行尾，看起来「歪」到右边。display: block 让它
+   单独占一行，仍然一条尺寸都不给。 */
+* html .prose img { display: block; margin: 16px 0; }
 /*
  * 正文图 / 头图在 IE6 里一条 CSS 尺寸都不给（旧规则是 width: 100%; height: auto，
  * 会把图纵向拉长）：服务端已经把图缩到栏宽以内，并把真实像素写进 <img> 的

@@ -1111,6 +1111,24 @@ class WebpFallbackTest(LegacyTestCase):
         # 原图没被藏起来：能解 WebP 的浏览器照样看到它。
         self.assertNotIn("WEBP 格式", body)
 
+    def test_small_webp_cover_still_uses_jpeg_fallback(self):
+        """比栏宽还小的 WebP 封面：不缩放，但 <img> 仍必须是 JPEG 兜底。
+
+        用户真机回归：474×670 的 WebP 封面在 IE6 里是一整块空白——因为它没超
+        700，缩放分支原样返回了 .webp，兜底图被覆盖掉，旧 IE 解不了 WebP。
+        """
+        small = self.tmp / "media" / "news_covers" / "thumbs" / "small.webp"
+        Image.new("RGB", (420, 560), (200, 30, 30)).save(small, "WEBP")
+        self.approved.cover_image.name = "news_covers/thumbs/small.webp"
+        self.approved.save(update_fields=["cover_image"])
+        body = self._detail()
+        self.assertIn("<picture>", body)
+        self.assertIn('srcset="/media/news_covers/thumbs/small.webp"', body)
+        self.assertRegex(
+            body,
+            r'<img src="/legacy/img/[0-9a-f]{40}\.jpg" alt="[^"]*" width="420" height="560">',
+            "WebP 头图的 <img> 必须指向 JPEG 兜底并带上真实像素")
+
     def test_fallback_url_serves_jpeg(self):
         urls = self._fallback_urls(self._detail())
         self.assertEqual(len(urls), 1)
@@ -1522,14 +1540,21 @@ class LegacyCssCompatTest(TestCase):
         拉长（用户真机回归）。服务端已把图缩到栏宽以内、把真实像素写进属性，
         浏览器按属性比例画就是对的，所以这里守的是「没有 IE6 尺寸」+「现代段还在」。
         """
-        for selector in (".article-hero img", ".prose img"):
-            self.assertNotIn("* html " + selector, self.code,
-                             "IE6 不该给 %s 任何 CSS 尺寸" % selector)
+        self.assertNotIn("* html .article-hero img", self.code,
+                         "头图在 IE6 里只靠属性，不该有 CSS 规则")
+        match = re.search(r"\* html \.prose img \{([^}]*)\}", self.code)
+        self.assertIsNotNone(match, "正文图需要一条 display: block 的 IE6 规则")
+        decl = match.group(1)
+        self.assertIn("display: block", decl)
+        for prop in ("width", "height", "max-width", "max-height"):
+            self.assertNotIn(prop + ":", decl,
+                             "IE6 不能给正文图 %s（旧浏览器会算错比例）" % prop)
         base = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
         self.assertIn(".article-hero img { display: block; max-width: 100%; height: auto;", base)
         self.assertIn(".prose img { display: block; max-width: 100%; height: auto;", base)
         # 这两条必须整条待在 @media 里：IE6–8 不认媒体查询，跳过之后只按属性画。
         flat = re.sub(r"@media[^{]*\{(?:[^{}]*\{[^{}]*\}[^{}]*)*\}", "", base)
+        flat = re.sub(r"\* html \.prose img \{[^}]*\}", "", flat)
         self.assertNotIn(".prose img", flat, "正文图的缩放漏到媒体查询外面了，IE6 会纵向拉长")
         self.assertNotIn(".article-hero img", flat)
 
@@ -1658,8 +1683,7 @@ class LegacyCssCompatTest(TestCase):
                          ".media-box img"):
             self.assertNotIn("* html " + selector + " { width: 100%", self.code,
                              "IE6 里 %s 不能再按百分比改宽" % selector)
-        # 正文图/头图同样不能出现：见 test_content_images_have_no_ie6_sizing。
-        self.assertNotIn("* html .prose img", self.code)
+        # 正文图/头图同样不能有尺寸声明：见 test_content_images_have_no_ie6_sizing。
         self.assertNotIn("* html .article-hero img", self.code)
 
 class IntrinsicSizeTest(TestCase):
