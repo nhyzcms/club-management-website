@@ -298,9 +298,9 @@ p { margin: 0 0 14px; }
    （以前是 height:150px 定高，卡片一宽、图就被底部裁掉一截，跟主站 cover 的观感不一样。） */
 .rel-media img { display: block; width: 100%; height: auto; max-width: none; max-height: none; }
 /* 没有封面时才需要自己撑出高度（有图时框高由图片决定）。padding 的百分比在 CSS 2.1
-   里按**宽度**算，上下各 25% 再加一行文字的行盒 ≈ REL_CROP 的 300/520，
-   于是空框和有图的框高度接近，且跟着卡宽缩放，不写死像素。 */
-.rel-media .ph-img { display: block; position: static; height: auto; margin-top: 0; padding: 25% 0; line-height: 1.6; background: none; }
+   里按**宽度**算，padding-bottom: 57.6923% 恰好就是 REL_CROP 的 300/520 ——
+   空框与有图的卡片等高，跟着卡宽缩放，不写死像素。文字复用 .ph-img 的绝对居中。 */
+.rel-media-empty { padding-bottom: 57.6923%; }
 .rel-body { padding: 14px 16px 18px; }
 .rel-body .date { font-size: 12px; color: #9aa4b2; font-family: Consolas, "Courier New", monospace; }
 .rel-body h3 { margin: 8px 0 0; font-size: 15px; line-height: 1.45; }
@@ -494,7 +494,8 @@ p { margin: 0 0 14px; }
   .news-item h3 { font-size: 17px; }
   /* 窄屏里图片框不再定高（height:auto），绝对定位的占位文字会把父框压成 0 高，
      所以回到普通流：上下留白代替「框高中线」。 */
-  .ph-img, .rel-media .ph-img { position: static; height: auto; margin-top: 0; padding: 34px 0; }
+  .ph-img { position: static; height: auto; margin-top: 0; padding: 34px 0; }
+  .rel-media-empty { padding-bottom: 0; }
 
   /* ---------- 详情正文 ---------- */
   .detail-layout { padding: 20px 0 8px; }

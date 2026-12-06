@@ -1293,6 +1293,17 @@ class CoverCropTest(LegacyTestCase):
         self.assertNotEqual(thumb, feature, "两种尺寸必须各占一份缓存，否则互相覆盖")
         self.assertNotIn("<picture>", body, "能裁的图不再需要 <picture> 分层")
 
+    def test_crops_are_baseline_jpegs(self):
+        """裁切图必须存基线 JPEG：IE6 解渐进式时先按第一遍扫描的不完整尺寸排版，
+        解码完又不重排，配 CSS 百分比宽度就是「首帧被拉长、拖一下窗口才回正」。"""
+        url = self._src_in(self._body(), "thumb")
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        body = b"".join(response.streaming_content)
+        with Image.open(io.BytesIO(body)) as img:
+            self.assertFalse(img.info.get("progressive"),
+                             "裁切图不能是渐进式 JPEG，IE6 会在首帧按错尺寸摆")
+
     def test_svg_cover_falls_back_to_text_note(self):
         svg = self.media / "news_covers" / "covers" / "logo.svg"
         svg.write_text(
@@ -1560,10 +1571,19 @@ class LegacyCssCompatTest(TestCase):
             if "ph-img" in selector:
                 self.assertNotIn("padding-top", body,
                                  "%s 又写死了上内边距，框一改尺寸就会偏" % selector.strip())
-        # 「继续阅读」的空框没有定高：padding 的百分比按宽度算，高度跟着卡宽走。
-        rel = re.search(r"\.rel-media \.ph-img\s*\{([^}]*)\}", head)
-        self.assertIsNotNone(rel, "找不到 .rel-media .ph-img")
-        self.assertIn("padding: 25% 0", rel.group(1), "空框高度要随卡宽缩放，别写死像素")
+        # 「继续阅读」的空框用 padding-bottom 按 300/520 的比例撑高，和有图的卡片等高。
+        self.assertIn(".rel-media-empty { padding-bottom: 57.6923%", head,
+                      "空框要按 REL_CROP 的比例撑高，否则和有图的卡片差一截")
+        self.assertNotIn("padding: 25% 0", head, "空框高度按 300/520 算，别再用「宽度一半」凑")
+
+    def test_empty_related_card_gets_the_ratio_class(self):
+        """空框靠 rel-media-empty 撑出 300/520；模板必须只在没有封面时才挂这个类。"""
+        path = Path(settings.BASE_DIR) / "legacy" / "templates" / "legacy" / "news_detail.html"
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(
+            "{% if not r.rel_crop and not r.thumb_fallback and not r.thumb %} rel-media-empty{% endif %}",
+            text,
+            "有封面时挂 rel-media-empty 会让卡片多出一截空白")
 
     def test_active_tab_survives_hover(self):
         """IE6 把 :hover 的优先级算高了：选中项只写 .type-tab.active 时，
