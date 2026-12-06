@@ -17,11 +17,14 @@ from reviews.visibility import public_q
 from tutorials.models import Tutorial
 
 from .images import (
+    CARD_MAX_WIDTH,
     UNSUPPORTED_EXTS,
     crop_url,
     fallback_url,
     intrinsic_size,
     needs_fallback,
+    scaled_fallback,
+    scaled_url,
     source_type,
 )
 
@@ -343,6 +346,25 @@ def vote_options(activity):
     return rows
 
 
+def _display_cover(box, max_width=CARD_MAX_WIDTH):
+    """封面 → (URL, (宽, 高))：超过卡片宽度先等比缩小，旧浏览器只按属性排版。
+
+    返回的尺寸是**显示尺寸**（WebP 走 JPEG 兜底时是兜底图的尺寸），模板据此写
+    width/height。缩不了（读不到尺寸 / 转码失败）时退回原 URL、不给尺寸。
+    """
+    url = box.get("url") or ""
+    if not url:
+        return "", None
+    scaled = scaled_url(url, max_width)
+    if scaled:
+        return scaled[0], (scaled[1], scaled[2])
+    if box.get("fallback"):
+        scaled = scaled_fallback(box["fallback"], max_width)
+        if scaled:
+            return scaled[0], (scaled[1], scaled[2])
+    return url, None
+
+
 def exhibit_cards(activity):
     """展示活动的展品 + 首张图片 + 票数。图片只取同源附件（外链一律不加载）。"""
     exhibits = list(activity.exhibits.all())
@@ -362,18 +384,21 @@ def exhibit_cards(activity):
         if object_id is None or object_id in covers:
             continue
         covers[object_id] = image_box(attachment.file)
-    return [
-        {
+    cards = []
+    for exhibit in exhibits:
+        box = covers.get(exhibit.pk, {})
+        cover_url, cover_dim = _display_cover(box)
+        cards.append({
             "id": exhibit.pk,
             "title": exhibit.title or "（未命名展品）",
-            "cover": covers.get(exhibit.pk, {}).get("url", ""),
-            "cover_fallback": covers.get(exhibit.pk, {}).get("fallback", ""),
-            "cover_mime": covers.get(exhibit.pk, {}).get("mime", ""),
-            "cover_note": covers.get(exhibit.pk, {}).get("note", ""),
+            "cover": cover_url,
+            "cover_fallback": box.get("fallback", ""),
+            "cover_mime": box.get("mime", ""),
+            "cover_note": box.get("note", ""),
+            "cover_dim": cover_dim,
             "votes": exhibit.votes,
-        }
-        for exhibit in exhibits
-    ]
+        })
+    return cards
 
 
 def related_activities(activity, limit=4):
@@ -396,16 +421,18 @@ def public_tutorials():
 
 def tutorial_card(tutorial):
     box = image_box(tutorial.cover)
+    cover_url, cover_dim = _display_cover(box)
     return {
         "id": tutorial.pk,
         "title": tutorial.title,
         "desc": tutorial.description,
         "type": tutorial.get_file_type_display(),
         "type_key": tutorial.file_type,
-        "cover": box["url"],
+        "cover": cover_url,
         "cover_fallback": box["fallback"],
         "cover_mime": box["mime"],
         "cover_note": box["note"],
+        "cover_dim": cover_dim,
         "views": tutorial.views,
         "favorites": tutorial.favorite_count,
         "uploader": display_name(tutorial.uploader),

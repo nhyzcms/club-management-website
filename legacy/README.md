@@ -119,7 +119,7 @@ IE8 时代原文，现站已下架，存档：
 
 | 我们用到的 | IE6 | 依据 | 本仓库的处理 |
 | --- | --- | --- | --- |
-| `max-width` / `min-width` / `max-height` / `min-height` | **不支持** | 官方表四行都是 No,No,No,Yes,Yes,Yes → IE7 起才有 | 封面不再靠 CSS 缩放：头条与列表缩略图由**服务端按框裁好**（`ImageOps.fit`，居中裁），页面只写死框宽高；其余定高图框在 `* html` 里补定宽；正文/头图按栏宽满铺；`.feature-body` 用 `height` 顶替 `min-height`（IE6 把 height 当最小值） |
+| `max-width` / `min-width` / `max-height` / `min-height` | **不支持** | 官方表四行都是 No,No,No,Yes,Yes,Yes → IE7 起才有 | 封面不再靠 CSS 缩放：头条与列表缩略图由**服务端按框裁好**（`ImageOps.fit`，居中裁），页面只写死框宽高；其余定高图框在 `* html` 里补定宽；正文/头图的缩放写在 `img[src]` 里（IE6 不认属性选择器，整条跳过；它只按 `* html` 的 `width: 100%` 铺满）；`.feature-body` 用 `height` 顶替 `min-height`（IE6 把 height 当最小值） |
 | `overflow-x` / `overflow-y` | Partial | 只认 `overflow` 简写 | 只写 `overflow: hidden`，没分开写过。注意它**不触发 IE6 的 hasLayout**（IE7 才进触发清单），所以清浮动要另配 `height: 1%`，见下第 4 条 |
 | `position` | Partial | 没有 `fixed` | 全站没用 `fixed` |
 | `display` | Partial | `inline-block` 只对原生 inline 元素生效 | 徽标/chip/分页都挂在 `a`/`span` 上，恰好是原生 inline |
@@ -138,10 +138,11 @@ IE8 时代原文，现站已下架，存档：
    「图片解码前先按容器高摆、解码后不重排」的老毛病（表现为首次进入封面是扁的、点进详情再回来才对）。
    IE6–8 既没有 `object-fit` 也没有 `background-size`、还不许挂脚本，浏览器端无解，只能服务端先裁。
    裁切尺寸进缓存键（`_token_for` 带 `WxH`），同一张原图的不同框各占一份缓存文件。
-2. 其余定高图框仍在 `* html` 里补定宽——教程封面 `170px`、图集 `180px`、正文图与文章头图。
+2. 其余定高图框仍在 `* html` 里补定宽——教程封面 `170px`、图集 `180px`。
    这些父级是**固定高度** + `overflow: hidden`，IE6 里 `max-width/max-height` 失效，图片按
    原尺寸撑开只会露出左上角。「继续阅读」的卡片不在此列：它的框高不写死，图由服务端按
-   `520:300` 裁好、按框宽铺满，框与图宽高比一致，任何栏宽下都不裁不压（见 `queries.REL_CROP`）。
+   `520:300` 裁好（见 `queries.REL_CROP`）；IE6 里它改成定宽 `300px` 的两列、图 `300×173`
+   （见下第 7 条）。正文图与文章头图也不在此列，见第 7 条。
 3. `.feature-body` 补 `height: 240px`：IE6 把 height 当 min-height 用，等价于把 `min-height`
    补回来，否则右栏塌到内容高度、绝对定位的作者行会压住正文。
 4. `.btn-mini` 补 `margin-left: 4px` 和显式字体栈：IE6 的 float + margin-left 会翻倍，
@@ -154,8 +155,17 @@ IE8 时代原文，现站已下架，存档：
 6. 头条卡不再双浮动：左右各 50% 的 `float` 在 IE6 里取整后超出 100%，右栏被挤到图片下方。
    现在两种内核走同一条路径——图 `float: left` 定宽 `480px`，正文用 `margin-left: 480px`
    的普通块（窄屏媒体查询里 `margin-left: 0`），不再依赖 IE6 的浮动取整行为。
-7. 正文图与文章头图按栏宽满铺（`width: 100%`）。IE6 没有 `max-width`，1600px 的截图会把
-   整个版面撑出横向滚动条；小图会被放大一点，但横向滚动的文章更难读。
+7. 正文图与文章头图**不在浏览器里缩放**：服务端先把超过栏宽的图等比缩到
+   `CONTENT_MAX_WIDTH = 700`（`images.scaled_url`，1024 窗下正文栏约 707px），
+   再把缩放后的真实像素写进 `<img>` 的 `width`/`height` 属性；IE6 一节对这两处
+   **一条 CSS 尺寸都不给**（`* html` 里没有 `.prose img` / `.article-hero img`）。
+   IE6 只要看到百分比宽度或 `height: auto` 就自己去算高，算错的方向是纵向拉长，
+   而且解码完不重排——限速 40 KB/s 的对照页（`slow/prose-fill.html`）里带
+   `height: auto` 的两组一律变形，只给属性、CSS 不碰尺寸的那组永远正确
+   （本地 `file://` 看不到，图几毫秒就解码完）。
+   现代浏览器照旧 `max-width: 100%; height: auto`；图被缩过时 `srcset` 指回原图
+   （`sizes="(min-width: 1250px) 864px, 70vw"`），宽屏不会糊。缩放图的缓存键含
+   `images.ENCODER_VERSION`，改缩放参数即刻换文件。
 8. 浮动元素的水平 margin 在 IE6 上翻倍：`.tcard` 的 `1.5%` 左边距变成 `3%`，
    第一列比标题栏右移一截。给 `.tcard` 补 `display: inline`（官方解法）并把左边距归零，
    第一列因此与页头的左边框对齐。
@@ -167,13 +177,12 @@ IE8 时代原文，现站已下架，存档：
    的 300/520，CSS 2.1 里百分比内边距按**宽度**算），空框与有图的卡片严格等高，
    卡片一宽一窄都跟得上；有封面时模板不挂这个类，高度交给图片本身。
 
-10. 正文 `<img>` 一律补上原始像素 `width`/`height`（`sanitize.py` 的
-    `_with_intrinsic_size`，尺寸来自 `images.intrinsic_size()`，只读文件头、不解码）。
-    IE6 给图片设了 CSS 宽度却拿不到宽高比时，**首帧**会把高度算错——真机表现为
-    「第一次点开某篇新闻，正文图被纵向拉长，改窗口大小或重新进入就正常」。属性把
-    比例提前交给排版引擎，首帧即正确。现代浏览器由 `max-width: 100%; height: auto`
-    覆盖，观感不变；顺带在图片下载前占住位置，页面不跳。作者自己写了
-    `width`/`height` 的一律保留。
+10. 正文 `<img>` 一律补上**显示像素**的 `width`/`height`（`sanitize.py` 的
+    `_display_image`：先 `images.scaled_url()` 把超宽图缩到 700，再写属性；不超宽就
+    沿用 `intrinsic_size()`，只读文件头、不解码）。IE6 拿不到宽高比时，**首帧**会把高度
+    算错——真机表现为「第一次点开某篇新闻，正文图被纵向拉长，改窗口大小或重新进入就
+    正常」。属性把比例提前交给排版引擎，首帧即正确；顺带在图片下载前占住位置，页面不跳。
+    作者自己写了 `width`/`height` 的一律保留（也保留作者想要的缩放）。
 
     列表缩略图、头条、继续阅读的封面同样补属性（`queries.box_size`：裁过的图直接用
     `THUMB_CROP`/`FEATURE_CROP`/`REL_CROP` 的像素，退回原图时读文件头）。IE6 里

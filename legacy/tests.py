@@ -1063,6 +1063,8 @@ class MobileLayoutTest(TestCase):
         self.assertTrue(path, "找不到 legacy/legacy.css")
         with open(path, encoding="utf-8") as fh:
             css = fh.read()
+        # 注释里也会出现「@media」字样（解释为什么把规则藏进媒体查询），先摘掉再扫。
+        css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
         queries = re.findall(r"@media[^{]*", css)
         self.assertGreaterEqual(len(queries), 2, "手机适配的媒体查询不见了")
         for query in queries:
@@ -1435,7 +1437,8 @@ class LegacyCssCompatTest(TestCase):
     #: 只允许 CSS 2.1 + 官方表里 IE6 = Yes 的声明。
     ALLOWED_PROPS = {
         "height", "width", "display", "float", "position", "padding",
-        "padding-top", "margin-left", "line-height", "font-family", "word-wrap",
+        "padding-top", "margin", "margin-left", "line-height", "font-family",
+        "word-wrap",
     }
 
     def setUp(self):
@@ -1512,11 +1515,23 @@ class LegacyCssCompatTest(TestCase):
             "这些容器在 IE6 里没有 hasLayout（overflow 不触发），浮动会逃出父框",
         )
 
-    def test_content_images_fill_the_column(self):
-        # 正文/头图在 IE6 里 max-width 等于没写：1600px 的截图会把版面撑出横向滚动条。
-        # IE6 没有「最大宽度」可依，只能按栏宽满铺；这两条漏了就等于没修。
+    def test_content_images_have_no_ie6_sizing(self):
+        """正文图/头图在 IE6 里一条 CSS 尺寸都不给。
+
+        旧规则是 width: 100%; height: auto —— IE6 会自己算高度，算错的方向是纵向
+        拉长（用户真机回归）。服务端已把图缩到栏宽以内、把真实像素写进属性，
+        浏览器按属性比例画就是对的，所以这里守的是「没有 IE6 尺寸」+「现代段还在」。
+        """
         for selector in (".article-hero img", ".prose img"):
-            self.assertIn("* html " + selector, self.code, "IE6 补丁漏了 %s" % selector)
+            self.assertNotIn("* html " + selector, self.code,
+                             "IE6 不该给 %s 任何 CSS 尺寸" % selector)
+        base = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        self.assertIn(".article-hero img { display: block; max-width: 100%; height: auto;", base)
+        self.assertIn(".prose img { display: block; max-width: 100%; height: auto;", base)
+        # 这两条必须整条待在 @media 里：IE6–8 不认媒体查询，跳过之后只按属性画。
+        flat = re.sub(r"@media[^{]*\{(?:[^{}]*\{[^{}]*\}[^{}]*)*\}", "", base)
+        self.assertNotIn(".prose img", flat, "正文图的缩放漏到媒体查询外面了，IE6 会纵向拉长")
+        self.assertNotIn(".article-hero img", flat)
 
     def test_cover_boxes_are_fixed_size(self):
         # 封面框的像素尺寸是服务端裁切的依据（queries.THUMB_CROP / FEATURE_CROP
@@ -1556,8 +1571,9 @@ class LegacyCssCompatTest(TestCase):
         top:50% 取框高、margin-top:-0.8em 回退半个行盒，换尺寸不用重算。
         """
         base = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
-        # 窄屏另有「回到普通流 + 上下留白」的写法，只检查 @media 之前的部分。
-        head = base.split("@media")[0]
+        # 媒体查询里另有「回到普通流 + 上下留白」和「只给现代浏览器缩放」的写法，
+        # 这里把整块 @media 摘掉，只看旧浏览器真正会解析到的那部分。
+        head = re.sub(r"@media[^{]*\{(?:[^{}]*\{[^{}]*\}[^{}]*)*\}", "", base)
         match = re.search(r"\.ph-img\s*\{([^}]*)\}", head)
         self.assertIsNotNone(match, "找不到 .ph-img")
         decl = match.group(1)
@@ -1617,17 +1633,34 @@ class LegacyCssCompatTest(TestCase):
             self.assertNotIn("&#9636;", text, "%s 里的 ▤ 在 XP 宋体里没有字形" % path.name)
             self.assertNotIn("&#9654;", text, "%s 里的 ▶ 在 XP 宋体里没有字形" % path.name)
 
-    def test_floated_card_margins_are_not_doubled(self):
-        # IE6 会把浮动元素的水平 margin 翻倍，.tcard 的 1.5% 左边距变成 3%，
-        # 第一列因此比标题栏右移一截。display: inline 是官方给的解。
-        self.assertIn("* html .tcard { display: inline; margin-left: 0; }", self.code)
+    def test_cards_are_not_floated_in_ie6(self):
+        # IE6 会把浮动元素的水平 margin 翻倍；卡片现在直接不浮动、退成 520px 定宽块，
+        # 双倍 margin 的问题随之消失。反过来 display:inline 会让 IE6 忽略 width，
+        # 卡片框比图宽一截、图贴左（真机回归过），所以两个方向都要钉住。
+        for selector in (".rel-card", ".tcard", ".exhibit-card", ".media-box"):
+            self.assertNotIn("* html " + selector + " { display: inline", self.code,
+                             "IE6 里 %s 不能退回 display:inline" % selector)
+        self.assertIn("* html .tcard", self.code)
+        self.assertIn("float: none; width: 520px", self.code)
 
-    def test_known_boxed_images_are_capped(self):
-        # 这些图框高度写死、父级 overflow:hidden；IE6 里不给宽度就只能看到图片左上角。
-        # 头条与列表缩略图已改由服务端裁切，不再靠这一节兜（见 CoverCropTest）。
-        for selector in (".tcard-cover img", ".exhibit-media img", ".rel-media img",
-                         ".media-box img", ".article-hero img", ".prose img"):
-            self.assertIn(selector, self.code, "IE6 补丁漏了 %s" % selector)
+    def test_card_covers_become_fixed_width_on_ie6(self):
+        """卡片封面在 IE6 里退成定宽单列，图片一条 CSS 尺寸都不给。
+
+        图由服务端按 CARD_MAX_WIDTH 预缩、真实像素写进属性；IE6 一旦拿到百分比宽度，
+        高度就停在属性值上 = 纵向拉长（用户真机回归）。继续阅读的比例是固定的
+        REL_CROP（520×300），宽高都写死最稳。
+        """
+        for selector in (".rel-card", ".tcard", ".exhibit-card", ".media-box"):
+            self.assertIn("* html " + selector, self.code,
+                          "IE6 里 %s 要退成定宽单列" % selector)
+        self.assertIn("* html .rel-media img { width: 520px; height: 300px; }", self.code)
+        for selector in (".rel-media img", ".tcard-cover img", ".exhibit-media img",
+                         ".media-box img"):
+            self.assertNotIn("* html " + selector + " { width: 100%", self.code,
+                             "IE6 里 %s 不能再按百分比改宽" % selector)
+        # 正文图/头图同样不能出现：见 test_content_images_have_no_ie6_sizing。
+        self.assertNotIn("* html .prose img", self.code)
+        self.assertNotIn("* html .article-hero img", self.code)
 
 class IntrinsicSizeTest(TestCase):
     """正文图片必须带原始像素宽高。
@@ -1684,35 +1717,21 @@ class IntrinsicSizeTest(TestCase):
         )
         body = self._render('<p><img src="/media/news/shot.webp" alt="图"></p>')
         self.assertIn("<picture>", body)
-        self.assertIn('width="800"', body)
-        self.assertIn('height="600"', body)
+        # 兜底 JPEG 同样走服务端预缩：800 宽的图被压到栏宽 700，属性写的是缩放后的像素。
+        self.assertIn('width="700"', body)
+        self.assertIn('height="525"', body)
+
+    def test_wide_image_is_scaled_to_the_column(self):
+        """1600 宽的截图在正文里只留 700 宽，新旧浏览器看一眼都一样。"""
+        Image.new("RGB", (1600, 520), (20, 120, 60)).save(
+            self.media / "news" / "wide.jpg", "JPEG"
+        )
+        body = self._render('<p><img src="/media/news/wide.jpg" alt="宽图"></p>')
+        self.assertIn('width="700"', body)
+        self.assertIn('height="228"', body)
+        self.assertRegex(body, r'src="/legacy/img/[0-9a-f]{40}\.jpg"')
+        # 现代浏览器宽屏仍能取到原图（srcset 指回原路径 + 原始宽）。
+        self.assertIn('srcset="/media/news/wide.jpg 1600w"', body)
 
 
 
-
-
-class Ie8StylesheetTest(TestCase):
-    '''IE8 单独一张补丁表：它的“最大宽度”缩宽后不重算高度。
-
-    实测（Win7 / IE8 标准模式）：max-width: 100% 与 height: auto 一起写会把图压扁，
-    width: 100% 与 height: auto 才等比缩放（IE9 才修了这个缺陷）。条件注释只被 IE
-    解析，现代浏览器不会请求这张表；IE6 仍走 legacy.css 里的 * html 段。
-    '''
-
-    ROOT = Path(__file__).resolve().parent.parent
-
-    def test_base_loads_it_for_ie8_only(self):
-        source = (
-            self.ROOT / "legacy" / "templates" / "legacy" / "base.html"
-        ).read_text(encoding="utf-8")
-        self.assertIn("<!--[if IE 8]>", source)
-        self.assertIn("legacy/ie8.css", source)
-        self.assertNotIn("[if lt IE 9]", source)
-
-    def test_it_uses_width_for_content_images(self):
-        css = (self.ROOT / "static" / "legacy" / "ie8.css").read_text(encoding="utf-8")
-        body = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
-        for selector in (".article-hero img", ".prose img", ".article img", ".media-box img"):
-            self.assertIn(selector, body)
-        self.assertIn("width: 100%", body)
-        self.assertNotIn("max-width", body)
