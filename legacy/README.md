@@ -163,8 +163,9 @@ IE8 时代原文，现站已下架，存档：
    `.ph-img { position: absolute; left: 0; width: 100%; top: 50%; height: 1.6em; margin-top: -0.8em }`，
    父框给 `position: relative` + 一个确定的高度即可。以前是三处硬编码（`.ph-img` 56px、
    列表缩略图 84px、图集 78px），框一改尺寸文字就偏，现在换框尺寸不用重算数字。
-   「继续阅读」的空框没有定高，改用百分比内边距（`padding: 25% 0`——CSS 2.1 里按**宽度**算）
-   撑出与服务端裁切同比例的高度，卡片一宽一窄都跟得上。
+   「继续阅读」的空框改用 `.rel-media-empty`：`padding-bottom: 57.6923%`（= `REL_CROP`
+   的 300/520，CSS 2.1 里百分比内边距按**宽度**算），空框与有图的卡片严格等高，
+   卡片一宽一窄都跟得上；有封面时模板不挂这个类，高度交给图片本身。
 
 10. 正文 `<img>` 一律补上原始像素 `width`/`height`（`sanitize.py` 的
     `_with_intrinsic_size`，尺寸来自 `images.intrinsic_size()`，只读文件头、不解码）。
@@ -177,6 +178,11 @@ IE8 时代原文，现站已下架，存档：
     列表缩略图、头条、继续阅读的封面同样补属性（`queries.box_size`：裁过的图直接用
     `THUMB_CROP`/`FEATURE_CROP`/`REL_CROP` 的像素，退回原图时读文件头）。IE6 里
     这几处曾出现「首帧被拉长、重排后回正」，根因与正文图相同。
+
+    裁切图一律存**基线** JPEG（`images._convert` 不写 `progressive=True`）：IE6 解渐进式
+    图片时先按第一遍扫描的不完整尺寸排版，解码完又不重排，配 CSS 百分比宽度就是
+    「首帧被拉长、拖一下窗口才回正」。编码参数进缓存键（`images.ENCODER_VERSION`），
+    改参数即刻换文件，不会继续发旧缓存。
 
 **为什么不用区分 quirks 模式**：`legacy/base.html` 用的是带 system id 的 HTML 4.01
 Transitional DOCTYPE，IE6/7/8 一律按 standards 解析（真机截图也印证了盒模型正常：`.thumb` 的

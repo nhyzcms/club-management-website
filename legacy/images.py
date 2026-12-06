@@ -41,6 +41,9 @@ MAX_PIXELS = 40_000_000
 # 输出最长边与质量：旧浏览器窗口普遍不大，1600px 已经够用。
 MAX_EDGE = 1600
 JPEG_QUALITY = 82
+# 编码器版本进缓存键：改了保存参数而源图没变时，旧缓存必须失效，
+# 否则线上会继续发上一次编码出来的文件。
+ENCODER_VERSION = 2
 CACHE_KEEP = 400
 # 服务端裁切（cover）：旧浏览器没有 object-fit / background-size，IE6/IE7 连
 # max-width 都不认，浏览器端做不出「定框 + 居中裁切」。所以封面先由这里按框的
@@ -145,8 +148,9 @@ def _token_for(rel, stat_result, width=0, height=0):
     尺寸必须进来，否则同一张源图的「220×140 缩略图」和「480×240 头条图」
     会抢同一个文件，谁后写谁生效。
     """
-    raw = "%s|%d|%d|%dx%d" % (
+    raw = "%s|%d|%d|%dx%d|e%d" % (
         rel, int(stat_result.st_mtime), int(stat_result.st_size), width, height,
+        ENCODER_VERSION,
     )
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
@@ -201,7 +205,10 @@ def _convert(source, target, size=None):
             fd, tmp = tempfile.mkstemp(dir=str(cache_dir()), suffix=".tmp")
             os.close(fd)
             os.chmod(tmp, 0o644)
-            img.save(tmp, "JPEG", quality=JPEG_QUALITY, optimize=True, progressive=True)
+            # 不要写成 progressive=True：IE6 解渐进式 JPEG 时先按第一遍扫描的
+            # 不完整尺寸排版，图片解码完又不重排，配 CSS 百分比宽度就是「首帧被拉长、
+            # 拖一下窗口才回正」。基线 JPEG 没有这个中间态，现代浏览器照常显示。
+            img.save(tmp, "JPEG", quality=JPEG_QUALITY, optimize=True)
     except Exception:
         # Pillow 抛的异常类型很多（UnidentifiedImageError / OSError /
         # DecompressionBombError…），这里只关心「没转成」，不该把页面打 500。
