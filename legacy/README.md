@@ -119,7 +119,7 @@ IE8 时代原文，现站已下架，存档：
 
 | 我们用到的 | IE6 | 依据 | 本仓库的处理 |
 | --- | --- | --- | --- |
-| `max-width` / `min-width` / `max-height` / `min-height` | **不支持** | 官方表四行都是 No,No,No,Yes,Yes,Yes → IE7 起才有 | 封面不再靠 CSS 缩放：头条与列表缩略图由**服务端按框裁好**（`ImageOps.fit`，居中裁），页面只写死框宽高；其余定高图框在 `* html` 里补定宽；正文/头图的缩放写在 `img[src]` 里（IE6 不认属性选择器，整条跳过；它只按 `* html` 的 `width: 100%` 铺满）；`.feature-body` 用 `height` 顶替 `min-height`（IE6 把 height 当最小值） |
+| `max-width` / `min-width` / `max-height` / `min-height` | **不支持** | 官方表四行都是 No,No,No,Yes,Yes,Yes → IE7 起才有 | 封面不再靠 CSS 缩放：头条与列表缩略图由**服务端按框裁好**（`ImageOps.fit`，居中裁），页面只写死框宽高；其余定高图框在 `* html` 里补定宽；正文图/头图**完全不在 CSS 里声明尺寸**（现代缩放规则整段藏在 `@media only screen` 里，IE6/7/8 不认媒体查询、整块跳过），只靠服务端写好的属性；`.feature-body` 用 `height` 顶替 `min-height`（IE6 把 height 当最小值） |
 | `overflow-x` / `overflow-y` | Partial | 只认 `overflow` 简写 | 只写 `overflow: hidden`，没分开写过。注意它**不触发 IE6 的 hasLayout**（IE7 才进触发清单），所以清浮动要另配 `height: 1%`，见下第 4 条 |
 | `position` | Partial | 没有 `fixed` | 全站没用 `fixed` |
 | `display` | Partial | `inline-block` 只对原生 inline 元素生效 | 徽标/chip/分页都挂在 `a`/`span` 上，恰好是原生 inline |
@@ -158,7 +158,8 @@ IE8 时代原文，现站已下架，存档：
 7. 正文图与文章头图**不在浏览器里缩放**：服务端先把超过栏宽的图等比缩到
    `CONTENT_MAX_WIDTH = 700`（`images.scaled_url`，1024 窗下正文栏约 707px），
    再把缩放后的真实像素写进 `<img>` 的 `width`/`height` 属性；IE6 一节对这两处
-   **一条 CSS 尺寸都不给**（`* html` 里没有 `.prose img` / `.article-hero img`）。
+   **一条 CSS 尺寸都不给**（`* html` 里没有 `.article-hero img`；`.prose img` 只有
+   `display: block; margin`——内联图会被挤到行尾、看起来歪到右边，但与尺寸无关）。
    IE6 只要看到百分比宽度或 `height: auto` 就自己去算高，算错的方向是纵向拉长，
    而且解码完不重排——限速 40 KB/s 的对照页（`slow/prose-fill.html`）里带
    `height: auto` 的两组一律变形，只给属性、CSS 不碰尺寸的那组永远正确
@@ -178,8 +179,9 @@ IE8 时代原文，现站已下架，存档：
    卡片一宽一窄都跟得上；有封面时模板不挂这个类，高度交给图片本身。
 
 10. 正文 `<img>` 一律补上**显示像素**的 `width`/`height`（`sanitize.py` 的
-    `_display_image`：先 `images.scaled_url()` 把超宽图缩到 700，再写属性；不超宽就
-    沿用 `intrinsic_size()`，只读文件头、不解码）。IE6 拿不到宽高比时，**首帧**会把高度
+    `_display_image`：先 `images.scaled_url()` 把超宽图缩到 700，再写属性）。
+    WebP/AVIF 头图（旧 IE 解不了）走 `images.scaled_fallback()`：`<source>` 指原图，
+    `<img>` 指 JPEG 兜底并带兜底图的真实像素——**小图也必须换兜底**，否则 IE6 一片空白。IE6 拿不到宽高比时，**首帧**会把高度
     算错——真机表现为「第一次点开某篇新闻，正文图被纵向拉长，改窗口大小或重新进入就
     正常」。属性把比例提前交给排版引擎，首帧即正确；顺带在图片下载前占住位置，页面不跳。
     作者自己写了 `width`/`height` 的一律保留（也保留作者想要的缩放）。
@@ -239,8 +241,8 @@ SECRET_KEY=dev DJANGO_DEBUG=1 python manage.py test legacy
 - **改了 WebP 处理逻辑后现代浏览器也看不到图**：说明兜底被写成了唯一路径。检查模板是否
   还在用 `<picture>`、`cover_mime` 是否为空（空 `type` 会让浏览器跳过 `<source>`）。
 - **图片被压扁**：封面走服务端裁切（`crop_url()`），裁切比例与框完全一致，所以 IE6 里同时
-  钉死宽高也不会变形。反过来，**没有裁过的图**（`article-hero` / `prose` / 教程封面）绝不能
-  同时写死宽高——那些图比例未知，只吃宽度。
+  钉死宽高也不会变形。反过来，**没有裁过的图**（`article-hero` / `prose`）服务端已按原图
+  比例写死宽高，CSS 里绝不能再改宽度——只改宽不改高就是压扁/拉长。
 - **把站内图判成外链**：`_own_hosts()` 决定哪些主机名算自己（请求 Host / ALLOWED_HOSTS /
   FRONTEND_URL）；换域名或改用 IP 访问时，新主机名要能被这三处之一覆盖，否则正文里的绝对地址会被拦。
 - **手机窄屏样式**：只写在 `legacy.css` 末尾的 `@media only screen and (...)` 里。必须带 `only`：

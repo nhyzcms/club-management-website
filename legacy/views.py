@@ -49,7 +49,7 @@ from .queries import (
     tutorials_page,
     vote_options,
 )
-from .images import fallback_file, scaled_url
+from .images import fallback_file, scaled_fallback, scaled_url
 from .sanitize import bare_host, sanitize_legacy_html
 
 
@@ -386,17 +386,23 @@ def news_detail(request, pk):
     # 头图同样交给服务端缩放：旧浏览器只认 <img> 的 width/height 属性，
     # 图被缩到栏宽以内之后它不必再按百分比推算高度，首帧就不会被拉长。
     cover_img, cover_size, cover_orig = cover["url"], None, ""
-    if cover["url"]:
+    cover_fallback = cover["fallback"]
+    if cover["url"] and cover_fallback:
+        # WebP/AVIF 头图：<img> 走 JPEG 兜底（旧浏览器解不了 WebP），
+        # 尺寸按兜底图算。<source> 仍然指向原图，现代浏览器观感不变。
+        fb = scaled_fallback(cover["url"])
+        if fb:
+            cover_fallback = fb[0]
+            cover_size = (fb[1], fb[2])
+        else:
+            cover_fallback = ""
+    elif cover["url"]:
         scaled = scaled_url(cover["url"])
         if scaled:
             cover_img = scaled[0]
             cover_size = (scaled[1], scaled[2])
             if cover_img != cover["url"]:
                 cover_orig = cover["url"]
-    cover_fallback = cover["fallback"]
-    if cover_fallback and cover_size:
-        # WebP 头图：旧浏览器用缩好的 JPEG 兜底，现代浏览器仍看 <source> 原图。
-        cover_fallback = cover_img
     return _render("legacy/news_detail.html", {
         "news": news,
         "card": news_card(news),
