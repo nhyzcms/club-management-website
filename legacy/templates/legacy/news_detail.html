@@ -76,7 +76,7 @@
   <div class="related-grid">
     {% for r in related %}
     <div class="rel-card{% if forloop.last %} last{% endif %}">
-      <div class="rel-media">
+      <div class="rel-media{% if not r.rel_crop and not r.thumb_fallback and not r.thumb %} rel-media-empty{% endif %}">
         {% if r.rel_crop %}<a href="{% url 'legacy:news_detail' r.id %}"><img src="{{ r.rel_crop }}" alt="{{ r.title }}"{% if r.rel_dim %} width="{{ r.rel_dim.0 }}" height="{{ r.rel_dim.1 }}"{% endif %}></a>
         {% elif r.thumb_fallback %}<a href="{% url 'legacy:news_detail' r.id %}"><picture><source type="{{ r.thumb_mime }}" srcset="{{ r.thumb }}"><img src="{{ r.thumb_fallback }}" alt="{{ r.title }}"{% if r.thumb_dim %} width="{{ r.thumb_dim.0 }}" height="{{ r.thumb_dim.1 }}"{% endif %}></picture></a>
         {% elif r.thumb %}<a href="{% url 'legacy:news_detail' r.id %}"><img src="{{ r.thumb }}" alt="{{ r.title }}"{% if r.thumb_dim %} width="{{ r.thumb_dim.0 }}" height="{{ r.thumb_dim.1 }}"{% endif %}></a>
