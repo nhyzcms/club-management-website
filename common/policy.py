@@ -6,7 +6,7 @@ Operational knobs live in the ``SiteSettings`` singleton. Callers import
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 from django.core.cache import cache
 from django.db.utils import OperationalError, ProgrammingError
@@ -149,6 +149,14 @@ class SitePolicy:
         )
 
 
+# 缓存无 TTL（``timeout=None``），而 dataclass 字段会随发版增删。旧快照反序列化后
+# 仍是 ``SitePolicy`` 实例，但 ``__dict__`` 与当前字段集不一致——直接返回会让读新
+# 字段的调用方抛 ``AttributeError``（实测：新增作答频控字段后，生产上
+# ``POST /activities/<pk>/respond/`` 因节流器初始化读缺失字段而全量 500）。
+# 缓存是派生物，形状不符就重建，代价只是一次 DB 读。
+_POLICY_FIELDS = frozenset(f.name for f in fields(SitePolicy))
+
+
 def format_byte_cap(n: int) -> str:
     """Human label for an upload cap (e.g. ``50MB``) used in error text."""
     if n >= 1024 * 1024 and n % (1024 * 1024) == 0:
@@ -288,7 +296,7 @@ def get_policy() -> SitePolicy:
     「只配了频控、没配上传」是合法状态。
     """
     cached = cache.get(CACHE_KEY)
-    if isinstance(cached, SitePolicy):
+    if isinstance(cached, SitePolicy) and set(vars(cached)) == _POLICY_FIELDS:
         return cached
     from .models import (
         AuthPolicy,
