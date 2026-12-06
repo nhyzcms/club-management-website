@@ -18,9 +18,9 @@
       </div>
 
       {% if cover_fallback %}
-      <div class="article-hero"><picture><source type="{{ cover_mime }}" srcset="{{ cover }}"><img src="{{ cover_fallback }}" alt="{{ card.title }}"{% if cover_size %} width="{{ cover_size.0 }}" height="{{ cover_size.1 }}"{% endif %}></picture></div>
+      <div class="article-hero"><picture><source type="{{ cover_mime }}" srcset="{{ cover }}"><img src="{{ cover_fallback }}" alt="{{ card.title }}"{% if cover_size %} width="{{ cover_size.0 }}" height="{{ cover_size.1 }}"{% endif %}{% if cover_orig %} srcset="{{ cover_orig }}" sizes="(min-width: 1250px) 864px, 70vw"{% endif %}></picture></div>
       {% elif cover %}
-      <div class="article-hero"><img src="{{ cover }}" alt="{{ card.title }}"{% if cover_size %} width="{{ cover_size.0 }}" height="{{ cover_size.1 }}"{% endif %}></div>
+      <div class="article-hero"><img src="{{ cover }}" alt="{{ card.title }}"{% if cover_size %} width="{{ cover_size.0 }}" height="{{ cover_size.1 }}"{% endif %}{% if cover_orig %} srcset="{{ cover_orig }}" sizes="(min-width: 1250px) 864px, 70vw"{% endif %}></div>
       {% elif cover_note %}
       <p class="extnote">{{ cover_note }}，因此这里不显示封面。</p>
       {% endif %}

@@ -52,6 +52,14 @@ CACHE_KEEP = 400
 # 夸张的尺寸让服务器去解码 / 生成巨图。
 MAX_CROP_EDGE = 1600
 MIN_CROP_EDGE = 16
+# 正文 / 头图在页面里的显示宽度上限。1024 窗口下 .wrap 是 96%（≈983px），
+# 正文栏占 72%≈707px，所以取 700：缩过的图正好填满一栏，浏览器不需要再缩放。
+# 旧浏览器（IE6 / IE8）没有可靠的「按容器宽等比缩放」，缩放在服务端做完，
+# 页面只写真实像素宽高，浏览器一个 CSS 尺寸都不用给。
+CONTENT_MAX_WIDTH = 700
+# 卡片封面（教程 / 展品 / 继续阅读）的显示宽度上限：IE6 里这些卡片退成 520px 单列，
+# 图先缩到 520 宽，页面只写属性，浏览器一条 CSS 尺寸都不用给。
+CARD_MAX_WIDTH = 520
 
 # <picture><source type> 的取值：浏览器据此决定用不用这张图。
 SOURCE_TYPES = {
@@ -168,11 +176,13 @@ def _prune():
             pass
 
 
-def _convert(source, target, size=None):
+def _convert(source, target, size=None, fit_width=0):
     """把任意 Pillow 能读的图转成 JPEG。
 
-    size 给 (宽, 高) 时做 cover 裁切（等比盖满后从中心裁掉多余），
-    不给就只按 MAX_EDGE 缩边（格式兜底）。转不了（SVG / 坏文件）返回 False。
+    - size 给 (宽, 高)：cover 裁切（等比盖满后从中心裁掉多余）；
+    - fit_width 给宽度：只限宽、等比缩小、不裁切、不放大；
+    - 两者都没有：按 MAX_EDGE 缩边（格式兜底）。
+    转不了（SVG / 坏文件）返回 False。
     """
     try:
         from PIL import Image, ImageOps
@@ -193,7 +203,15 @@ def _convert(source, target, size=None):
                 img = flat
             else:
                 img = img.convert("RGB")
-            if size is None:
+            if size is None and fit_width:
+                # 等比缩到宽度 ≤ fit_width：旧浏览器按这个像素排版，不必再缩放。
+                if img.width > fit_width:
+                    ratio = fit_width / float(img.width)
+                    img = img.resize(
+                        (fit_width, max(1, int(round(img.height * ratio)))),
+                        resample,
+                    )
+            elif size is None:
                 img.thumbnail((MAX_EDGE, MAX_EDGE))
             else:
                 # fit() 先按「盖满」等比缩放，再以 (0.5, 0.5) 为中心裁切，
@@ -260,7 +278,8 @@ def _prepare(url_path, width=0, height=0):
         except OSError:
             return ""
         size = (width, height) if width and height else None
-        if not _convert(source, target, size):
+        fit_width = width if size is None else 0
+        if not _convert(source, target, size, fit_width):
             return ""
         _prune()
     return variant_url(token)
@@ -286,6 +305,49 @@ def crop_url(url_path, width, height):
     if not (MIN_CROP_EDGE <= height <= MAX_CROP_EDGE):
         return ""
     return _prepare(url_path, width, height)
+
+
+def scaled_url(url_path, max_width=CONTENT_MAX_WIDTH):
+    """站内图片 → (URL, 宽, 高)：旧浏览器直接按这三个值排版。
+
+    原图不宽于 max_width 时原样返回（不放大）；更宽时生成等比缩小版。
+    读不到尺寸 / 转不了返回 None，调用方退回原来的做法。
+    """
+    size = intrinsic_size(url_path)
+    if not size:
+        return None
+    width, height = size
+    if width <= 0 or height <= 0:
+        return None
+    try:
+        max_width = int(max_width)
+    except (TypeError, ValueError):
+        return None
+    if max_width <= 0 or width <= max_width:
+        return url_path, width, height
+    url = _prepare(url_path, max_width)
+    if not url:
+        return None
+    return url, max_width, max(1, int(round(height * max_width / float(width))))
+
+
+def scaled_fallback(url_path, max_width=CONTENT_MAX_WIDTH):
+    """WebP / AVIF → 旧浏览器能显示的 JPEG（宽 ≤ max_width）：(URL, 宽, 高) 或 None。"""
+    size = intrinsic_size(url_path)
+    if not size:
+        return None
+    width, height = size
+    if width <= 0 or height <= 0:
+        return None
+    if max_width and width > max_width:
+        url = _prepare(url_path, max_width)
+        if not url:
+            return None
+        return url, max_width, max(1, int(round(height * max_width / float(width))))
+    url = fallback_url(url_path)
+    if not url:
+        return None
+    return url, width, height
 
 
 def fallback_file(token):
