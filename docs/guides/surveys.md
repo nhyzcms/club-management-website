@@ -51,7 +51,7 @@ Activity(type=survey)  ──OneToOne──▶  Questionnaire(kind=survey)
 **受众 (`audience`)** 四种活动类型通用（调研=作答、众议 / 展示=投票、征集=投稿），**创建后不可改**：
 
 - `public`（公开）：访客可列表、可打开、可作答；未登录的列表查询范围也被收窄为「`type=survey` 且 `audience=public` 且审核轴公开」。
-- `members`（仅成员，默认）：须登录才能作答（作答只要求登录，不额外要求认证）。
+- `members`（仅成员，默认）：须登录**并完成账号认证**才能作答（读取与作答同一口径，issue #376）。
 - `member_only`（仅社员）：须登录 + 账号已绑定社员名册（`MemberIdentity`）；**已毕业 / 已退社也算社员**（状态只用于展示）。未绑定时接口返回 403「该活动仅社员可参与，你的账号尚未绑定社员身份。」。
 
 ### 审核轴怎么作用在调研上
@@ -101,7 +101,7 @@ Activity(type=survey)  ──OneToOne──▶  Questionnaire(kind=survey)
 1. 活动 `status === "open"`（未开始 / 已结束都不行）；
 2. 审核轴 `approved` 或无审核行；
 3. 当前身份尚未提交过；
-4. 受众放行：`public` 任何人；`members` 需登录；`member_only` 需登录且已绑定社员名册（活动详情返回 `viewer_is_member`，前端据此提前禁用入口）。
+4. 受众放行：`public` 任何人；`members` 需登录 + 已认证；`member_only` 需登录且已绑定社员名册（活动详情返回 `viewer_is_member`，前端据此提前禁用入口）。
 
 `answers` 的键名按 SurveyJS 规则完整枚举后与 Schema 对照，落库前必须过 `common/survey_answers.validate_answers()`（审计 M-2）：`answers` 须为 JSON 对象且 ≤ 64KB；合法键包括题目 `name`（有 `valueName` 时以 `valueName` 为准）、**选项内子题**（`choices[i].elements`，选中父选项后就地展开）、`showOtherItem` / `showCommentArea` 产生的 `<key>-Comment`、`calculatedValues`（`includeIntoResult`）与 trigger 的 `setToName`，`showOtherItem` / `showNoneItem` 追加的 `other` / `none` 视为合法选项。**认不出的键保留并记 warning**（统计 / 导出只按 Schema 取列，多余键不会展示，但不再整份拒绝——此前「未知题名 400」会误伤合法的 SurveyJS 特性）。必填题不得为空（选项内子题的必填只在父选项被选中时要求）；`checkbox` / `tagbox` 必须是数组、选项须属于该题；`radiogroup` / `dropdown` / `buttongroup` 须是单值且选项合法；`boolean` 必须是布尔；文本单值 ≤ 20000 字；矩阵题须为对象 / 数组；文件题项须是字符串或对象；题型白名单只对已知单值题型断言单值，新题型不误拒。**不解释表达式**：`visibleIf` 隐藏的必填题允许为空（前端按同一 Schema 跳过），空 Schema 的历史问卷直接放行。作答被拒时后端记 warning（活动 / 问卷 / 用户 / 原因），不再静默。需要更强的业务约束时，仍应在 Schema 之外另设校验或人工核查。
 

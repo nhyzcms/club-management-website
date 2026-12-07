@@ -108,7 +108,7 @@
 | max_submissions | int | 否 | 征集：最大作品数；`null` = 不限，设了则满额自动收口 |
 | review_enabled | bool | 否 | 征集：默认 true；false = 提交即公开、跳过复审 |
 | voting_enabled | bool | 否 | 展示：默认 false；true = 每展品绑定一个投票选项（创建后不可改） |
-| audience | string | 否 | 受众（四种活动类型通用）：`public`（公开）/ `members`（仅成员，默认）/ `member_only`（仅社员）；调研=作答资格，众议 / 展示=投票资格，征集=投稿资格。`public` 时调研作答 / 众议与展示投票对未登录游客开放（按设备标识判重）；**征集投稿始终要求登录 + 已认证**。`members` = 调研须登录、投票 / 投稿须登录 + 已认证；`member_only` 在此基础上另须账号已绑定社员名册（**已毕业 / 已退社也算**）。创建后不可改 |
+| audience | string | 否 | 受众（四种活动类型通用）：`public`（公开）/ `members`（仅成员，默认）/ `member_only`（仅社员）；调研=作答资格，众议 / 展示=投票资格，征集=投稿资格。`public` 时调研作答 / 众议与展示投票对未登录游客开放（按设备标识判重）；**征集投稿始终要求登录 + 已认证**。`members` = 登录 + 完成账号认证（读取与作答同一口径，issue #376）；`member_only` 在此基础上另须账号已绑定社员名册（**已毕业 / 已退社也算**）。创建后不可改 |
 | schema | object | 否 | 调研：SurveyJS Schema，须含 `pages`；非调研类型忽略。可在创建时一并提交（表单里的「设计问卷」弹层就是走这条路），也可创建后再 `PATCH` |
 | comment_thread_status | string | 否 | 评论区状态 `open` / `muted` / `closed`，缺省 `open` |
 
@@ -227,7 +227,7 @@
 
 `POST /activities/activities/{id}/respond/`
 
-**认证**：公开（`AllowAny`）；**权限**：—。`audience=public` 任何人可答；`audience=members` 仅登录成员；`audience=member_only` 须登录且账号已绑定社员名册（否则 403「该活动仅社员可参与，你的账号尚未绑定社员身份。」）。活动须 `open`，审核轴须为 `approved` 或无审核行（否则 400「调研尚未公开」）。已登录用户每份调研一次；访客按 `device_token` 一次，本次请求新签发的令牌不算数（400「请刷新页面后重试」）。**频控**：按 IP（默认 60 次/时）与 `device_token`（默认 20 次/时）双维节流，登录用户也计数；超限 429（阈值 `survey_respond_per_ip_per_hour` / `survey_respond_per_device_per_hour`）。
+**认证**：公开（`AllowAny`）；**权限**：—。`audience=public` 任何人可答；`audience=members` 须登录 + 已认证（未认证 403「该活动仅认证成员可参与，请先完成账号认证。」）；`audience=member_only` 须登录且账号已绑定社员名册（否则 403「该活动仅社员可参与，你的账号尚未绑定社员身份。」）。活动须 `open`，审核轴须为 `approved` 或无审核行（否则 400「调研尚未公开」）。已登录用户每份调研一次；访客按 `device_token` 一次，本次请求新签发的令牌不算数（400「请刷新页面后重试」）。**频控**：按 IP（默认 60 次/时）与 `device_token`（默认 20 次/时）双维节流，登录用户也计数；超限 429（阈值 `survey_respond_per_ip_per_hour` / `survey_respond_per_device_per_hour`）。
 
 **请求体**：`{"answers": {"grade": "高一", "intro": "你好"}}`——`answers` 须为 JSON 对象（问卷题目的 `name` → 作答值，有 `valueName` 时以 `valueName` 为准）。服务端按 `Questionnaire.schema` 校验：必填题、题型（单值 / 多值 / 布尔 / 评分）、选项归属与总体积（64KB）；合法键按 SurveyJS 规则完整枚举（`valueName`、选项内子题、`<key>-Comment`、`calculatedValues`、trigger `setToName`、`other` / `none`），认不出的键保留并记 warning、不再整份拒绝；空 Schema 的历史问卷保持原行为。
 
@@ -241,7 +241,7 @@
 |---|---|
 | 400 | 调研尚未公开；仅调研可以作答；当前不可作答（非 `open`）；`answers 须为 JSON 对象`；本次请求刚签发设备令牌（未先加载页面，`请刷新页面后重试`）；你已经提交过了 |
 | 401 | `仅成员可作答，请先登录`——仅成员受众且未登录时的防御分支；访客的可见范围本身已排除仅成员调研，实际先返回 404 |
-| 403 | `该活动仅社员可参与，你的账号尚未绑定社员身份。`——`audience=member_only` 且当前账号未绑定社员名册 |
+| 403 | `该活动仅认证成员可参与，请先完成账号认证。`——`audience=members` 且当前账号未完成认证；`该活动仅社员可参与…`——`member_only` 且未绑定名册 |
 | 404 | 访客访问非「公开受众的公开调研」的活动 |
 | 429 | 作答频控：每 IP（默认 60 次/时）或每设备（默认 20 次/时）超限——`{"detail": "作答请求过于频繁，请约 N 分钟后再试。"}` |
 
@@ -415,6 +415,7 @@
 
 - 按 IP 与 `device_token` 各计一道，**登录用户也计数**（换账号绕不过）；默认各 20 次/小时，额度由站点策略 `survey_upload_per_ip_per_hour` / `survey_upload_per_device_per_hour` 控制。超限 → `429` + `{"detail": "上传过于频繁，请约 N 分钟后再试。"}`
 - 全局每日字节配额 `survey_upload_daily_bytes`（默认 200MB / 24h）。超限 → `429` + `{"detail": "今日问卷附件上传总量已达上限…"}`，**且不落盘**。
+- **分源日配额（issue #381）**：在上面的全站配额之外再按「设备」与「IP」各限一道，避免单个来源耗尽全局额度——设备默认 20MB / 24h（`SURVEY_UPLOAD_DEVICE_DAILY_BYTES`）、IP 默认 100MB / 24h（`SURVEY_UPLOAD_IP_DAILY_BYTES`）。超限分别返回 `429`「当前设备的问卷附件上传量已达今日上限…」/「当前网络的问卷附件上传量已达今日上限…」，判定发生在落盘之前。
 - 每次成功上传写一行 `SurveyUpload` 台账（IP / 设备 / 用户 / 大小 / sha256）；未被任何作答引用的文件由 `manage.py sweep_survey_uploads` 在 7 天后回收（默认 dry-run，`--apply` 才删）。
 
 > 问卷填写时由 SurveyJS 的 `onUploadFiles` 事件调用（前端 `utils/survey.ts`）；上传成功后 URL 存入作答（`[{name, content}]`），避免 SurveyJS 默认把文件传到海外服务。

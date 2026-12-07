@@ -67,7 +67,7 @@
 ## 能力投影（前端契约）
 
 - 后端把 `has_perm` 派生为**语义化 `can_*` 布尔**，随 `GET /auth/me/` 返回；`permissions` 字段**恒列全量键（true / false 都在）**，前端从不接触 `news.manage_news` 这类原始代号。
-- 当前全量 22 键：
+- 当前全量 25 键：
 
 | 能力键 | 来源权限 |
 |---|---|
@@ -93,6 +93,9 @@
 | `can_manage_events` | `events.manage_events`（通用活动 CRUD 已下线，当前无消费端） |
 | `can_manage_postcard` | `events.manage_postcard` |
 | `can_review_postcard` | `events.review_postcard` 或 `events.manage_postcard` 或超管 |
+| `can_manage_songrequest` | `events.manage_songrequest` |
+| `can_review_songrequest` | `events.review_songrequest` 或 `events.manage_songrequest` 或超管 |
+| `can_broadcast_songrequest` | `events.broadcast_songrequest` 或 `events.manage_songrequest` 或超管 |
 
 - 能力是**纯角色投影**（“凭你的角色能不能做 X”）；对象级判断（“能不能动**这条**”）由前端拿 `is_owner` / 对象字段另行组合（如编辑按钮显隐 = `can_manage_tasks || is_creator`）。
 - 契约测试钉死「后端能力键集合 == 前端标签表键集合」，防止静默漂移。
@@ -107,6 +110,8 @@ is_superuser                   → 超级管理员（最高，盖一切）
 ```
 
 徽章**与组、权限完全解耦**，不参与任何鉴权判定。「访客」= 匿名 ∪ 已登录未认证（未认证还不算正式用户，见 [身份认证](certification.md)）。
+
+> 对外展示（issue #379）：非本人且非管理员视角下，管理员 / 超管徽章一律回落为「用户」——用户名里的学号与「管理员」组合起来就是一份目标名单。本人查看自己仍看到真实身份；管理员视角（超管或持 `news.manage_news`）看到超管显示为「管理员」。
 
 ## 执行纪律
 

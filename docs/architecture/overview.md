@@ -30,12 +30,16 @@
 
 1. `BasicAuthGateMiddleware`（仅 test 环境；`TEST_BASIC_AUTH_USER` / `TEST_BASIC_AUTH_PASSWORD` 都配置才启用，生产 no-op；`/healthz/` 豁免）
 2. `MaintenanceModeMiddleware` —— 维护旗标；开启时全站 503，不触达数据库与会话
-3. Django 标准件：安全 → 会话 → CORS → Locale → Common → CSRF → 认证 → Messages → X-Frame-Options
-4. `PasswordChangeRequiredMiddleware` —— 管理员重置密码后的强制改密闸门（只放行改密 / 自身状态 / 登出 / 静态资源）
-5. `DeviceTokenMiddleware` —— 统一设备令牌：请求阶段挂 `request.device_token`，响应阶段种 HttpOnly Cookie（[ADR-0047](../adr/0047-unified-device-token.md)）
-6. `MultiDeviceSessionMiddleware` —— 多端登录：最多 3 台设备同时在线，第 4 台顶掉最久未活动的那台（[ADR-0028](../adr/0028-multi-device-login.md)）
-7. `LoginThrottleMiddleware` —— 登录保护与节流
-8. `TusMiddleware` —— TUS 可续传上传的请求头解析
+3. `AdminIPAllowlistMiddleware` —— `/admin/` 来源 IP 白名单（`ADMIN_ALLOWED_IPS` 为空时 no-op；配置后非白名单 404）
+4. `ThrottleHTMLMiddleware` —— 浏览器导航的 429 换成 HTML 说明页；SPA / API 仍是 JSON
+5. Django 标准件：安全 → 会话 → CORS → Locale → Common → CSRF → 认证 → Messages → X-Frame-Options
+6. `PasswordChangeRequiredMiddleware` —— 管理员重置密码后的强制改密闸门（只放行改密 / 自身状态 / 登出 / 静态资源）
+7. `DeviceTokenMiddleware` —— 统一设备令牌：请求阶段挂 `request.device_token`，响应阶段种 HttpOnly Cookie（[ADR-0047](../adr/0047-unified-device-token.md)）
+8. `RiskGuardMiddleware` —— 风控封禁（R1 扫描路径 / R2 404 洪水 / R3 登录撞库）；须在设备令牌之后、多端会话之前
+9. `MultiDeviceSessionMiddleware` —— 多端登录：最多 3 台设备同时在线，第 4 台顶掉最久未活动的那台（[ADR-0028](../adr/0028-multi-device-login.md)）
+10. `LoginThrottleMiddleware` —— 登录保护与节流
+11. `ApiLoginRedirectMiddleware` —— 未登录 XHR 的 302 改写为 401 JSON（[issue #416](https://github.com/nhyzcms/club-management-website/issues/416)）
+12. `TusMiddleware` —— TUS 可续传上传的请求头解析
 
 `/legacy` 与 `/legacy/**`（`accounts/middleware.py:is_legacy_readonly_path()`，含无尾斜杠 301 的那一跳）整段跳过 `MultiDeviceSessionMiddleware`、`PasswordChangeRequiredMiddleware`、`ValidityEnforcementMiddleware`：旧浏览器只读版承诺「不读 Cookie、不写 Cookie、不碰 session」，响应不带 `Set-Cookie`，共享缓存才可能命中（见 [旧浏览器精简版](../guides/legacy-readonly.md)）。
 
@@ -66,7 +70,7 @@
 | `common` | 站点策略、版本信息、维护模式、跨模块公共模型 | 四张领域策略表（认证 / 频控 / 上传 / 内容）、`/version/` 与 `/changelog/`；`Tag`（表名沿用 `tasks_tag`）；`ContentTarget` 内容锚点（评论 / 审核 / 举报 / 附件的宿主定位） | [API](../api/common.md) |
 | `news` | 社团新闻 | 发布审核门控 | [API](../api/news.md) |
 | `activities` | 活动（众议 / 征集 / 展示 / 调研） | 生命周期（`state.calc_state` 判定）、复审、问卷绑定 | [API](../api/activities.md) · [问卷指南](../guides/surveys.md) |
-| `events` | 活动壳 / 重大活动宿主（明信片互寄） | 惰性流转（`lifecycle.touch`）、到点自动关闭、形态模块 `module_key`；通用活动 CRUD 已下线 | [API](../api/postcard.md) |
+| `events` | 活动壳 / 重大活动宿主（明信片互寄、跑操点歌） | 惰性流转（`lifecycle.touch`）、到点自动关闭、形态模块 `module_key`；通用活动 CRUD 已下线 | [明信片 API](../api/postcard.md) · [点歌 API](../api/songrequest.md) |
 | `tasks` | 任务 | 状态机（`lifecycle.py`） | [API](../api/tasks.md) |
 | `tutorials` | 教程文章 | 收藏 | [API](../api/tutorials.md) |
 | `messaging` | 评论、私信、通知、横幅、禁言 | 评论区三态、WebSocket 推送 | [API](../api/messaging.md) |
@@ -179,7 +183,14 @@ ContentTarget(kind="news", object_id=42)   # 新闻 #42 的锚点
 - 页面 `/#/security`：登录方式（密码 / 邮箱 / 安全问题 / 通行密钥 / 滚动密钥 / 恢复代码）、设备列表、登录记录与城市地图。
 - **设备信任只由二次验证写入**（`AccountDevice.trusted_at`）：陌生设备登录先返回 202 + 挑战（TOTP / 邮箱码 / 安全问题 / 恢复代码），通过后才建立会话；没有任何 2FA 的账号本次豁免（`must_bind_2fa`），设备保持陌生。`LOGIN_CHALLENGE=0` 可应急关闭挑战。
 - 登录事件（`LoginEvent`）记录成功 / 失败 / 被限流 / 待验证；位置由离线 ip2region 解析到**城市级**，地图 key 走构建期 `AMAP_KEY`，无 key 时降级文字。
-- 管理端三张只读表：登录事件、账号设备、管理端访问记录；查看行为写 `AdminAccessLog` 留痕。
+- 管理端三张只读表：登录事件、账号设备、风控封禁；账号设备支持「封禁该设备」（立即下线、禁止再登录），风控封禁支持解封 / 候选转正式。原「管理端访问记录」与「彻底删除审计」表已于 2026-12-04 移除。
+
+### 风控封禁（`accounts/risk.py`）
+
+- 中间件 `RiskGuardMiddleware` 按三条规则计分：**R1** 扫描器路径（10 分钟 3 次）、**R2** 404 洪水（5 分钟 20 次 / 1 小时 60 次，且 404 占比 ≥80%、样本 ≥20）、**R3** 登录撞库（15 分钟内失败 ≥10 次且覆盖 ≥5 个不同用户名）。默认即拦，`RISK_BAN=0` 是唯一总闸；R2 可在「频控策略」里单独关。
+- 封禁粒度 IPv4 `/32`、IPv6 `/64`；`/auth/` `/admin/` `/static/` `/media/` `/legacy/` 永远放行，登录用户不参与计分（误封自愈路径）；缓存故障一律放行。
+- 台账 `RiskBan` 只回答「谁、什么时候、因为什么、封多久、谁解的」；生效状态在缓存里，解封必须走后台动作或 `manage.py lift_ban`（两者都会清缓存）。
+- 浏览器导航的 429 由 `ThrottleHTMLMiddleware` 换成说明页；SPA / API 仍拿 JSON。
 
 ### 审核轴（正交）
 

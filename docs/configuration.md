@@ -31,6 +31,8 @@
 | `REDIS_URL` | 缓存 + Channels 频道层一并切到 Redis；多 worker 的前置条件 | 否 | 留空 = v1 行为（内存通道层、本地缓存、单 worker） |
 | `GUNICORN_WORKERS` | ASGI worker 进程数 | 否 | `1`；**只有配了 `REDIS_URL` 才允许 >1** |
 | `NOTIFICATIONS_DELIVERY_ASYNC` | 通知外发投递模式：默认异步（进程内队列 + 守护线程；失败退避自动重试）；`=0` 回退旧同步投递 | 否 | 留空 = 异步（默认）。示例 `NOTIFICATIONS_DELIVERY_ASYNC=0` |
+| `RISK_BAN` | 风控封禁总开关（ADR-0053）：默认 `1` 即拦；`0` 应急一键停用（中间件整体跳过，一个请求都不判） | 否 | `1`。线上异常时临时置 `0`，需重建容器生效 |
+| `ADMIN_ALLOWED_IPS` | `/admin/` 的 IP 白名单（issue #382）：逗号分隔；非白名单来源一律 404 | 否 | 空 = 不限制（行为零变化）。示例 `8.153.145.175,10.0.0.8` |
 | `CLUB_DATA_DIR` | 统一数据根：媒体等持久数据的存放位置（`MEDIA_ROOT` / `PRIVATE_MEDIA_ROOT` 由它派生） | 否 | 空 = 安装目录（历史布局，行为不变）；示例 `<安装目录>/data`。见[统一数据根](operations/data-root.md) |
 
 注意事项：
@@ -53,8 +55,10 @@
 | `LOGIN_CHALLENGE` | `config/settings.py` | 陌生设备二次验证开关；`=0` 关闭挑战（设备与登录事件照常记录，应急回滚用）。默认开启；`manage.py test` 下自动关闭 |
 | `IP2REGION_DB` | `config/settings.py` | 离线 IP 库路径；默认 `<项目>/data/ip2region_v4.xdb`。文件缺失 / 损坏 / 依赖缺失时静默降级为只记 IP |
 | `AMAP_KEY` | `frontend/webpack.config.js`（**构建期**） | 高德地图 JS API key；`AMAP_KEY=… npm run build` 经 `DefinePlugin` 注入。未设置时登录记录页降级为城市文字 |
-| `SITE_ENV` | `config/settings.py` | 环境标识，`production`（缺省）/ `test`；`test` 时前端顶部显示 **TEST 横幅**，并经 `GET /version/` 的 `environment` 字段下发。不要写进构建期常量——生产与 test 跑同一镜像 |
+| `SITE_ENV` | `config/settings.py` | 环境标识，`production`（缺省）/ `test`；`test` 时前端顶部显示 **TEST 横幅**，并经 `GET /version/` 的 `environment` 字段下发，同时把 CSRF / session / device_token 三个 Cookie 名加上 `test_` 前缀（与同主机名下的生产隔离，issue #415）。不要写进构建期常量——生产与 test 跑同一镜像 |
 | `TEST_BASIC_AUTH_USER` / `TEST_BASIC_AUTH_PASSWORD` | `common/middleware.py: BasicAuthGateMiddleware` | test 环境整站 HTTP Basic 凭据；**两项都配置才启用**，生产不配即 no-op（只配一半也按未启用）。`/healthz/` 豁免。凭据只放服务器 `/opt/club-test/.env` |
+| `SURVEY_UPLOAD_DEVICE_DAILY_BYTES` | `config/settings.py` | 问卷附件上传的**单设备**滚动 24h 字节配额，默认 `20971520`（20MB）；与全局 `survey_upload_daily_bytes`、IP 配额同时生效（issue #381） |
+| `SURVEY_UPLOAD_IP_DAILY_BYTES` | `config/settings.py` | 问卷附件上传的**单 IP** 滚动 24h 字节配额，默认 `104857600`（100MB） |
 
 ## 二、Django settings（`config/settings.py`）
 
@@ -74,6 +78,8 @@
 | `FRONTEND_URL` | 环境变量，默认 `http://localhost:3000` | 拼邮件链接用 |
 | `REMEMBER_LOGIN_SECONDS` | `30 * 24 * 3600` | 勾选「记住登录」时的会话有效期；不勾由登录视图 `set_expiry(0)` 转为浏览器会话 cookie |
 | `LOGIN_CHALLENGE_ENABLED` | `LOGIN_CHALLENGE != "0"` 且非 `manage.py test` | 陌生设备二次验证挑战总开关 |
+| `RISK_BAN_ENABLED` | `RISK_BAN != "0"` 且非 `manage.py test` | 风控封禁总开关；默认开启，`0` 应急停用（ADR-0053） |
+| `ADMIN_ALLOWED_IPS` | 逗号分隔的 IP 列表，空 = 不限制 | `/admin/` 来源白名单；非白名单一律 404（issue #382） |
 | `IP2REGION_DB` | 环境变量，默认 `BASE_DIR / "data" / "ip2region_v4.xdb"` | 离线 IP 库（约 11 MB，不入 git）；缺失时只记 IP |
 | `LANGUAGE_CODE` / `TIME_ZONE` | `zh-hans` / `UTC` | `USE_I18N = True`，`USE_TZ = True` |
 
@@ -94,6 +100,8 @@ news, reviews, tutorials, recruitment, attachments, rest_framework_tus
 |---|---|
 | `common.middleware.BasicAuthGateMiddleware` | test 环境整站 HTTP Basic 闸门；只在 `TEST_BASIC_AUTH_USER` / `TEST_BASIC_AUTH_PASSWORD` 都配置时启用，生产 no-op；`/healthz/` 豁免。放在最前，连维护页 / 静态 / 媒体一起挡 |
 | `common.middleware.MaintenanceModeMiddleware` | 维护旗标 `run/MAINTENANCE` 存在时返回 503 HTML；不碰 DB / session，**必须**先于 Session/CSRF/Tus |
+| `common.middleware.AdminIPAllowlistMiddleware` | `/admin/` 的 IP 白名单（`ADMIN_ALLOWED_IPS`，issue #382）：留空 no-op；配置后非白名单来源一律 404；只拦 `/admin`，SPA / API / 静态不受影响 |
+| `common.middleware.ThrottleHTMLMiddleware` | 浏览器导航（`Accept: text/html`）拿到 429 时换成一张说明页；SPA / API 仍是 JSON 契约 |
 | `django.middleware.security.SecurityMiddleware` | HSTS 等安全头 |
 | `django.contrib.sessions.middleware.SessionMiddleware` | Session 认证基础 |
 | `corsheaders.middleware.CorsMiddleware` | 见 2.4 |
@@ -106,8 +114,10 @@ news, reviews, tutorials, recruitment, attachments, rest_framework_tus
 | `django.contrib.messages.middleware.MessageMiddleware` | |
 | `django.middleware.clickjacking.XFrameOptionsMiddleware` | |
 | `accounts.middleware.DeviceTokenMiddleware` | 统一设备令牌（`device_token`，ADR-0047）：请求阶段挂 `request.device_token`、响应阶段种 HttpOnly Cookie；须早于 `MultiDeviceSessionMiddleware`（后者读它） |
+| `accounts.middleware.RiskGuardMiddleware` | 风控封禁（ADR-0053）：在设备令牌之后、多端会话之前；按 R1/R2/R3 命中即封，`/auth/` `/admin/` `/static/` `/media/` `/legacy/` 豁免，登录用户不计分 |
 | `accounts.middleware.MultiDeviceSessionMiddleware` | 多端登录（最多 3 台设备，ADR-0028）；内容协商：浏览器导航给 HTML 下线页，SPA/API 给 JSON 契约 |
 | `accounts.middleware.LoginThrottleMiddleware` | 登录失败限流（额度来自站点策略） |
+| `accounts.middleware.ApiLoginRedirectMiddleware` | 只把「Location 指向 `LOGIN_URL`」的 302 改写为 401 JSON `{"error":"未登录。","login_required":true}`；其余重定向保持原样（issue #416） |
 | `attachments.middleware.TusHeaderValidationMiddleware` | tus 数字头格式闸门：`Upload-Length` / `Upload-Offset` 必须是非负十进制整数（≤20 位），畸形值直接 400；**必须早于 `TusMiddleware`**（后者裸 `int()`，畸形值即 500，审计 #273） |
 | `rest_framework_tus.middleware.TusMiddleware` | 解析 `Tus-*` / `Upload-*` 请求头到 `request` 属性 |
 
@@ -180,7 +190,7 @@ news, reviews, tutorials, recruitment, attachments, rest_framework_tus
 
 ## 三、运行时站点策略（四张领域表）
 
-B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy`（认证策略）/ `RateLimitPolicy`（频控策略）/ `UploadPolicy`（上传策略）/ `ContentPolicy`（内容策略），各自在 Django admin 有独立页面（[ADR-0046](adr/0046-site-settings-split.md)）；任一表 `save()` 都会失效缓存键 `common.site_policy`。`UpdaterPolicy` 已于 2026-11-21 随更新器删除（迁移 `common/0023`）。调用方一律经 `common/policy.py::get_policy()` 读同一个快照（字段语义不变），**不查模型**；无行 / DB 不可用时回退代码内默认值。`GET /site-policy/` 只下发**显式 allowlist 的公开子集** + Turnstile 公开字段（审计 #274：不再是 `asdict` 全量导出，运维参数与各条限流阈值不匿名公开）。
+B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy`（认证策略）/ `RateLimitPolicy`（频控策略）/ `UploadPolicy`（上传策略）/ `ContentPolicy`（内容策略），各自在 Django admin 有独立页面（[ADR-0046](adr/0046-site-settings-split.md)）；任一表 `save()` 都会失效缓存键 `common.site_policy`。`UpdaterPolicy` 已于 2026-11-21 随更新器删除（迁移 `common/0023`）。调用方一律经 `common/policy.py::get_policy()` 读同一个快照（字段语义不变），**不查模型**；无行 / DB 不可用时回退代码内默认值。**快照缓存无 TTL**：`get_policy()` 检测到缓存里的字段集与当前 `SitePolicy` 不一致（发版增删字段后）会自动重建，不需要手工清 Redis（2026-12-06 起；此前旧快照会让读新字段的调用方 `AttributeError`）。`GET /site-policy/` 只下发**显式 allowlist 的公开子集** + Turnstile 公开字段（审计 #274：不再是 `asdict` 全量导出，运维参数与各条限流阈值不匿名公开）。
 
 | 字段 | 默认值 | 作用 |
 |---|---|---|
@@ -212,7 +222,8 @@ B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy
 | `device_token_issue_per_ip_per_day` | `10` | 设备令牌：每 IP 每日新签发上限；超限仍签发但标 `over_limit` |
 | `new_token_burst_per_ip_per_hour` | `5` | 风控：同 IP 每小时新令牌数达到该值即标 `new_token_burst` |
 | `device_ip_hop_per_day` | `15` | 风控：同令牌每天 IP 跳变数超过该值即标 `ip_hop` |
-| `device_risk_enforce_enabled` | `False` | 风控拦截总开关；关闭时只记录不拦 |
+| `device_risk_enforce_enabled` | ~~已删除~~ | 2026-12-04 取消影子期后删除；风控总开关改为环境变量 `RISK_BAN`（设备风险标记仍记录，仅不再是独立拦截开关） |
+| `risk_ban_r2_enabled` | `True` | R2（404 洪水）单独开关；这是三条规则里唯一可能误伤真人的，可关掉只留 R1/R3 |
 | `sync_upload_max_bytes` | `52428800`（50MB） | 同步上传单文件上限 |
 | `tus_media_max_bytes` | `524288000`（500MB） | tus 图 / 视频上限 |
 | `survey_upload_daily_bytes` | `209715200`（200MB） | 问卷文件题上传的全局每日字节配额（24h 内台账求和；防匿名端点写满磁盘） |

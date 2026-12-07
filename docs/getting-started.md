@@ -18,7 +18,7 @@
 | 数据库 | SQLite 缺省（`db.sqlite3`）；可选 PostgreSQL（`DB_ENGINE=postgresql`） | `config/settings.py` |
 | 实时推送 | Django Channels（缺省 `InMemoryChannelLayer`；配 `REDIS_URL` 用 Redis 频道层） | `config/asgi.py` |
 | 前端路由 | hash 路由（应用内 URL 形如 `/#/route`） | `frontend/src/App.tsx` |
-| 生产运行 | Nginx + Docker 容器 `club-app`（容器内 Gunicorn `UvicornWorker`，worker 数由 `GUNICORN_WORKERS` 控制，默认 1；未配 `REDIS_URL` 时不得 >1） | `Dockerfile` / `docker/entrypoint.sh` / `start.sh` |
+| 生产运行 | Nginx + Docker 容器 `club-app`（容器内 Gunicorn `UvicornWorker`，worker 数由 `GUNICORN_WORKERS` 控制，默认 1；未配 `REDIS_URL` 时不得 >1） | `Dockerfile` / `scripts/entrypoint.sh` / `start.sh` |
 
 后端运行时依赖（`pyproject.toml`）：`django`、`djangorestframework`、`django-cors-headers`、`django-filter`、`channels[daphne]`、`drf-tus`、`bleach`、`pillow`、`python-dotenv`、`gunicorn`、`uvicorn[standard]`。
 前端运行时依赖（`frontend/package.json`）：`react` 19、`react-router-dom` 7、Tiptap 3、SurveyJS 3（`survey-core` / `survey-react-ui` / `survey-creator-*` / `survey-analytics`）、`chart.js`、`frappe-gantt`、`docx-preview`、`mammoth`、`lowlight`、`tus-js-client`、`l2d`。

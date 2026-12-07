@@ -49,6 +49,7 @@
 | 新闻 | [news](api/news.md) | 审核系统 | [reviews](api/reviews.md) |
 | 活动 | [activities](api/activities.md) | 招聘与加入 | [recruitment](api/recruitment.md) |
 | 明信片互寄 | [postcard](api/postcard.md) | 考试看板 | [exam-board](api/exam-board.md) |
+| 跑操点歌 | [songrequest](api/songrequest.md) | 活动壳（内部） | [events](api/events.md) |
 | 任务 | [tasks](api/tasks.md) | 关于页 | [about](api/about.md) |
 | 教程 | [tutorials](api/tutorials.md) | 公共（站点策略） | [common](api/common.md) |
 | 附件与上传 | [attachments](api/attachments.md) | 全站弹窗公告 | [announcements](api/announcements.md) |
@@ -63,6 +64,7 @@
 - [审核系统](guides/moderation.md) —— 六张桌与处理流程
 - [问卷系统](guides/surveys.md) —— SurveyJS 问卷与作答规则
 - [明信片互寄](guides/postcard.md) —— 登记 / 登记码 / AI 审核 / 复核 / 签收 / 多届
+- [跑操点歌](guides/song-request.md) —— 学生投稿 / AI 初审 / 教师审核 / 班级轮换 / 广播台
 - [旧浏览器精简版](guides/legacy-readonly.md) —— `/legacy/` 只读页面的范围、响应头与维护约束
 
 ### 运维

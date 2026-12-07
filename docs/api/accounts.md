@@ -151,7 +151,7 @@
 | email | string | 否 | 提供则建 `email` 通道 `pending`（`identifier`=待认证地址，归一化小写）并发认证信；**后缀须在白名单内**（[ADR-0023](../adr/0023-email-domain-allowlist.md)） |
 | real_name | string | 是 | 真实姓名，写入 `AccountIdentity.real_name`（不公开展示） |
 | identity | string | 是 | 身份，写入 `AccountIdentity.identity`；∈ `student` / `external` / `graduate` / `parent` / `teacher` |
-| card_no | string | 否 | **校牌号**（≤20 字符）。仅 `student` / `graduate` 登记，其余身份传了也忽略；先存 `AccountIdentity.pending_card_no`（待绑定暂存；绑定后以名册行 `MemberIdentity.card_no` 为准）。见下方「校牌号与自动绑定」 |
+| card_no | string | 否 | **校牌号**（≤20 字符）。仅 `student` / `graduate` 登记，其余身份传了也忽略；先存 `AccountIdentity.pending_card_no`（待绑定暂存；绑定后以名册行 `MemberIdentity.card_no` 为准）。见下方「校牌号」 |
 | department | string | 否 | **教师部门**（`moral` 德育处 / `sports` 体育组）。仅 `teacher` 登记，其余身份传了也忽略；写入 `AccountIdentity.department`。可选，非法值 400「请选择有效部门」 |
 | turnstile_token | string | 条件 | Turnstile 启用时必填 |
 
@@ -163,7 +163,7 @@
 
 `User.email` 保持空（待认证邮箱住通道 `identifier`，认证通过才晋升）；未提供邮箱或认证通道关闭时 `message` 为 `"注册成功。"` 且不建通道。**注册成功即建立登录会话（自动登录）**；若名册存在姓名匹配的未绑定行，前端随后进入社员身份认领阶段（可跳过，见 `/auth/member/`）。
 
-**校牌号与自动绑定**（2026-10-23）：带 `card_no` 注册时，若名册中存在**姓名（归一）+ 校牌号（归一：去空白、大小写不敏感）都一致**且未绑定的**唯一**一行 → 直接绑定（`bind_method=register`），前端无需再走手机号后四位。没命中（名册未导入 / 校牌号不同 / 同名多行）**不报错**：校牌号先存 `AccountIdentity.pending_card_no`（待绑定暂存），名册导入或「重新运行自动匹配」时按姓名写回名册行（`sync_card_numbers`）；**名册是唯一权威**——写进名册后暂存即清空，名册已有值时以名册为准。
+**校牌号（2026-12 起不再自动绑定）**：带 `card_no` 注册时只做两件事：① 参与注册查重（姓名 + 校牌号同时一致视为同一账号，见下）；② 存入 `AccountIdentity.pending_card_no` 等待后续处理。**不会**再按「姓名 + 校牌号」自动绑定社员名册（issue #378，防止同名同姓或校牌号填错时冒领他人身份）。绑定名册只有两条路：注册后的**自助认领**（手机号后四位，见 `/auth/member/`）或管理员在后台手动绑定；名册导入时的姓名匹配与写回 `sync_card_numbers` 仍保留，名册始终是唯一权威。
 
 **注册查重（2026-10，2026-10-24 调整）**：以下任一命中即视为同一账号，返回 `409`：
 
@@ -214,7 +214,8 @@
       "can_edit_about": false, "can_manage_panoramas": false, "can_manage_exam": false, "can_review_content": false,
       "can_review_identity": false, "can_force_publish": false, "can_manage_comment_thread": false, "can_mute_user": false,
       "can_manage_announcement": false, "can_manage_announcements": false, "can_review_password_reset": false,
-      "can_manage_events": false, "can_manage_postcard": false, "can_review_postcard": false
+      "can_manage_events": false, "can_manage_postcard": false, "can_review_postcard": false,
+      "can_manage_songrequest": false, "can_review_songrequest": false, "can_broadcast_songrequest": false
     }},
   "must_change_password": false,
   "role": {"label": "用户", "variant": "user"},
@@ -246,6 +247,8 @@
 | can_manage_announcement | `messaging.manage_announcement` | can_manage_announcements | `announcements.manage_announcements` |
 | can_review_password_reset | `accounts.review_password_reset` | can_manage_events | `events.manage_events`（通用模块已下线） |
 | can_manage_postcard | `events.manage_postcard` | can_review_postcard | `events.review_postcard` 或 `events.manage_postcard` 或超管 |
+| can_manage_songrequest | `events.manage_songrequest` | can_review_songrequest | `events.review_songrequest` 或 `events.manage_songrequest` 或超管 |
+| can_broadcast_songrequest | `events.broadcast_songrequest` 或 `events.manage_songrequest` 或超管 | | |
 
 ### 更新资料 / 修改密码
 
@@ -261,7 +264,7 @@
 | real_name | string | 否 | 真实姓名（≤100 字符）。空值可补录；已有值时**每个自然年**只能自助改一次（按 `Asia/Shanghai` 划年；注册时填的不占当年机会）。锁定期间提交新值 → 400 |
 | card_no | string | 否 | **校牌号**（≤20 字符）。仅在校生 / 毕业生、且当前为空时可从空补录一次；已绑定名册时以名册为准（`card_no_locked_reason=member`），要更正联系管理员 |
 
-姓名或校牌号有变化时会尝试按「姓名 + 校牌号」唯一命中名册、自动绑定社员身份（与注册同一口径，不按姓名单独绑定）。**错误**：400 `{"error": "真实姓名不能为空"}` / `{"error": "真实姓名每个自然年只能修改一次，YYYY-MM-DD 后可再次修改"}` / `{"error": "校牌号已登记，如需更正请联系管理员"}` / `{"error": "校牌号以社员名册为准，如需更正请联系管理员"}` / `{"error": "当前身份无需登记校牌号"}`。
+姓名或校牌号有变化时只更新本人资料（校牌号存待绑暂存），**不会**按「姓名 + 校牌号」自动绑定名册（2026-12 起，issue #378）；绑定走自助认领或管理员手动。**错误**：400 `{"error": "真实姓名不能为空"}` / `{"error": "真实姓名每个自然年只能修改一次，YYYY-MM-DD 后可再次修改"}` / `{"error": "校牌号已登记，如需更正请联系管理员"}` / `{"error": "校牌号以社员名册为准，如需更正请联系管理员"}` / `{"error": "当前身份无需登记校牌号"}`。
 
 通知订阅（站内 / 邮件等通道开关）已迁至通知框架：见 `/messaging/notification-preferences/`（详见 messaging.md）。**错误**：400 `{"error": "头像文件不能超过 2MB"}`、`{"error": "仅支持 JPG、PNG、GIF、WebP 格式"}` 或表单校验消息。
 
@@ -285,7 +288,7 @@
 
 注销语义见 [ADR-0027](../adr/0027-account-deletion.md)：`User` / `Profile` 行保留（`AccountLifecycle.deleted_at` 标记），邮箱、头像、身份证明材料、验证通道、登录设备、通知与安全验证残留删除；真实姓名、账号唯一编码与社员编号（`MemberIdentity`）保留。
 
-> 管理员另有**强制彻底删除**（物理删除 `User` 行，可选保留内容匿名化 / 连内容一起删，并写 `AccountDeletionLog` 审计）——那是 Django 后台动作与管理命令，不是本端点：见[管理后台指南](../operations/admin-guide.md)与[部署与运维](../operations/deployment.md)。
+> 管理员另有**强制彻底删除**（物理删除 `User` 行，可选保留内容匿名化 / 连内容一起删，并写结构化日志 `hard_delete`，不再落审计表）——那是 Django 后台动作与管理命令，不是本端点：见[管理后台指南](../operations/admin-guide.md)与[部署与运维](../operations/deployment.md)。
 
 > 前端（`AccountDeletionPanel`）在表单填对后**不会直接调本端点**：先弹一次二次确认弹窗，点「确认注销」才发请求；取消 / Esc / 点遮罩都不发。这是纯前端防误触，后端的三重校验不变。
 
@@ -617,7 +620,7 @@
 }
 ```
 
-仅 `is_active=True` 用户；按 `username, id` 排序。
+仅 `is_active=True` 用户；按 `username, id` 排序。**用户名脱敏（issue #379）**：用户名常形如「学号 + 姓名」，非管理员视角会去掉开头的 4–12 位学号段（如 `20260123 张三` → `张三`），管理员仍看完整用户名（后台处置需要）。
 
 ### 他人主页资料
 
@@ -641,14 +644,15 @@
                   "can_edit_about": false, "can_manage_panoramas": false, "can_manage_exam": false, "can_review_content": false,
                   "can_review_identity": false, "can_force_publish": false, "can_manage_comment_thread": false, "can_mute_user": false,
                   "can_manage_announcement": false, "can_manage_announcements": false,
-                  "can_review_password_reset": false, "can_manage_postcard": false, "can_review_postcard": false},
+                  "can_review_password_reset": false, "can_manage_postcard": false, "can_review_postcard": false,
+                  "can_manage_songrequest": false, "can_review_songrequest": false, "can_broadcast_songrequest": false},
   "groups": ["信息组"]
 }
 ```
 
 字段可见性（`accounts/visibility.py`）：
 
-- 公开（始终输出）：`user.id` / `username` / `date_joined`、`profile.avatar` / `nickname` / `bio`、`role`、`viewer`。`viewer.is_member` 表示**被查看者**是否绑定社员名册（所有查看者可见，前端据此显示社员徽标）。
+- 公开（始终输出）：`user.id` / `username` / `date_joined`、`profile.avatar` / `nickname` / `bio`、`role`、`viewer`。`viewer.is_member` 表示**被查看者**是否绑定社员名册（所有查看者可见，前端据此显示社员徽标）。**对外徽章（issue #379）**：非本人且非管理员视角下，`admin` / `superadmin` 一律回落为「用户」；只有管理员视角（超管或持 `news.manage_news`）才看到超级管理员显示为「管理员」（ADR-0042）。
 - ★ 私密（仅本人，`can_see_private`）：`user.email`、`profile.birthday`、`profile.gender`。
 - ★ 敏感（本人或管理员视角，`can_see_sensitive`）：`permissions`、`groups`（组名列表）。管理员视角 = 超管或持 `news.manage_news`。
 
@@ -708,7 +712,7 @@
 | 社员（已绑定名册行）/ 认证教师 / 管理员 / 超级管理员 | 不限 |
 
 - `GET /auth/member/lookup/`：只读额度，不计次。`{"quota": {"limit": 3, "used": 1, "remaining": 2, "reset_at": "2026-10-29T02:00:00+00:00", "window_hours": 24}}`；`limit=null` 表示不限。
-- `POST /auth/member/lookup/`：JSON `{"q": "张三"}`（完整真实姓名）或 `{"q": "26010201"}`（8 位社员编号）。**先扣额度再查**，未命中同样计数（防遍历）；结果与扫码页同源同形：
+- `POST /auth/member/lookup/`：JSON `{"q": "张三"}`（完整真实姓名）或 `{"q": "26010201"}`（8 位社员编号）。**先扣额度再查**，未命中同样计数（防遍历）；结果与扫码页同源同形。**识别码分级（issue #379）**：姓名 / 裸码查询只有**已认证**查询者拿到完整 `code`，匿名 / 未认证一律脱敏为 `"******01"`（只留末 2 位）；12 位签名载荷本身即持码人出示，仍返回完整码。
 
 ```json
 {"found": true, "results": [{"name": "张三", "cohort": 1, "code": "26010201", "status": "active", "avatar": null}], "quota": {"limit": 3, "used": 1, "remaining": 2, "reset_at": "2026-10-29T02:00:00+00:00", "window_hours": 24}}

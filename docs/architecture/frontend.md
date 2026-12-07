@@ -151,6 +151,9 @@ frontend/
 | `/postcard` | `PostcardPage` |  | 明信片互寄用户页（独立页；主页「重大活动」入口） |
 | `/postcard/admin` | `PostcardAdminPage` | ✅ | 明信片管理端（配置 / 条码 / AI / 复核 / 记录 / 统计 / 建议与审计） |
 | `/postcard/receive` | `PostcardReceivePage` | ✅ | 明信片签收扫码页 |
+| `/song` | `SongPage` |  | 跑操点歌学生页（投稿 / 我的投稿；主页「重大活动」入口） |
+| `/song/manage` | `SongManagePage` | ✅ | 跑操点歌教师端（配置 / 审核 / 周计划 / 统计） |
+| `/song/broadcast` | `SongBroadcastPage` | ✅ | 跑操点歌广播台（今日曲目 / 已播放 / 链接失效 / 停跑） |
 | `/tasks` | `TaskListPage` | ✅ | 任务列表（列表/时间线/甘特视图切换）；手机 UA 由 `MobileAware` 改道到对应 `/m` 页面 |
 | `/tasks/new` | `TaskFormPage` | ✅ | 新建任务（独立布局，不含全站外壳） |
 | `/tasks/:id` | `TaskDetailPage` | ✅ | 任务详情（动作按钮由 `available_actions` 驱动）；手机 UA 由 `MobileAware` 改道到对应 `/m` 页面 |
@@ -207,6 +210,7 @@ frontend/
 ### 手机版补齐与 App 壳（2026-11）
 
 - **明信片互寄**：用户页 `/#/postcard` 为独立页，主页「重大活动」与手机版首页「重大活动」直接进入（浏览器新标签页、App 壳内同窗口；没有 `/m/postcard` 专属路由，页面自身自适应）；管理端 `/#/postcard/admin`、签收 `/#/postcard/receive` 均为登录守卫页。
+- **跑操点歌**：学生 `/#/song`（公开浏览，投稿需登录 + 认证）、教师 `/#/song/manage`、广播台 `/#/song/broadcast`；后两者为登录守卫页，按 `permissions.can_manage_songrequest` / `can_review_songrequest` / `can_broadcast_songrequest` 显隐入口。首页「重大活动」栏直接进入 `/#/song`。
 - **按 UA 切换版式（不跳转）**：社员查询 `/v`（含 `?q=` 深链接，落地自动查一次）与意见反馈 `/feedback` 直接渲染手机版版式，结果卡与扫码校验页同源。
 - **「我的」精简**：别处能到达的入口不重复列——任务 / 待办 / 社员查询走首页九宫格，全景图走「关于我们」，登录设备 / 注销账号收进「个人资料」；「我的」只留通知、私信、个人资料、意见反馈、课表、关于我们，加上按权限出现的审核台 / 考试日程编辑 / 后台管理。
 - **考试看板**：`/exam` 手机端不呈现看板本体（按教室大屏设计）；持 `can_manage_exam` 的账号从「我的 → 工作 → 考试日程编辑」进入纯编辑面板（`is-mobile-edit`：抽屉改文档流、科目表横向滚动），其他账号显示「请用大屏打开」。看板偏好（看板娘 / 提示音 / 语音播报）自 2026-11 起**默认全关**；`examBoard/prefs.ts` 版本升到 v3，旧 v2 记录统一按「未选择」一次性落成关闭。
@@ -237,6 +241,7 @@ URL 查询参数约定（hash 部分之后）：tab 状态用查询参数（如 
 | `api/tasks.ts` | `/tasks` | 任务 CRUD、认领/审批/完成/指派等动作、标签 |
 | `api/activities.ts` | `/activities` | 活动 CRUD、生命周期动作、问卷 schema、征集/展品 |
 | `api/postcard.ts` / `api/postcardAdmin.ts` | `/events/postcard` | 公开侧：门户 / 登记 / 查询 / 历史；管理侧：配置 / 条码 / AI / 复核 / 记录 / 统计 / 签收 |
+| `api/song.ts` | `/events/song` | 学生：portal / profile / 投稿 / 撤回 / 复核 / 歌单；教师：配置 / 审核 / 周计划 / 重抽 / 统计；广播：今日 / 播放动作 / 停跑 |
 | `api/messaging.ts` | `/messaging` | 私信会话、通知、评论线程、未读数、横幅公告 |
 | `api/reviews.ts` / `api/feedback.ts` / `api/reports.ts` | `/reviews` | 发布审核、意见反馈、举报案 |
 | `api/identityReviews.ts` | `/auth` | 身份审核（预约认证、证明投递） |

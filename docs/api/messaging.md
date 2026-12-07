@@ -270,7 +270,7 @@
 
 `payload` 为 JSON 对象，字段随类别不同（见下表）；`actor_id` / `actor_username` 在系统自动事件（如禁言到期）中缺省。落库时按收件人订阅偏好（`/messaging/notification-preferences/`）投递外发通道（如邮件）：默认**异步**（进程内队列 + 守护线程，失败按退避重试至多 5 次、超限落 `failed` 留痕，不影响站内通知；重启残漏由周期扫描补投）；`NOTIFICATIONS_DELIVERY_ASYNC=0` 可回退旧同步投递。见 [ADR-0024](../adr/0024-async-notification-delivery.md)。
 
-**未读聚合（同一事项只提示一次）**：通知源可声明**聚合键**（``源:事件:事项``，实现见 `messaging/notifications/registry.py`）。同一聚合键在**未读**期间只保留一条通知：后续同事项不新建行，只并入既有那条（`payload.count` 累加、`last_at` 刷新），并再推一次 `notification` 事件（前端据此刷新列表与徽标）；**被读掉之后**下一条同事项才重新通知。聚合命中的不重复外发（邮件等）——“一个未读事项 = 至多一封邮件”。目前私信（`dm:new_message:<会话 id>`）与明信片待复核（`<event_id>:<reg_code>`）声明了聚合键，其余源每条事件各自一条通知。
+**未读聚合（同一事项只提示一次）**：通知源可声明**聚合键**（``源:事件:事项``，实现见 `messaging/notifications/registry.py`）。同一聚合键在**未读**期间只保留一条通知：后续同事项不新建行，只并入既有那条（`payload.count` 累加、`last_at` 刷新），并再推一次 `notification` 事件（前端据此刷新列表与徽标）；**被读掉之后**下一条同事项才重新通知。聚合命中的不重复外发（邮件等）——“一个未读事项 = 至多一封邮件”。目前私信（`dm:new_message:<会话 id>`）、明信片待复核（`<event_id>:<reg_code>`）与跑操点歌（`submission:<投稿 id>`）声明了聚合键，其余源每条事件各自一条通知。
 
 | category | event | 触发 | payload（公共字段之外）|
 |---|---|---|---|
@@ -283,6 +283,7 @@
 | `review` | `postcard_submitted` | 新明信片登记待人工复核（按 `events.review_postcard` 动态投递，`manage_postcard` 一并收信）| `type`=`postcard`、`id`、`title`、`group`、`url`=`/reviews?kind=postcard` |
 | `review` | `closed` | 署名意见反馈了结 | `type` = `feedback`、`id`、`url`（有 note 时附 `reason`）|
 | `discipline` | `muted` / `mute_lifted` / `mute_expired` | 全站禁言授予 / 解除 / 到期惰性解除 | `mute_id`（`muted` 另附 `reason`、`ends_at`）|
+| `songrequest` | `submitted` / `ai_rejected` / `approved` / `rejected` / `played` / `invalid` | 跑操点歌：进入人工审核队列（`submitted` 按 `events.review_songrequest` 动态投递，`manage_songrequest` 一并收信）或学生投稿状态变化 | `type`（`song` / `song_submission`）、`id`、`title`、`url`（`/song` 或 `/song/manage`）、`group`（同一投稿的未读通知按事件聚合）；打回附 `note`，播放附 `date` |
 
 ### 通知未读数
 `GET /messaging/notifications/unread_count/`

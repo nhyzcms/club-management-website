@@ -137,12 +137,15 @@
 | `accounts.review_password_reset` | 密码重置申请：批准（重置为一次性随机临时密码 + 强制改密 + 吊销会话）/ 驳回 | `can_review_password_reset` |
 | `events.review_postcard` | 明信片复核 / 签收（`manage_postcard` 隐含复核） | `can_review_postcard` |
 | `events.manage_postcard` | 明信片配置 / 条码 / 记录 / 导出 / 统计 / AI / 海报导入 | `can_manage_postcard` |
+| `events.review_songrequest` | 跑操点歌人工审核（`manage_songrequest` 隐含审核） | `can_review_songrequest` |
+| `events.manage_songrequest` | 跑操点歌配置 / 规则 / 周计划 / 统计 | `can_manage_songrequest` |
+| `events.broadcast_songrequest` | 跑操点歌广播台播放操作（`manage_songrequest` 隐含广播） | `can_broadcast_songrequest` |
 
 **分配思路**（默认偏粗，ADR-0005 决策 5）：
 
 - **审核与免审正交、可分别分配**：A 只会审、B 会审+免审、C 只免审——三种组合都成立。`moderate` 默认随「社长」组播种；`force_publish` **不**默认授予任何人。
 - **反馈与举报的持有者现实中可以不同**，所以是独立权限；关闭反馈不另拆 approve 权限（持有者不会不同）。
-- **六桌按对应 `can_*` 显隐**：`/reviews` 顶部只出现你有权限的桌；六桌全无权限时页面直接给「你没有审核权限。」前端入口（用户菜单「审核队列」）也按同一组布尔显隐。
+- **六桌按对应 `can_*` 显隐**：`/reviews` 顶部只出现你有权限的桌；六桌全无权限时页面直接给「你没有审核权限。」前端入口（用户菜单「审核队列」）也按同一组布尔显隐。**跑操点歌的人工审核不在审核台**，在 `/#/song/manage` 的「审核」分区（它审的是歌曲文本元数据，不是内容发布）。
 - **`handle_report` 足够处理举报**：成立处置**不要求**操作者同时持 `reviews.moderate` / `messaging.manage_comment_thread` / `reviews.mute_user`（ADR-0017 决策 4）——处理举报的人与发稿审核 / 禁言的人可以不是同一批，再查会卡住默认处置。
 - **但举报轴有两条职责分离边界**（审计 #277）：① 举报人**不能处理自己提交的举报**（`uphold` / `dismiss` 都拒，400「不能处理自己提交的举报」）——否则「自己立案 → 自己成立」一条权限就能处罚任何人，与审核轴「不能批准自己创建的内容」、身份轴「不能停用自己」同一条原则；② 禁言**不能落在超管或持有 `handle_report` 的账号**上——同级之间不能互相处罚。
 

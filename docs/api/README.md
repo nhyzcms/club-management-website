@@ -11,6 +11,7 @@
 - 接口采用**浏览器会话认证**（DRF `SessionAuthentication`）：登录成功后以 `sessionid` cookie 维持会话，跨源调用需携带凭据（`credentials: include`）。
 - 全局默认权限为「登录」；公开接口在各视图上显式放开（如新闻、教程、关于页的读取）。
 - 部分能力额外要求「身份已认证」或持有具体权限（`has_perm`），各模块文档逐端点注明。
+- **未登录的 XHR 统一 401 JSON**（issue #416）：`@login_required` 的 302 由 `accounts.middleware.ApiLoginRedirectMiddleware` 改写为 `{"error": "未登录。", "login_required": true}`；浏览器访问 `/login/?next=…` 仍 302 到 `/#/login?next=…`（登录是全局弹窗，没有独立页面）。
 
 ### CSRF
 
@@ -50,7 +51,7 @@
 | 403 | 已登录但权限不足（或 CSRF 校验失败） |
 | 404 | 资源不存在或不可见 |
 | 409 | 状态冲突；登录保护期（`login_protection`，携带 `retry_after`，单位秒） |
-| 429 | 限流：登录失败为 `login_throttled`（携带 `retry_after`，单位秒）；其他接口为 DRF 标准 `{"detail": …}` |
+| 429 | 限流：登录失败为 `login_throttled`（携带 `retry_after`，单位秒）；其他接口为 DRF 标准 `{"detail": …}`。**浏览器导航**（`Accept` 含 `text/html`）拿到 429 时返回一张 HTML 说明页（`ThrottleHTMLMiddleware`）；SPA / API 仍是 JSON |
 | 503 | 维护模式（全站，期间不触达业务） |
 
 - **公开读限流**：`/about/`、`/panorama/` 与 `/legacy/` 的读方法（`GET` / `HEAD` / `OPTIONS`）共用一份按 IP 的兜底桶（默认 300 次/分）；写方法不占读额度。超出回 `429`（标准 `detail`，不带 `reason`）。
@@ -90,6 +91,7 @@
 | 新闻 | [news](news.md) | 社团新闻，发布审核门控 |
 | 活动 | [activities](activities.md) | 众议 / 征集 / 展示 / 调研四类活动与问卷 |
 | 明信片互寄 | [postcard](postcard.md) | `events` 形态模块：登记 / AI 审核 / 复核 / 条码 / 签收 / 多届 |
+| 跑操点歌 | [songrequest](songrequest.md) | `events` 形态模块：投稿 / AI 初审 / 教师审核 / 班级轮换 / 广播台 |
 | 活动壳（内部） | [events](events.md) | 仅形态模块宿主，无通用 CRUD |
 | 任务 | [tasks](tasks.md) | 任务与标签，状态机流转 |
 | 教程 | [tutorials](tutorials.md) | 教程文章与收藏 |

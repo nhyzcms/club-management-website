@@ -23,7 +23,7 @@ Nginx
 
 关键事实（全部可在仓库中核对）：
 
-- 容器入口是 `docker/entrypoint.sh`（子命令 `web` / `web-tcp` / `migrate` / `collectstatic` / `check` / `shell`），最终 `exec` 的是 `start.sh` → `gunicorn -k uvicorn.workers.UvicornWorker --workers "${GUNICORN_WORKERS:-1}" --bind unix:/app/run/gunicorn.sock config.asgi:application`。容器以 `network_mode: host` 运行，`.env` 里的 `127.0.0.1:6432` / `127.0.0.1:6379` 不需要改。
+- 容器入口是 `scripts/entrypoint.sh`（子命令 `web` / `web-tcp` / `migrate` / `collectstatic` / `check` / `shell`），最终 `exec` 的是 `start.sh` → `gunicorn -k uvicorn.workers.UvicornWorker --workers "${GUNICORN_WORKERS:-1}" --bind unix:/app/run/gunicorn.sock config.asgi:application`。容器以 `network_mode: host` 运行，`.env` 里的 `127.0.0.1:6432` / `127.0.0.1:6379` 不需要改。
 - **worker 缺省为 1**：`CHANNEL_LAYERS` 缺省 `InMemoryChannelLayer`，不能跨进程扇出（[ADR-0015](../adr/0015-channels-without-redis.md)）。配置 `REDIS_URL`（Redis 频道层，[ADR-0021](../adr/0021-postgresql-redis-and-multiworker.md)）后可用 `GUNICORN_WORKERS` 提高；SQLite 怕多写者，生产多 worker 建议同时切 PostgreSQL。
 - WebSocket 两条：`/ws/messaging/`（须登录，推私信 / 通知 / 当前评论区）与 `/ws/exam-board/`（匿名可连，教室看板课表与题目误刊广播，[ADR-0018](../adr/0018-exam-board-batch-and-public-ws.md)）。
 - 前端 `frontend/dist/` 由 Django 的 `TEMPLATES["DIRS"]` 直接渲染，`STATICFILES_DIRS` 收集其静态资源；**没有独立的前端服务**。
@@ -251,7 +251,10 @@ sudo -u clubdeploy /opt/club/scripts/deploy.sh now <记下的 tag>  # 用同一�
 | `REDIS_URL` | 缓存 + 频道层 | 留空 = v1；配置后可用 `GUNICORN_WORKERS` >1 |
 | `GUNICORN_WORKERS` | ASGI worker 数 | 默认 `1`；**须配 `REDIS_URL`** |
 | `LOGIN_CHALLENGE` | 陌生设备二次验证开关 | 默认开启；线上异常可置 `0` 应急回滚（设备与登录事件照常记录） |
+| `RISK_BAN` | 风控封禁总开关 | 默认 `1` 即拦；线上异常可置 `0` 应急停用（中间件整体跳过）。改完需重建容器 |
+| `ADMIN_ALLOWED_IPS` | `/admin/` 来源 IP 白名单 | 留空 = 不限制；配置后只允许名单内来源，其余 404（防后台被扫描） |
 | `IP2REGION_DB` | 离线 IP 库路径 | 默认 `<安装目录>/data/ip2region_v4.xdb`；文件缺失时静默降级为只记 IP |
+| `SURVEY_UPLOAD_DEVICE_DAILY_BYTES` / `SURVEY_UPLOAD_IP_DAILY_BYTES` | 问卷附件上传的单设备 / 单 IP 日配额 | 默认 20MB / 100MB；与站点策略里的全局每日配额同时生效 |
 
 逐项默认值、派生逻辑与相关测试见[配置参考](../configuration.md)。部署相关的变量由 `deploy/docker-compose.yml` 与 `scripts/deploy.sh` 读取：`CLUB_IMAGE`（要运行的镜像 tag，`deploy.sh` 注入）、`CLUB_DEPLOY_WINDOW_START` / `CLUB_DEPLOY_WINDOW_END` / `CLUB_DEPLOY_TZ`（窗口，默认 `01:00` / `03:00` / `Asia/Shanghai`）、`CLUB_DEPLOY_KEEP_IMAGES`（默认 3）、`CLUB_DEPLOY_KEEP_DUMPS`（默认 5）、`CLUB_DEPLOY_HEALTH_TIMEOUT`（默认 90 秒）。前端构建期还可传 `AMAP_KEY` 注入高德地图 key（`AMAP_KEY=… npm run build`）；未设置时登录记录页降级为城市文字。
 
@@ -340,7 +343,18 @@ sudo docker exec club-app python manage.py hard_delete_account <用户名或id> 
 sudo docker exec club-app python manage.py hard_delete_account <用户名或id> --mode purge --reason "垃圾账号" --yes
 ```
 
-`--mode keep`（默认）保留内容并匿名化到墓碑账号；`--mode purge` 连内容一起删。`--yes` 必填，不加只预检。每次执行写 `AccountDeletionLog`（actor 记为 `cli`）；不会删除社员名册行，也不能删最后一个可用超级管理员。
+`--mode keep`（默认）保留内容并匿名化到墓碑账号；`--mode purge` 连内容一起删。`--yes` 必填，不加只预检。每次执行写一条结构化日志（`logger.warning`，检索 `hard_delete`；不再写 `AccountDeletionLog` 表）；不会删除社员名册行，也不能删最后一个可用超级管理员。
+
+风控封禁（ADR-0053）——后台「账户 → 风控封禁」之外的服务器侧应急通道，**两个入口都会清缓存**：
+
+```bash
+sudo docker exec club-app python manage.py risk_report              # 最近 7 天：请求 / 404 占比 / 扫描命中 / 封了哪些网段
+sudo docker exec club-app python manage.py risk_report --days 3     # 上线首日看 3 天
+sudo docker exec club-app python manage.py lift_ban 203.0.113.7     # 解除单个 IP（自动补 /32；IPv6 补 /64）
+sudo docker exec club-app python manage.py lift_ban all             # 解除全部
+```
+
+`RISK_BAN=0` 是应急总闸（改 `.env` 后需 `deploy.sh now <当前 tag>` 重建容器）；R2（404 洪水）可在「频控策略」里单独关掉，R1/R3 继续生效。
 
 问卷附件回收（审计 #271 起，匿名上传点落 `SurveyUpload` 台账；未被任何作答引用的孤儿文件可清，默认只预演）：
 
@@ -403,7 +417,7 @@ tag / Release / Milestone 都不会自动发生——用 `gh workflow run releas
    （job 仍报 success，避免必需检查停在 skipped）。develop 的集成验证交给预演环境（§6.7）。
 2. **Image** — 多阶段构建镜像，跑冒烟（布局守卫 / `migrate` / `/site-policy/` 返回 JSON /
    SPA 入口含 `id="root"`），推 `ghcr.io/nhyzcms/club-management-website:sha-<sha>` 与 `:latest`。
-3. **Deploy** — 通过 SSH 执行 `deploy.sh stage sha-<sha>`，**只拉镜像并登记，不切换**。
+3. **Deploy** — 通过 SSH 执行 `deploy.sh stage sha-<sha>`，**只拉镜像并登记，不切换**。`ensure_image` 对单次 pull 限时 20 分钟、最多重试 3 次（退避 15s → 30s）——GHCR 的层走 `pkg-containers.githubusercontent.com`，国内链路会中途断流，一次失败不代表镜像坏了；镜像已在本地时直接跳过网络。
 
 若这次提交正是版本发布（HEAD 带 `v*` tag），还会多一步：`ci.yml` 的 `release` job 打包
 `club-<sha>.tar.gz` + `.sha256` 并挂到该版本 Release（每个版本一份；非版本提交只留一个 90 天的 workflow artifact）。
@@ -443,6 +457,9 @@ sudo -u clubdeploy /opt/club/scripts/deploy.sh rollback
 
 `stage` / `apply` / `now` / `rollback` 都支持 `--dry-run`（只打印将执行什么）；
 `apply` 支持 `--force`（忽略「已经是这个 tag」的跳过判断）。
+**不要对 `deploy.sh` 用 `--dry-run` 当作真实预演**：它虽然不执行 migrate / 重建容器，但会照样写
+`run/applied-release`，随后真实 `now <tag>` 会误判「已在运行」而跳过部署（输出仍有「部署完成」，
+容器却没重建）。想看计划就直接读脚本或日志里的上一条真实部署。
 
 ### 6.3 窗口外想立刻上线
 
@@ -500,13 +517,18 @@ sudo journalctl -u club-deploy.timer -n 50 --no-pager      # 定时器
 `:test-<sha12>` 镜像、同步编排到服务器并部署（默认关闭，仓库变量 `TEST_ENV_ENABLED=true`
 才跑；开关顺序必须是「先合并应用层闸门 → 再建 `test-env` 分支 → 配服务器 → 最后开变量」）。
 
-**结构**：应用 + PostgreSQL + Redis **全部在独立 compose 项目 `club-test` 里**（bridge 网络，
-只发布 `52603`），不碰宿主机的 PG / pgbouncer / Redis / nginx，数据在 `/opt/club-test/`
-（`data/`、`staticfiles/`、`pgdata/`）。`DEBUG=1` 由 compose 强制；因为错误页会带 traceback
+**结构**：应用 + PostgreSQL 在独立 compose 项目 `club-test` 里（bridge 网络，只发布 `52603`），
+不碰宿主机的 PG / pgbouncer / nginx，数据在 `/opt/club-test/`（`data/`、`staticfiles/`、`pgdata/`）。
+**Redis 不再单独起容器**（2026-12-05 起）：复用宿主机同一实例的 **DB 1**（生产用 DB 0），容器经
+`host.docker.internal` 访问；宿主机 `/etc/redis.conf` 必须 `bind 127.0.0.1 172.17.0.1`，只绑回环时容器连不上。
+`DEBUG=1` 由 compose 强制；因为错误页会带 traceback
 与 settings 片段，访问控制放在应用层：整站 HTTP Basic（`common.middleware.BasicAuthGateMiddleware`，
 仅 `TEST_BASIC_AUTH_USER` / `TEST_BASIC_AUTH_PASSWORD` 都配置时启用，生产不配即 no-op），
 `/healthz/` 豁免给容器探活。凭据只在服务器 `/opt/club-test/.env`，不进仓库。
-`SITE_ENV=test` 让页面顶部常驻 **TEST 横幅**；生产页脚的版本条另有「测试环境」入口。
+Basic 首次通过后会种 30 天签名 Cookie `club_test_gate`（HttpOnly / SameSite=Lax，改 Basic 密码即失效），
+之后不再反复弹框；浏览器仍反复弹 = Cookie 没种上（看首个 200 的 `Set-Cookie`）。
+`SITE_ENV=test` 让页面顶部常驻 **TEST 横幅**，并把 `csrftoken` / `sessionid` / `device_token`
+三个 Cookie 名加 `test_` 前缀（与同主机名下的生产隔离，issue #415）；生产页脚的版本条另有「测试环境」入口。
 
 **服务器运维**（`test-env` 分支的 `deploy/test/` 是这套环境的唯一真源）：
 
