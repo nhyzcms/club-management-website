@@ -12,7 +12,6 @@ import MascotHost from "./components/mascot/MascotHost";
 import { useEmbedMode } from "./embed";
 import { api } from "./api/client";
 import { fetchSitePolicy } from "./api/sitePolicy";
-import PostcardSimHost from "./postcardSim/SimHost";
 import TestEnvBanner from "./components/TestEnvBanner";
 import { useBuildInfo } from "./hooks/useBuildInfo";
 import { isAppShell, isMobileDevice } from "./utils/device";
@@ -151,7 +150,6 @@ export default function App() {
   return (
     <HashRouter>
       <TestEnvBannerHost />
-      <PostcardSimHost />
       <LoginModalProvider>
       <SessionGuard>
       <Suspense fallback={<Loading />}>

@@ -2365,7 +2365,6 @@ class SchoolsImportTest(TestCase):
                     "base_url": "https://draft.example.com/v1",
                     "model": "draft-model",
                     "api_key": "sk-draft",
-                    "dry_run": "1",
                 },
                 format="multipart",
             )
@@ -2374,8 +2373,8 @@ class SchoolsImportTest(TestCase):
         self.assertTrue(
             urlopen.call_args[0][0].full_url.startswith("https://draft.example.com/v1")
         )
-        # 演练：不写审计，也不落库任何配置
-        self.assertFalse(PostcardAuditLog.objects.filter(action="schools_import").exists())
+        # 不落库任何配置
+        self.assertFalse(PostcardAIConfig.objects.exists())
 
     def test_parses_and_normalizes_schools(self):
         _ai_config()
@@ -2490,11 +2489,7 @@ class SchoolNumberConfigTest(TestCase):
         self.config.refresh_from_db()
         self.assertNotIn("no", self.config.destination_schools[0])
 class AITestTempParamsTest(TestCase):
-    """模拟环境用：「测试连接」可带临时参数，但绝不落库、绝不回显 key。
-
-    模拟环境（前端 `?sim=1`）的 AI 配置只存浏览器内存，要验证「这套参数能不能通」
-    就得让后端用一次性的配置去测——用户的红线是模拟不得改动正式配置。
-    """
+    """「测试连接」可带临时参数（页面填完还没保存），但绝不落库、绝不回显 key。"""
 
     def setUp(self):
         cache.clear()
@@ -2685,171 +2680,6 @@ class AdminAIModelsTest(TestCase):
         self.assertEqual(AIModelsThrottle.RATE, "120/hour")
 
 
-class AIExplainUploadTest(TestCase):
-    """模拟环境用：「让 AI 读样例」支持一次性上传（不落库、不留文件）。"""
-
-    def setUp(self):
-        cache.clear()
-        _config_event()
-        _ai_config()
-        self.client = APIClient()
-        self.client.force_authenticate(user=_admin())
-        self.url = "/events/postcard/admin/ai/explain/"
-
-    class _Resp:
-        def __init__(self, body):
-            self._body = body
-
-        def read(self):
-            return self._body
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    def test_success_returns_text_and_keeps_no_sample(self):
-        before = PostcardAISample.objects.count()
-        body = json.dumps({"choices": [{"message": {"content": "姓名写在左上角"}}]}).encode()
-        upload = SimpleUploadedFile("s.jpg", _jpeg_bytes(), content_type="image/jpeg")
-        with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
-            return_value=self._Resp(body),
-        ):
-            resp = self.client.post(self.url, {"image": upload, "caption": "样例"}, format="multipart")
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertIn("左上角", resp.json()["text"])
-        self.assertNotIn("sk-test-key", json.dumps(resp.json()))
-        # 一次性：不新增样例行
-        self.assertEqual(PostcardAISample.objects.count(), before)
-
-    def test_rejects_non_image(self):
-        upload = SimpleUploadedFile("evil.jpg", b"<script>alert(1)</script>", content_type="image/jpeg")
-        resp = self.client.post(self.url, {"image": upload}, format="multipart")
-        self.assertEqual(resp.status_code, 400)
-        self.assertIn("仅支持", resp.json()["detail"])
-
-    def test_missing_image(self):
-        resp = self.client.post(self.url, {}, format="multipart")
-        self.assertEqual(resp.status_code, 400)
-
-    def test_incomplete_ai_config(self):
-        PostcardAIConfig.objects.update(enabled=False)
-        upload = SimpleUploadedFile("s.jpg", _jpeg_bytes(), content_type="image/jpeg")
-        resp = self.client.post(self.url, {"image": upload}, format="multipart")
-        self.assertEqual(resp.status_code, 400)
-        self.assertIn("AI 未启用", resp.json()["detail"])
-
-    def test_draft_params_work_before_save(self):
-        """模拟环境同款回归：草稿参数（FormData）必须能顶替没保存的配置。"""
-        PostcardAIConfig.objects.update(enabled=False, base_url="", model="")
-        upload = SimpleUploadedFile("s.jpg", _jpeg_bytes(), content_type="image/jpeg")
-        body = json.dumps({"choices": [{"message": {"content": "姓名写在左上角"}}]}).encode()
-        with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
-            return_value=self._Resp(body),
-        ) as urlopen:
-            resp = self.client.post(self.url, {
-                "image": upload,
-                "base_url": "https://draft.example.com/v1",
-                "model": "draft-model",
-                "extra_headers": json.dumps({"X-Trace": "t1"}),
-            }, format="multipart")
-        self.assertEqual(resp.status_code, 200, resp.content)
-        req = urlopen.call_args[0][0]
-        self.assertTrue(req.full_url.startswith("https://draft.example.com/v1"))
-        self.assertEqual(req.get_header("X-trace"), "t1")
-
-    def test_requires_manage_permission(self):
-        client = APIClient()
-        client.force_authenticate(user=_reviewer())
-        upload = SimpleUploadedFile("s.jpg", _jpeg_bytes(), content_type="image/jpeg")
-        resp = client.post(self.url, {"image": upload}, format="multipart")
-        self.assertEqual(resp.status_code, 403)
-
-
-class SimDryRunNoAuditTest(TestCase):
-    """模拟环境（前端 `?sim=1`）：AI 相关调用带 dry_run，正式审计不留痕。
-
-    模拟层唯一会真打的三个后端接口里，「测试连接」「导入海报」原本会写 `ai_test` /
-    `schools_import` 审计——管理员在模拟里点两下就会在正式审计日志里留下假记录，
-    与「模拟不与正式联动」的红线冲突。带 `dry_run` 时跳过审计，其余行为不变。
-    """
-
-    def setUp(self):
-        cache.clear()
-        _config_event()
-        _ai_config()
-        self.client = APIClient()
-        self.client.force_authenticate(user=_admin())
-
-    class _Resp:
-        def __init__(self, body):
-            self._body = body
-
-        def read(self):
-            return self._body
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    def test_ai_test_dry_run_skips_audit(self):
-        body = json.dumps({"choices": [{"message": {"content": "正常"}}]}).encode()
-        with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
-            return_value=self._Resp(body),
-        ):
-            resp = self.client.post(
-                "/events/postcard/admin/ai/test/",
-                {"base_url": "https://temp.example.com/v1", "model": "temp", "dry_run": True},
-                format="json",
-            )
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertTrue(resp.json()["ok"])
-        self.assertFalse(PostcardAuditLog.objects.filter(action="ai_test").exists())
-
-    def test_ai_test_without_dry_run_audits(self):
-        body = json.dumps({"choices": [{"message": {"content": "正常"}}]}).encode()
-        with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
-            return_value=self._Resp(body),
-        ):
-            resp = self.client.post("/events/postcard/admin/ai/test/", {}, format="json")
-        self.assertTrue(resp.json()["ok"])
-        self.assertTrue(PostcardAuditLog.objects.filter(action="ai_test").exists())
-
-    def test_schools_import_dry_run_skips_audit(self):
-        fake = {
-            "schools": [{"region": "浦东新区", "name": "建平中学", "no": 1}],
-            "skipped": [],
-            "missing_no": 0,
-        }
-        image = SimpleUploadedFile("poster.jpg", _jpeg_bytes(size=(120, 120)), "image/jpeg")
-        with mock.patch("events.modules.postcard.ai.extract_schools", return_value=fake):
-            resp = self.client.post(
-                "/events/postcard/admin/schools/import/",
-                {"image": image, "dry_run": "1"},
-                format="multipart",
-            )
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(len(resp.json()["schools"]), 1)
-        self.assertFalse(PostcardAuditLog.objects.filter(action="schools_import").exists())
-
-    def test_schools_import_without_dry_run_audits(self):
-        fake = {"schools": [], "skipped": [], "missing_no": 0}
-        image = SimpleUploadedFile("poster.jpg", _jpeg_bytes(size=(120, 120)), "image/jpeg")
-        with mock.patch("events.modules.postcard.ai.extract_schools", return_value=fake):
-            resp = self.client.post(
-                "/events/postcard/admin/schools/import/", {"image": image}, format="multipart",
-            )
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertTrue(PostcardAuditLog.objects.filter(action="schools_import").exists())
-
-
 class AICallThrottleTest(TestCase):
     """AI 端点限流：一次请求 = 一次真花钱的模型调用。
 
@@ -2888,128 +2718,6 @@ class AICallThrottleTest(TestCase):
                 self.assertEqual(resp.status_code, 200, resp.content)
             denied = self.client.post("/events/postcard/admin/ai/test/", {}, format="json")
         self.assertEqual(denied.status_code, 429)
-
-    def test_ai_explain_throttled_at_10_per_hour(self):
-        with mock.patch("events.modules.postcard.ai.explain_sample", return_value="理解"):
-            for _ in range(10):
-                image = SimpleUploadedFile("s.jpg", _jpeg_bytes(), "image/jpeg")
-                resp = self.client.post(
-                    "/events/postcard/admin/ai/explain/", {"image": image}, format="multipart",
-                )
-                self.assertEqual(resp.status_code, 200, resp.content)
-            image = SimpleUploadedFile("s.jpg", _jpeg_bytes(), "image/jpeg")
-            denied = self.client.post(
-                "/events/postcard/admin/ai/explain/", {"image": image}, format="multipart",
-            )
-        self.assertEqual(denied.status_code, 429)
-
-
-class AIReviewPreviewTest(TestCase):
-    """模拟环境的「真调 AI 判定」：同一套 prompt，但不落库、不存照片、不写审计。"""
-
-    URL = "/events/postcard/admin/ai/preview/"
-
-    def setUp(self):
-        cache.clear()
-        self.event, _ = _config_event()
-        _ai_config()
-        self.client = APIClient()
-        self.client.force_authenticate(user=_admin())
-
-    @staticmethod
-    def _payload(**over):
-        data = {
-            "sender_name": "张三",
-            "grade_label": "高一",
-            "class_no": "3",
-            "dest_region": "浦东新区",
-            "dest_school": "建平中学",
-            "barcode": "1234567",
-        }
-        data.update(over)
-        data["photo_front"] = SimpleUploadedFile("f.jpg", _jpeg_bytes(), "image/jpeg")
-        data["photo_back"] = SimpleUploadedFile("b.jpg", _jpeg_bytes(), "image/jpeg")
-        return data
-
-    def test_preview_returns_verdict_and_writes_nothing(self):
-        verdict = {
-            "matched": False,
-            "mismatched_items": ["寄达校写错"],
-            "blacklist_hit": False,
-            "blacklist_names": [],
-            "comment": "请核对寄达校",
-        }
-        before = (
-            PostcardRegistration.objects.count(),
-            PostcardAuditLog.objects.count(),
-        )
-        with mock.patch(
-            "events.modules.postcard.ai.preview_judgement", return_value=verdict,
-        ) as preview:
-            resp = self.client.post(self.URL, self._payload(), format="multipart")
-        self.assertEqual(resp.status_code, 200, resp.content)
-        data = resp.json()
-        self.assertTrue(data["ok"])
-        self.assertEqual(data["verdict"]["mismatched_items"], ["寄达校写错"])
-        # 传给 AI 的是表单 + 两面照片
-        kwargs = preview.call_args.kwargs
-        self.assertEqual(kwargs["form"]["sender_name"], "张三")
-        self.assertEqual(len(kwargs["photos"]), 2)
-        # 零写入
-        self.assertEqual(
-            (PostcardRegistration.objects.count(), PostcardAuditLog.objects.count()), before,
-        )
-
-    def test_ai_not_ready(self):
-        PostcardAIConfig.objects.update(enabled=False)
-        resp = self.client.post(self.URL, self._payload(), format="multipart")
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json(), {"ok": False, "reason": "ai_not_ready"})
-
-    def test_draft_params_work_before_save(self):
-        """模拟环境：AI 配置只活在内存里，判定必须用本次带上的草稿参数。"""
-        PostcardAIConfig.objects.update(enabled=False, base_url="", model="")
-        verdict = {
-            "matched": True,
-            "mismatched_items": [],
-            "blacklist_hit": False,
-            "blacklist_names": [],
-            "comment": "",
-        }
-        with mock.patch(
-            "events.modules.postcard.ai.preview_judgement", return_value=verdict,
-        ) as preview:
-            resp = self.client.post(
-                self.URL,
-                self._payload(base_url="https://draft.example.com/v1", model="draft-model"),
-                format="multipart",
-            )
-        self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertTrue(resp.json()["ok"])
-        self.assertEqual(preview.call_args.args[0].model, "draft-model")
-
-    def test_ai_error_degrades_to_manual(self):
-        with mock.patch(
-            "events.modules.postcard.ai.preview_judgement",
-            side_effect=ai_mod.AIReviewError("network: boom"),
-        ):
-            resp = self.client.post(self.URL, self._payload(), format="multipart")
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.json(), {"ok": False, "reason": "ai_error"})
-
-    def test_rejects_non_image(self):
-        payload = self._payload()
-        payload["photo_front"] = SimpleUploadedFile("x.jpg", b"<html>", "image/jpeg")
-        resp = self.client.post(self.URL, payload, format="multipart")
-        self.assertEqual(resp.status_code, 400)
-        self.assertIn("仅支持", resp.json()["detail"])
-
-    def test_requires_manage_permission(self):
-        client = APIClient()
-        client.force_authenticate(user=_reviewer())
-        resp = client.post(self.URL, self._payload(), format="multipart")
-        self.assertEqual(resp.status_code, 403)
-
 
 class AIPromptPrefixTest(TestCase):
     """前置提示词：AI 设置页多行文本，每次请求前置为 system 消息（2026-11-09）。"""

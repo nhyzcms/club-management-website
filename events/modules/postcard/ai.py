@@ -223,36 +223,6 @@ def build_messages(cfg: PostcardAIConfig, item: PostcardItem, samples: list) -> 
     )
 
 
-def build_preview_messages(cfg: PostcardAIConfig, *, form: dict, photos: list, samples: list) -> list:
-    """模拟环境（`?sim=1`）用：用同一套 prompt 组一次判定输入，**不碰数据库**。
-
-    ``photos`` 是重编码后的 JPEG 字节列表（ContentFile 已包装），
-    ``samples`` 是真实活动里的样例行（只读）。
-    """
-    from django.core.files.base import ContentFile
-
-    photo_files = [
-        ContentFile(content, name=f"sim-{index}.jpg") for index, content in enumerate(photos)
-    ]
-    return _compose_messages(
-        cfg,
-        sender_name=str(form.get("sender_name") or ""),
-        grade_label=str(form.get("grade_label") or ""),
-        class_no=form.get("class_no") or "",
-        dest_region=str(form.get("dest_region") or ""),
-        dest_school=str(form.get("dest_school") or ""),
-        barcode=str(form.get("barcode") or ""),
-        sample_items=[(s.caption, s.image) for s in samples if s.image],
-        photo_files=photo_files,
-    )
-
-
-def preview_judgement(cfg: PostcardAIConfig, *, form: dict, photos: list, samples: list) -> dict:
-    """模拟演练用的一次性判定：跑一次模型、返回判定，不落库、不写审计。"""
-    messages = build_preview_messages(cfg, form=form, photos=photos, samples=samples)
-    return parse_verdict(_post_chat(cfg, messages))
-
-
 def _request_headers(cfg: PostcardAIConfig) -> dict:
     """所有出站请求的公共头真源（对话 / 模型列表 / 测试连接共用，防两处漂移）。
 
