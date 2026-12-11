@@ -133,13 +133,14 @@ class PostcardSeasonAdmin(admin.ModelAdmin):
 
 # ---------------------------------------------------------------------------
 # 跑操点歌（events.modules.songrequest）
+#
+# 2026-12 起管理能力全部搬到网站前端 /#/song/manage：配置、AI、审核、排期、
+# 投稿检索、审计、导出都在那里。Django 后台只保留「只读一览 + 删除整学期」，
+# 避免出现两处都能写、以哪边为准说不清的问题。
 # ---------------------------------------------------------------------------
-from django import forms as _forms  # noqa: E402
-
 from .modules.songrequest.models import (  # noqa: E402
     SongAIConfig,
     SongAuditLog,
-    SongClass,
     SongDraw,
     SongGrade,
     SongRule,
@@ -148,81 +149,12 @@ from .modules.songrequest.models import (  # noqa: E402
 )
 
 
-class SongAIConfigAdminForm(_forms.ModelForm):
-    """api_key 写后不可读：密码框留空 = 不修改。"""
-
-    api_key = _forms.CharField(
-        label="API Key", required=False,
-        widget=_forms.PasswordInput(render_value=False),
-        help_text="留空表示不修改；已保存的 Key 不会回显。",
-    )
-
-    class Meta:
-        model = SongAIConfig
-        fields = "__all__"
-
-    def clean_api_key(self):
-        return self.cleaned_data.get("api_key") or self.instance.api_key
+def _can_view_song_admin(user) -> bool:
+    return bool(user.is_superuser or user.has_perm("events.manage_songrequest"))
 
 
-@admin.register(SongAIConfig)
-class SongAIConfigAdmin(admin.ModelAdmin):
-    form = SongAIConfigAdminForm
-    list_display = ["__str__", "enabled", "model", "api_key_set", "updated_at"]
-    readonly_fields = ["created_at", "updated_at", "api_key_set"]
-    fieldsets = (
-        ("连接", {"fields": ("enabled", "base_url", "api_key", "api_key_set", "model")}),
-        ("高级", {"fields": ("extra_headers", "timeout_seconds", "temperature", "prompt_prefix")}),
-        ("记录", {"fields": ("created_at", "updated_at")}),
-    )
-
-    @admin.display(boolean=True, description="已配置 Key")
-    def api_key_set(self, obj):
-        return bool(obj and obj.api_key)
-
-
-class SongClassInline(admin.TabularInline):
-    model = SongClass
-    extra = 0
-    fields = ["name", "sort", "last_round", "makeup_due", "last_played_at"]
-    readonly_fields = ["last_round", "makeup_due", "last_played_at"]
-
-
-class SongGradeInline(admin.TabularInline):
-    model = SongGrade
-    extra = 0
-    fields = ["key", "label", "sort", "round_no", "cursor"]
-    readonly_fields = ["round_no", "cursor"]
-
-
-@admin.register(SongSeason)
-class SongSeasonAdmin(admin.ModelAdmin):
-    list_display = ["id", "name", "status", "start_date", "end_date", "run_weekdays", "created_at"]
-    list_filter = ["status"]
-    search_fields = ["name"]
-    inlines = [SongGradeInline]
-    readonly_fields = ["created_at", "updated_at"]
-
-
-@admin.register(SongGrade)
-class SongGradeAdmin(admin.ModelAdmin):
-    list_display = ["season", "label", "key", "sort", "round_no", "cursor"]
-    list_filter = ["season"]
-    inlines = [SongClassInline]
-
-
-@admin.register(SongRule)
-class SongRuleAdmin(admin.ModelAdmin):
-    list_display = ["season", "blocked_regions", "allow_instrumental", "updated_at"]
-    readonly_fields = ["updated_at"]
-
-
-@admin.register(SongSubmission)
-class SongSubmissionAdmin(admin.ModelAdmin):
-    list_display = ["id", "title", "artist", "student", "status", "created_at", "played_at"]
-    list_filter = ["status", "platform"]
-    search_fields = ["title", "artist", "student__real_name"]
-    readonly_fields = [field.name for field in SongSubmission._meta.fields]
+class _SongReadOnlyAdmin(admin.ModelAdmin):
+    """只读一览：不新增、不修改、不删除（删除只留给学期）。"""
 
     def has_add_permission(self, request):
         return False
@@ -233,28 +165,143 @@ class SongSubmissionAdmin(admin.ModelAdmin):
     def has_delete_permission(self, request, obj=None):
         return False
 
+    def has_view_permission(self, request, obj=None):
+        return _can_view_song_admin(request.user)
+
+
+@admin.register(SongAIConfig)
+class SongAIConfigAdmin(_SongReadOnlyAdmin):
+    """AI 配置只读：读写都在网站前端；api_key 永远不在后台回显。"""
+
+    list_display = ["__str__", "enabled", "model", "api_key_set", "updated_at"]
+    readonly_fields = [
+        "enabled", "base_url", "api_key_set", "model", "extra_headers",
+        "timeout_seconds", "temperature", "prompt_prefix", "created_at", "updated_at",
+    ]
+    fieldsets = (
+        ("连接", {"fields": ("enabled", "base_url", "api_key_set", "model")}),
+        ("高级", {"fields": ("extra_headers", "timeout_seconds", "temperature", "prompt_prefix")}),
+        ("记录", {"fields": ("created_at", "updated_at")}),
+    )
+
+    @admin.display(boolean=True, description="已配置 Key")
+    def api_key_set(self, obj):
+        return bool(obj and obj.api_key)
+
+
+@admin.register(SongSeason)
+class SongSeasonAdmin(admin.ModelAdmin):
+    """学期一览 + 删除整学期（危险操作，二次确认）。
+
+    日常配置走网站管理端；这里只做数据治理。删除会级联清掉年级、班级、学生
+    档案、投稿、周计划、抽取记录与准入规则；审计日志保留（season 置空）以便追溯。
+    """
+
+    list_display = [
+        "id", "name", "status", "start_date", "end_date", "run_weekdays", "created_at",
+    ]
+    list_filter = ["status"]
+    search_fields = ["name"]
+    readonly_fields = [
+        "name", "start_date", "end_date", "run_weekdays", "status",
+        "created_by", "created_at", "updated_at",
+    ]
+    fields = readonly_fields
+    actions = ["delete_season"]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_view_permission(self, request, obj=None):
+        return _can_view_song_admin(request.user)
+
+    def has_delete_permission(self, request, obj=None):
+        # 删除整学期只给超级管理员：普通管理员误点一次就全没了。
+        return bool(request.user.is_superuser)
+
+    @admin.action(
+        description="删除该学期及全部数据（不可恢复）",
+        permissions=["delete"],
+    )
+    def delete_season(self, request, queryset):
+        if request.POST.get("post") != "yes":
+            rows = []
+            for season in queryset:
+                rows.append({
+                    "pk": season.pk,
+                    "title": season.name,
+                    "status": season.get_status_display(),
+                    "students": season.students.count(),
+                    "submissions": season.submissions.count(),
+                    "draws": SongDraw.objects.filter(week__season=season).count(),
+                })
+            return TemplateResponse(
+                request,
+                "admin/events/songseason/delete_season_confirmation.html",
+                {
+                    **self.admin_site.each_context(request),
+                    "title": "确认删除点歌学期",
+                    "rows": rows,
+                    "action": "delete_season",
+                    "action_checkbox_name": ACTION_CHECKBOX_NAME,
+                    "opts": self.model._meta,
+                },
+            )
+        for season in queryset:
+            title = season.name
+            counts = {
+                "students": season.students.count(),
+                "submissions": season.submissions.count(),
+                "draws": SongDraw.objects.filter(week__season=season).count(),
+            }
+            season.delete()
+            self.message_user(
+                request,
+                f"已删除「{title}」：学生档案 {counts['students']} 条、投稿 "
+                f"{counts['submissions']} 条、抽取记录 {counts['draws']} 条；"
+                "审计日志保留（学期字段置空）。",
+                level=messages.WARNING,
+            )
+        return None
+
+
+@admin.register(SongGrade)
+class SongGradeAdmin(_SongReadOnlyAdmin):
+    list_display = ["season", "label", "key", "sort", "round_no", "cursor"]
+    list_filter = ["season"]
+    search_fields = ["label", "key"]
+
+
+@admin.register(SongRule)
+class SongRuleAdmin(_SongReadOnlyAdmin):
+    list_display = ["season", "blocked_regions", "allow_instrumental", "updated_at"]
+    readonly_fields = [
+        "season", "banned_ip_keywords", "banned_song_keys", "banned_artists",
+        "banned_title_keywords", "blocked_regions", "allow_instrumental",
+        "custom_prompt", "updated_by", "updated_at",
+    ]
+
+
+@admin.register(SongSubmission)
+class SongSubmissionAdmin(_SongReadOnlyAdmin):
+    list_display = ["id", "title", "artist", "student", "status", "created_at", "played_at"]
+    list_filter = ["status", "platform", "season"]
+    search_fields = ["title", "artist", "student__real_name"]
+    readonly_fields = [field.name for field in SongSubmission._meta.fields]
+
 
 @admin.register(SongDraw)
-class SongDrawAdmin(admin.ModelAdmin):
+class SongDrawAdmin(_SongReadOnlyAdmin):
     list_display = ["id", "grade", "klass", "submission", "scheduled_date", "status", "slot_index"]
     list_filter = ["status", "grade__season"]
     readonly_fields = [field.name for field in SongDraw._meta.fields]
 
-    def has_add_permission(self, request):
-        return False
-
-    def has_change_permission(self, request, obj=None):
-        return False
-
 
 @admin.register(SongAuditLog)
-class SongAuditLogAdmin(admin.ModelAdmin):
+class SongAuditLogAdmin(_SongReadOnlyAdmin):
     list_display = ["id", "action", "season", "actor", "target_type", "target_id", "created_at"]
     list_filter = ["action"]
     readonly_fields = [field.name for field in SongAuditLog._meta.fields]
-
-    def has_add_permission(self, request):
-        return False
-
-    def has_change_permission(self, request, obj=None):
-        return False
