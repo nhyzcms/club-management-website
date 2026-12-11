@@ -122,6 +122,7 @@ export const NOTIFICATION_EVENT_LABELS: Record<string, string> = {
   new_message: "你收到一条新私信",
   expiring_2m: "身份有效期还剩两个月",
   expiring_1m: "身份有效期还剩一个月",
+  week_report: "本周入选名单已生成",
 };
 
 export const RETRACT_WINDOW_MS = 3 * 60 * 1000;

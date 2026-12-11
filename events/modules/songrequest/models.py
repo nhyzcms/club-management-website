@@ -270,6 +270,10 @@ class SongSubmission(models.Model):
     status = models.CharField(
         "状态", max_length=16, choices=STATUS_CHOICES, default=STATUS_AI_PENDING,
     )
+    #: 平台曲目页元数据快照（交叉验证）：source / status(matched|unavailable) /
+    #: title / artist / album / duration_ms / reason / checked_at。学生填写的
+    #: title/artist 与它归一化后必须一致，否则投稿在落库前就被打回。
+    meta_snapshot = models.JSONField("平台元数据快照", default=dict, blank=True)
     ai_verdict = models.JSONField("AI 判定快照", default=dict, blank=True)
     ai_comment = models.CharField("AI 理由", max_length=500, blank=True, default="")
     ai_confidence = models.FloatField("AI 置信度", null=True, blank=True)
@@ -323,6 +327,8 @@ class SongWeek(models.Model):
     iso_week = models.PositiveSmallIntegerField("ISO 周")
     #: 本周年级顺序（SongGrade id 列表）；每周轮转，保证不同星期几都轮到。
     grade_order = models.JSONField("年级顺序", default=list, blank=True)
+    #: 周报（本周入选名单）发给管理员的时刻；NULL = 还没发。周结束后惰性发送一次。
+    report_sent_at = models.DateTimeField("周报发送时间", null=True, blank=True)
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
 
     class Meta:
