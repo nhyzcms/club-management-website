@@ -18,7 +18,7 @@ from django.http import JsonResponse
 
 from accounts.turnstile import public_turnstile_fields
 
-from .changelog import changelog_entry
+from .changelog import HISTORY_LIMIT_DEFAULT, changelog_entry, changelog_history
 from .policy import get_policy
 from .version import build_info
 
@@ -106,5 +106,24 @@ class ChangelogView(APIView):
     def get(self, request):
         entry = changelog_entry() or {"version": None, "released": None, "summary": None, "sections": []}
         response = Response(entry)
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class ChangelogHistoryView(APIView):
+    """最近几次发版，给页脚「更新日志」用。
+
+    和 ``/changelog/`` 分开而不是加参数：后者是「这一版改了什么」的固定形状，
+    前端弹窗与 CI 冒烟都按它断言；把两种形状塞进同一个 URL 只会让消费端猜。
+    ``?limit=`` 默认 5、上限 20，非法值按默认处理——公开端点不做 400，
+    拿一份能看的内容比一份错误说明有用。
+    """
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request):
+        limit = request.query_params.get("limit", HISTORY_LIMIT_DEFAULT)
+        response = Response({"entries": changelog_history(limit)})
         response["Cache-Control"] = "no-store"
         return response

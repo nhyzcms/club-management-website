@@ -25,7 +25,13 @@ from django.views.decorators.cache import never_cache
 from django.views.generic import RedirectView, TemplateView
 from django.views.static import serve
 
-from common.views import ChangelogView, SitePolicyView, VersionView, healthz
+from common.views import (
+    ChangelogHistoryView,
+    ChangelogView,
+    SitePolicyView,
+    VersionView,
+    healthz,
+)
 
 #: 站内一级路由（HashRouter 里 `#` 后的第一段）。
 #:
@@ -87,6 +93,7 @@ urlpatterns = [
     path('site-policy/', SitePolicyView.as_view(), name='site-policy'),
     path('version/', VersionView.as_view(), name='version'),
     path('changelog/', ChangelogView.as_view(), name='changelog'),
+    path('changelog/history/', ChangelogHistoryView.as_view(), name='changelog-history'),
     path('auth/', include('accounts.urls')),
     path('tasks/', include('tasks.urls')),
     path('messaging/', include('messaging.urls')),

@@ -4,10 +4,12 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 // 版本数据来自后端；这里直接替身，不跑真实 fetch。
 const get = vi.fn();
 const changelog = vi.fn();
+const changelogHistory = vi.fn();
 vi.mock("../api/version", () => ({
   versionApi: {
     get: () => get(),
     changelog: () => changelog(),
+    changelogHistory: () => changelogHistory(),
   },
 }));
 
@@ -35,9 +37,17 @@ const ENTRY: ChangelogEntry = {
   sections: [{ title: "修复", items: ["修了一处"] }],
 };
 
+const OLDER: ChangelogEntry = {
+  version: "1.0.0",
+  released: "2026-11-01",
+  summary: "第一版。",
+  sections: [{ title: "新增", items: ["旧版条目"] }],
+};
+
 function mount(info: Partial<BuildInfo> = {}, entry: ChangelogEntry = ENTRY) {
   get.mockResolvedValue({ ...BASE, ...info });
   changelog.mockResolvedValue(entry);
+  changelogHistory.mockResolvedValue({ entries: [entry, OLDER] });
   return render(<ChangelogHost />);
 }
 
@@ -106,6 +116,7 @@ describe("ChangelogHost 弹窗时机", () => {
     resetVersionCache();
     get.mockReset();
     changelog.mockReset();
+    changelogHistory.mockReset();
   });
 
   it("首次访问只记下版本，不弹", async () => {
@@ -188,12 +199,65 @@ describe("ChangelogHost 弹窗时机", () => {
   });
 });
 
+describe("两个入口的内容长度不一样", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetVersionCache();
+    get.mockReset();
+    changelog.mockReset();
+    changelogHistory.mockReset();
+  });
+
+  it("「更新日志」拉最近几版，逐版标出编号", async () => {
+    localStorage.setItem(SEEN_VERSION_KEY, "1.0.1");
+    mount();
+    await waitFor(() => expect(changelog).toHaveBeenCalled());
+
+    openChangelog({ history: true });
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    await waitFor(() => expect(changelogHistory).toHaveBeenCalled());
+
+    await waitFor(() => expect(document.body.textContent).toContain("旧版条目"));
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("最近的更新");
+    expect(text).toContain("最近 2 次发版");
+    expect(text).toContain("v1.0.1 · 2026-11-21");
+    expect(text).toContain("v1.0.0 · 2026-11-01");
+    // 顶部有一排版本号，能看出下面还有别的版本可跳
+    expect(screen.getByRole("button", { name: "v1.0.0" })).toBeTruthy();
+  });
+
+  it("版本号入口仍然只弹这一版，不去请求历史", async () => {
+    localStorage.setItem(SEEN_VERSION_KEY, "1.0.0");
+    mount();
+    await screen.findByRole("dialog");
+
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("这次的更新");
+    expect(text).toContain("修了一处");
+    expect(text).not.toContain("旧版条目");
+    expect(changelogHistory).not.toHaveBeenCalled();
+  });
+
+  it("历史列表取不到时退回当前一版，不开空窗", async () => {
+    localStorage.setItem(SEEN_VERSION_KEY, "1.0.1");
+    mount();
+    await waitFor(() => expect(changelog).toHaveBeenCalled());
+    changelogHistory.mockResolvedValue({ entries: [] });
+
+    openChangelog({ history: true });
+    await waitFor(() => expect(changelogHistory).toHaveBeenCalled());
+    await waitFor(() => expect(document.body.textContent).toContain("修了一处"));
+  });
+});
+
 describe("更新说明的「人话摘要」", () => {
   beforeEach(() => {
     localStorage.clear();
     resetVersionCache();
     get.mockReset();
     changelog.mockReset();
+    changelogHistory.mockReset();
   });
 
   it("摘要显示在条目之前", async () => {

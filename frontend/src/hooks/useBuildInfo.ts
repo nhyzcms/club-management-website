@@ -8,6 +8,7 @@ import { versionApi, type BuildInfo, type ChangelogEntry } from "../api/version"
 
 let buildInfoPromise: Promise<BuildInfo | null> | null = null;
 let changelogPromise: Promise<ChangelogEntry | null> | null = null;
+let changelogHistoryPromise: Promise<ChangelogEntry[] | null> | null = null;
 
 export function loadBuildInfo(): Promise<BuildInfo | null> {
   if (!buildInfoPromise) {
@@ -29,10 +30,29 @@ export function loadChangelog(): Promise<ChangelogEntry | null> {
   return changelogPromise;
 }
 
+/**
+ * 「更新日志」的历史列表。
+ *
+ * 懒加载：页脚每个人都会看到版本号，但绝大多数人不会点「更新日志」，
+ * 所以不在挂载时就多打一次请求。同样用模块级 Promise 复用结果。
+ */
+export function loadChangelogHistory(limit = 5): Promise<ChangelogEntry[] | null> {
+  if (!changelogHistoryPromise) {
+    changelogHistoryPromise = versionApi.changelogHistory(limit)
+      .then((data) => (data?.entries?.length ? data.entries : null))
+      .catch(() => {
+        changelogHistoryPromise = null;
+        return null;
+      });
+  }
+  return changelogHistoryPromise;
+}
+
 /** 测试用：清掉缓存，避免用例之间互相污染。 */
 export function resetVersionCache() {
   buildInfoPromise = null;
   changelogPromise = null;
+  changelogHistoryPromise = null;
 }
 
 export function useChangelog(): ChangelogEntry | null {
