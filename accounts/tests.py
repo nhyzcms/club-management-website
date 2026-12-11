@@ -104,8 +104,9 @@ class LogoutViewTest(TestCase):
         self.assertEqual(response.status_code, 200)
 
     def test_logout_unauthenticated(self):
+        # #416：未登录的 XHR 统一 401 JSON（中间件把 @login_required 的 302 改写掉）。
         response = self.client.post("/auth/logout/")
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 401)
 
     def test_logout_revokes_only_this_device(self):
         # 多端登录（ADR-0028）：退出当前设备只下线本机，其他设备保持登录态。
@@ -137,7 +138,8 @@ class MeViewTest(TestCase):
 
     def test_me_unauthenticated(self):
         response = self.client.get("/auth/me/")
-        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response["Content-Type"], "application/json")
 
     def test_me_permissions_all_false_for_normal_user(self):
         self.client.login(username="testuser", password="secret123")
@@ -571,8 +573,9 @@ class MultiDeviceSessionMiddlewareTest(TestCase):
         self.assertEqual(resp.json()["reason"], "session_superseded")
 
     def test_anonymous_request_passes_through(self):
-        # /auth/me/ is login_required → anonymous gets 302, not a 500 from the middleware
-        self.assertEqual(Client().get("/auth/me/").status_code, 302)
+        # /auth/me/ is login_required → anonymous gets 302 from the view, which the
+        # login-redirect middleware rewrites to 401 JSON (#416). Not a 500 either way.
+        self.assertEqual(Client().get("/auth/me/").status_code, 401)
 
     def test_pre_feature_session_is_adopted(self):
         a = self._login()
@@ -758,7 +761,7 @@ class SessionsViewTest(TestCase):
 
     def test_requires_login(self):
         resp = Client().get("/auth/sessions/")
-        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.status_code, 401)
 
     def test_response_shape_and_device_info(self):
         c = self._login()
@@ -876,7 +879,12 @@ class RoleForTest(TestCase):
 
 
 class PublicRoleMaskTest(TestCase):
-    """对外徽章遮蔽超管（ADR-0042）：别人看不到「超级管理员」，本人与后台不受影响。"""
+    """对外徽章（ADR-0042 + issue #379）：非管理员看不到任何管理身份。
+
+    ADR-0042 的底线是「不暴露超管存在」；#379 进一步要求管理员徽章也不对普通
+    用户展示（与用户名里的学号组合等于目标名单）。普通视角一律得到「用户」，
+    管理员视角与本人不受影响。
+    """
 
     def setUp(self):
         self.boss = User.objects.create_user(
@@ -884,12 +892,12 @@ class PublicRoleMaskTest(TestCase):
         )
         self.member = User.objects.create_user(username="member", password="p")
 
-    def test_public_role_masks_superadmin_for_others_and_guests(self):
+    def test_public_role_hides_admin_from_others_and_guests(self):
         from .views import _public_role_for
         self.assertEqual(_public_role_for(self.boss, self.member),
-                         {"label": "管理员", "variant": "admin"})
+                         {"label": "用户", "variant": "user"})
         self.assertEqual(_public_role_for(self.boss, None),
-                         {"label": "管理员", "variant": "admin"})
+                         {"label": "用户", "variant": "user"})
 
     def test_public_role_keeps_superadmin_for_self(self):
         from .views import _public_role_for
@@ -900,8 +908,19 @@ class PublicRoleMaskTest(TestCase):
         c = Client()
         c.force_login(self.member)
         data = c.get(f"/auth/users/{self.boss.id}/profile/").json()
-        self.assertEqual(data["role"]["variant"], "admin")
-        self.assertEqual(data["role"]["label"], "管理员")
+        self.assertEqual(data["role"]["variant"], "user")
+        self.assertEqual(data["role"]["label"], "用户")
+
+    def test_admin_viewer_sees_real_role(self):
+        from django.contrib.auth.models import Group
+
+        from .views import _public_role_for
+
+        admin = User.objects.create_user(username="staffy", password="p", is_staff=True)
+        admin.groups.add(Group.objects.get_or_create(name="信息组")[0])
+        admin = User.objects.get(pk=admin.pk)  # 刷新权限缓存
+        self.assertEqual(_public_role_for(self.boss, self.boss)["variant"], "superadmin")
+        self.assertEqual(_public_role_for(self.boss, admin)["variant"], "admin")
 
 
 class CapabilityKeysContractTest(TestCase):
@@ -987,7 +1006,7 @@ class UserProfileViewTest(TestCase):
         return c
 
     def test_unauthenticated_redirects(self):
-        self.assertEqual(Client().get(f"/auth/users/{self.viewed.id}/profile/").status_code, 302)
+        self.assertEqual(Client().get(f"/auth/users/{self.viewed.id}/profile/").status_code, 401)
 
     def test_unknown_user_404(self):
         c = self._login(self.viewer)
@@ -1016,6 +1035,16 @@ class UserProfileViewTest(TestCase):
         self.assertIn("gender", data["profile"])
         self.assertIn("permissions", data)
         self.assertIn("groups", data)
+
+    def test_admin_role_hidden_from_regular_viewer(self):
+        """issue #379：普通用户看管理员主页只得到粗粒度「用户」徽章。"""
+        self.admin.is_staff = True
+        self.admin.save(update_fields=["is_staff"])
+        data = self._login(self.viewer).get(f"/auth/users/{self.admin.id}/profile/").json()
+        self.assertEqual(data["role"], {"label": "用户", "variant": "user"})
+        # 管理员看管理员：保留真实角色（后台处置需要）
+        data = self._login(self.admin).get(f"/auth/users/{self.admin.id}/profile/").json()
+        self.assertEqual(data["role"]["variant"], "admin")
 
     def test_admin_sees_permissions_but_not_private_fields(self):
         data = self._login(self.admin).get(f"/auth/users/{self.viewed.id}/profile/").json() # pyright: ignore[reportAttributeAccessIssue]
@@ -1048,10 +1077,12 @@ class UserContentViewTest(TestCase):
         from reviews.models import Review
         pending_act = Activity.objects.create(
             type="deliberation", status="open", title="pending-act", creator=self.owner,
+            audience="public",  # 本用例测审核轴冒烟，不让受众轴参与
         )
         Review.objects.create(target=target_of(pending_act), status=Review.STATUS_PENDING)
         approved_act = Activity.objects.create(
             type="deliberation", status="open", title="approved-act", creator=self.owner,
+            audience="public",
         )
         approve_activity(approved_act)
         pending_tut = Tutorial.objects.create(
@@ -1083,7 +1114,7 @@ class UserContentViewTest(TestCase):
         return client.get(f"/auth/users/{self.owner.id}/content/?type={type_}") # pyright: ignore[reportAttributeAccessIssue]
 
     def test_unauthenticated_redirects(self):
-        self.assertEqual(Client().get(f"/auth/users/{self.owner.id}/content/?type=news").status_code, 302) # pyright: ignore[reportAttributeAccessIssue]
+        self.assertEqual(Client().get(f"/auth/users/{self.owner.id}/content/?type=news").status_code, 401) # pyright: ignore[reportAttributeAccessIssue]
 
     def test_unknown_user_404(self):
         c = self._login(self.other)
@@ -1184,6 +1215,27 @@ class UsersViewTest(TestCase):
     def test_out_of_range_page_returns_empty_results(self):
         data = self.client.get(self.URL, {"page": 999}).json()
         self.assertEqual(data["results"], [])
+
+    def test_student_number_prefix_hidden_from_non_admin(self):
+        """issue #379：用户名里的学号段不对普通用户下发；管理员仍见完整用户名。"""
+        from django.contrib.auth.models import Group
+
+        target = User.objects.create_user(username="2602054 张三", password="p")
+        from accounts.models import Profile
+        Profile.objects.create(user=target, nickname="")
+
+        data = self.client.get(self.URL, {"search": "2602054"}).json()
+        row = next(r for r in data["results"] if r["id"] == target.id)
+        self.assertEqual(row["username"], "张三")
+
+        admin = User.objects.create_user(username="rootadmin", password="p")
+        admin.groups.add(Group.objects.get_or_create(name="信息组")[0])
+        admin = User.objects.get(pk=admin.pk)  # 刷新权限缓存
+        c = Client()
+        c.force_login(admin)
+        data = c.get(self.URL, {"search": "2602054"}).json()
+        row = next(r for r in data["results"] if r["id"] == target.id)
+        self.assertEqual(row["username"], "2602054 张三")
 
 
 

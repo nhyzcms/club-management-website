@@ -38,8 +38,16 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
-#: 唯一 Cookie 名。旧名 ``club_device`` 只在清理阶段被读取（用于 delete）。
+#: 默认 Cookie 名。旧名 ``club_device`` 只在清理阶段被读取（用于 delete）。
 COOKIE_NAME = "device_token"
+
+
+def cookie_name() -> str:
+    """实际使用的 Cookie 名（test 环境带 ``test_`` 前缀，见 settings._cookie_names）。
+
+    运行时读 settings 而不是模块常量：`override_settings` 在测试里也要生效。
+    """
+    return getattr(settings, "DEVICE_TOKEN_COOKIE_NAME", "") or COOKIE_NAME
 LEGACY_COOKIE_NAME = "club_device"
 COOKIE_MAX_AGE = 2 * 365 * 24 * 3600
 

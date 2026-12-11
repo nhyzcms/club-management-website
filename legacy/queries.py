@@ -16,7 +16,26 @@ from news.models import News
 from reviews.visibility import public_q
 from tutorials.models import Tutorial
 
-from .images import UNSUPPORTED_EXTS, fallback_url, needs_fallback, source_type
+from .images import (
+    CARD_MAX_WIDTH,
+    UNSUPPORTED_EXTS,
+    crop_url,
+    fallback_url,
+    intrinsic_size,
+    needs_fallback,
+    scaled_fallback,
+    scaled_url,
+    source_type,
+)
+
+# 页面里封面框的实际像素（由 legacy.css 定死）：列表 220×140、头条 480×240。
+# 生成时按 2 倍像素裁，高分屏不糊，也不至于二次放大。
+THUMB_CROP = (440, 280)
+FEATURE_CROP = (960, 480)
+# 「继续阅读」的封面框宽度是 31%（见 legacy.css 的 .rel-media），高度**不写死**：
+# 图按 520×300（≈1.73）裁好，框宽铺满后高度自然等于 卡宽/1.73，框与图比例一致，
+# 不裁也不压。改这里的比例必须同步改 CSS 里的 .rel-media .ph-img（空框用同一比例撑高）。
+REL_CROP = (520, 300)
 
 # 保守分页：旧浏览器一次请求过多条目容易超时，也给数据库留余量。
 NEWS_PAGE_SIZE = 20
@@ -179,10 +198,42 @@ def cover_url(news):
     return cover_box(news)["url"]
 
 
-def news_card(news):
+def crop_for(news, size):
+    """封面按框的像素尺寸裁好；没有能裁的源图返回空串（模板退回 <picture>）。
+
+    缩略图优先用主站已经缩过的那张（快），头条优先用原图（清楚）。
+    """
+    order = ("cover_image", "cover_thumbnail") if size == FEATURE_CROP else ("cover_thumbnail", "cover_image")
+    for field in order:
+        image = getattr(news, field, None)
+        if not image:
+            continue
+        url = _file_url(image)
+        if not url:
+            continue
+        cropped = crop_url(url, size[0], size[1])
+        if cropped:
+            return cropped
+    return ""
+
+
+def box_size(crop_url, crop_size, url):
+    """图框的像素尺寸：裁过的图直接就是框的尺寸，原图读文件头。
+
+    IE6 排图片时只认 <img> 上的 width/height 属性，没有就按错的比例算高度
+    （首帧被纵向拉伸，重排一次才回正）。模板把这两个值写成属性，现代浏览器
+    由 CSS 的 width:100%; height:auto 覆盖，不影响观感。
+    """
+    if crop_url:
+        return crop_size
+    return intrinsic_size(url) if url else None
+
+
+def news_card(news, feature=False, related=False):
     """模板用的轻量结构（避免模板里做逻辑，也让序列化口径集中在一处）。"""
     box = cover_box(news)
-    return {
+    thumb_crop = crop_for(news, THUMB_CROP)
+    card = {
         "id": news.pk,
         "title": news.title,
         "summary": news.summary,
@@ -194,7 +245,21 @@ def news_card(news):
         "thumb_note": box["note"],
         "author": author_name(news),
         "featured": news.featured,
+        "thumb_crop": thumb_crop,
+        "thumb_dim": box_size(thumb_crop, THUMB_CROP, box["url"] or box["fallback"]),
     }
+    # 头条大图只有列表页顶部那一张要，别让每张卡片都算一遍。
+    if feature:
+        feature_crop = crop_for(news, FEATURE_CROP)
+        card["feature_crop"] = feature_crop
+        # 没有可裁的源图时模板退回缩略图那张，尺寸也跟着缩略图走。
+        card["feature_dim"] = FEATURE_CROP if feature_crop else card["thumb_dim"]
+    # 「继续阅读」的三张卡片同理：只有详情页那三张需要。
+    if related:
+        rel_crop = crop_for(news, REL_CROP)
+        card["rel_crop"] = rel_crop
+        card["rel_dim"] = REL_CROP if rel_crop else card["thumb_dim"]
+    return card
 
 # ==================== 活动（activities） ====================
 
@@ -281,6 +346,25 @@ def vote_options(activity):
     return rows
 
 
+def _display_cover(box, max_width=CARD_MAX_WIDTH):
+    """封面 → (URL, (宽, 高))：超过卡片宽度先等比缩小，旧浏览器只按属性排版。
+
+    返回的尺寸是**显示尺寸**（WebP 走 JPEG 兜底时是兜底图的尺寸），模板据此写
+    width/height。缩不了（读不到尺寸 / 转码失败）时退回原 URL、不给尺寸。
+    """
+    url = box.get("url") or ""
+    if not url:
+        return "", None
+    scaled = scaled_url(url, max_width)
+    if scaled:
+        return scaled[0], (scaled[1], scaled[2])
+    if box.get("fallback"):
+        scaled = scaled_fallback(box["fallback"], max_width)
+        if scaled:
+            return scaled[0], (scaled[1], scaled[2])
+    return url, None
+
+
 def exhibit_cards(activity):
     """展示活动的展品 + 首张图片 + 票数。图片只取同源附件（外链一律不加载）。"""
     exhibits = list(activity.exhibits.all())
@@ -300,18 +384,21 @@ def exhibit_cards(activity):
         if object_id is None or object_id in covers:
             continue
         covers[object_id] = image_box(attachment.file)
-    return [
-        {
+    cards = []
+    for exhibit in exhibits:
+        box = covers.get(exhibit.pk, {})
+        cover_url, cover_dim = _display_cover(box)
+        cards.append({
             "id": exhibit.pk,
             "title": exhibit.title or "（未命名展品）",
-            "cover": covers.get(exhibit.pk, {}).get("url", ""),
-            "cover_fallback": covers.get(exhibit.pk, {}).get("fallback", ""),
-            "cover_mime": covers.get(exhibit.pk, {}).get("mime", ""),
-            "cover_note": covers.get(exhibit.pk, {}).get("note", ""),
+            "cover": cover_url,
+            "cover_fallback": box.get("fallback", ""),
+            "cover_mime": box.get("mime", ""),
+            "cover_note": box.get("note", ""),
+            "cover_dim": cover_dim,
             "votes": exhibit.votes,
-        }
-        for exhibit in exhibits
-    ]
+        })
+    return cards
 
 
 def related_activities(activity, limit=4):
@@ -334,16 +421,18 @@ def public_tutorials():
 
 def tutorial_card(tutorial):
     box = image_box(tutorial.cover)
+    cover_url, cover_dim = _display_cover(box)
     return {
         "id": tutorial.pk,
         "title": tutorial.title,
         "desc": tutorial.description,
         "type": tutorial.get_file_type_display(),
         "type_key": tutorial.file_type,
-        "cover": box["url"],
+        "cover": cover_url,
         "cover_fallback": box["fallback"],
         "cover_mime": box["mime"],
         "cover_note": box["note"],
+        "cover_dim": cover_dim,
         "views": tutorial.views,
         "favorites": tutorial.favorite_count,
         "uploader": display_name(tutorial.uploader),

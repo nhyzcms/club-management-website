@@ -35,7 +35,14 @@ from urllib.parse import urlsplit
 import bleach
 from django.core.cache import cache
 
-from .images import UNSUPPORTED_EXTS, fallback_url, source_type
+from .images import (
+    UNSUPPORTED_EXTS,
+    fallback_url,
+    intrinsic_size,
+    scaled_fallback,
+    scaled_url,
+    source_type,
+)
 
 ALLOWED_TAGS = [
     "p", "br", "hr", "strong", "b", "em", "i", "u", "s", "del", "sub", "sup",
@@ -69,7 +76,7 @@ MAX_HTML_CHARS = 256 * 1024
 CACHE_MIN_CHARS = 4096
 CACHE_SECONDS = 7 * 24 * 3600
 # 清洗逻辑一改就得让旧缓存失效，动逻辑时把这个 tag 一起改。
-CACHE_TAG = "legacy-render-1"
+CACHE_TAG = "legacy-render-2"
 
 # 超限截断的占位说明：静态文字，不经过任何解析。
 _TRUNCATED_NOTE = '<p class="legacy-truncated">（正文过长，只显示前一部分）</p>'
@@ -250,6 +257,56 @@ def _external_placeholder(src):
     return '<div class="legacy-extimg">外链图片未自动加载：' + escape(host) + link + "</div>"
 
 
+def _display_image(attrs, path):
+    """把 <img> 变成「旧浏览器按像素排版」的版本。
+
+    旧浏览器（IE6 / IE8）拿到百分比宽度时算不出正确高度：图片会先按错误的
+    比例排版，解码完之后也不重排（首帧被纵向拉长，拖窗口才回正）。所以不用
+    浏览器缩放——服务端先把图等比缩到栏宽以内（CONTENT_MAX_WIDTH），再把
+    真实像素写成 width/height 属性；页面里这张图在旧浏览器中一个 CSS 尺寸
+    都没有，只能按属性的比例画，结果必然正确。
+
+    现代浏览器照旧由 CSS 的 max-width: 100%; height: auto 处理窄窗口，
+    另外用 srcset 指向原图，宽屏仍然拿原始分辨率（不会因为缩过而发糊）。
+    作者自己写了 width 和 height 的，尊重作者，一个值都不改。
+    """
+    names = {name for name, _value in attrs}
+    if "width" in names and "height" in names:
+        return attrs
+    scaled = scaled_url(path)
+    if scaled is None:
+        return attrs
+    url, width, height = scaled
+    out = [(name, url if name == "src" else value) for name, value in attrs]
+    if url != path:
+        size = intrinsic_size(path)
+        if size:
+            out.append(("srcset", "%s %dw" % (path, size[0])))
+            out.append(("sizes", "(min-width: 1250px) 864px, 70vw"))
+    if "width" not in names:
+        out.append(("width", str(width)))
+    if "height" not in names:
+        out.append(("height", str(height)))
+    return out
+
+
+def _with_intrinsic_size(attrs, path):
+    """兜底分支用：只补原始宽高，不做缩放（缩放在 scaled_fallback 里）。"""
+    names = {name for name, _value in attrs}
+    if "width" in names and "height" in names:
+        return attrs
+    size = intrinsic_size(path)
+    if not size:
+        return attrs
+    width, height = size
+    extra = []
+    if "width" not in names:
+        extra.append(("width", str(width)))
+    if "height" not in names:
+        extra.append(("height", str(height)))
+    return attrs + extra
+
+
 def _picture_with_fallback(path, attrs, fallback):
     """同源 WebP：原图放 <source>，JPEG 兜底放 <img>。
 
@@ -352,15 +409,27 @@ class _ImageRewriter(HTMLParser):
             self.external += 1
             return _external_placeholder(src)
         if _is_unsupported(path):
+            scaled = scaled_fallback(path)
+            if scaled:
+                url, width, height = scaled
+                inner = [("src", url)] + [
+                    (name, value) for name, value in kept
+                    if name not in ("src", "width", "height")
+                ] + [("width", str(width)), ("height", str(height))]
+                return _picture_with_fallback(path, inner, url)
             fallback = fallback_url(path)
             if fallback:
-                return _picture_with_fallback(path, kept, fallback)
+                sized = _with_intrinsic_size(kept, path)
+                return _picture_with_fallback(path, sized, fallback)
             self.unsupported += 1
             return _format_placeholder(path)
-        if path == src:
-            return None
-        # 同源绝对地址 → 相对路径：少一次 DNS，也不会把主机名写进页面。
-        return _tag("img", [(name, path if name == "src" else value) for name, value in kept])
+        sized = _display_image(kept, path)
+        if sized == kept:
+            # 没缩放、也没补尺寸：只把同源绝对地址改成相对，少一次 DNS。
+            if path == src:
+                return None
+            return _tag("img", [(name, path if name == "src" else value) for name, value in kept])
+        return _tag("img", sized)
 
 
 def _rewrite_images(cleaned, hosts):

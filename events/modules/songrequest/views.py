@@ -8,7 +8,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from django.db import transaction
-from django.db.models import Count
+from django.db.models import Count, Q
 from django.utils import timezone
 from rest_framework import status as http_status
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -19,7 +19,7 @@ from rest_framework.views import APIView
 from accounts.models import is_verified
 
 from . import draw as draw_mod
-from . import lifecycle, services
+from . import lifecycle, metadata as metadata_mod, report as report_mod, services
 from .models import (
     SongAIConfig,
     SongClass,
@@ -29,12 +29,15 @@ from .models import (
     SongSeason,
     SongStudent,
     SongSubmission,
+    SongWeek,
 )
+from .links import LinkError, parse_song_url
 from .permissions import CanBroadcastSong, CanManageSong, CanReviewSong
 from .rules import rule_summary
 from .serializers import (
     ConfigInput,
     DrawActionInput,
+    MetadataPreviewInput,
     ProfileInput,
     ReviewInput,
     SeasonActionInput,
@@ -47,6 +50,18 @@ class SongSubmitThrottle(SimpleRateThrottle):
 
     scope = "song_submit"
     rate = "30/hour"
+
+    def get_cache_key(self, request, view):
+        if not request.user or not request.user.is_authenticated:
+            return None
+        return self.cache_format % {"scope": self.scope, "ident": request.user.pk}
+
+
+class SongMetadataThrottle(SimpleRateThrottle):
+    """链接元数据预览按账号限流（每次预览都可能触达平台接口）。"""
+
+    scope = "song_metadata"
+    rate = "60/hour"
 
     def get_cache_key(self, request, view):
         if not request.user or not request.user.is_authenticated:
@@ -104,6 +119,8 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
         "review_note": sub.review_note,
         "created_at": sub.created_at.isoformat(),
         "played_at": sub.played_at.isoformat() if sub.played_at else None,
+        # 平台元数据交叉验证结果（学生端只看布尔；教师端能看到快照详情）。
+        "metadata_verified": (sub.meta_snapshot or {}).get("status") == "matched",
         "can_withdraw": sub.status in (
             SongSubmission.STATUS_AI_PENDING,
             SongSubmission.STATUS_MANUAL_PENDING,
@@ -124,6 +141,7 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
         data["ai_verdict"] = sub.ai_verdict
         data["ai_confidence"] = sub.ai_confidence
         data["appeal_requested"] = sub.appeal_requested
+        data["metadata"] = sub.meta_snapshot or {}
     return data
 
 
@@ -207,6 +225,8 @@ class PortalView(APIView):
             try:
                 if season.start_date <= today <= season.end_date:
                     week = draw_mod.ensure_week(season, today)
+                    # 跨周后补发上一周入选名单（幂等；失败不影响首屏）。
+                    report_mod.finalize_finished_weeks(season, today=today)
                     if season.is_running_on(today):
                         draw_mod.ensure_day(season, today)
                     payload["week"] = [
@@ -298,8 +318,14 @@ class SubmissionListCreateView(APIView):
                 season, request.user,
                 title=serializer.validated_data["title"],
                 artist=serializer.validated_data["artist"],
-                platform=serializer.validated_data["platform"],
+                platform=serializer.validated_data.get("platform") or None,
                 url=serializer.validated_data["url"],
+            )
+        except services.MetadataMismatch as exc:
+            # 交叉验证不通过：把平台元数据回传，前端可一键填回表单再提交。
+            return Response(
+                {"detail": str(exc), "code": "metadata_mismatch", "fetched": exc.fetched},
+                status=http_status.HTTP_400_BAD_REQUEST,
             )
         except services.SubmissionError as exc:
             return Response({"detail": str(exc)}, status=400)
@@ -364,6 +390,79 @@ class PlaylistView(APIView):
                 .select_related("grade", "klass", "submission", "week").order_by("slot_index")
             ],
         })
+
+
+class MetadataPreviewView(APIView):
+    """链接预览：识别平台并抓平台元数据（提交前展示，供交叉核对）。
+
+    平台一律从链接识别，学生不用手选；酷狗等抓不到的链接返回
+    ``metadata=None`` + ``reason``，前端降级为「按你填写的信息校验」。
+    """
+
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [SongMetadataThrottle]
+
+    def post(self, request):
+        blocked = _student_gate(request)
+        if blocked:
+            return blocked
+        serializer = MetadataPreviewInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            parsed = parse_song_url(serializer.validated_data["url"])
+        except LinkError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        result = metadata_mod.fetch_metadata(parsed)
+        meta = result.metadata
+        return Response({
+            "platform": parsed.platform,
+            "platform_label": dict(SongSubmission.PLATFORM_CHOICES).get(
+                parsed.platform, parsed.platform,
+            ),
+            "track_id": parsed.track_id,
+            "url_key": parsed.url_key,
+            "canonical_url": parsed.canonical_url,
+            "metadata": (
+                {
+                    "title": meta.title,
+                    "artist": meta.artist,
+                    "album": meta.album,
+                    "duration_ms": meta.duration_ms,
+                }
+                if meta is not None else None
+            ),
+            "reason": result.reason,
+        })
+
+
+class TrackIndexView(APIView):
+    """已知曲目索引：给前端做提交前查重（只有元数据，不含学生信息）。
+
+    口径与后端 ``services._duplicate_reason`` 一致：待播 / 审核中的活跃投稿 +
+    近 30 天已播放。归一化与比较在前端完成，后端仍会兜底复核。
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        season = _season()
+        if season is None:
+            return Response({"results": []})
+        cutoff = timezone.now() - timedelta(days=services.RECENT_PLAYED_DAYS)
+        rows = (
+            SongSubmission.objects.filter(season=season)
+            .filter(
+                Q(status__in=SongSubmission.ACTIVE_STATUSES)
+                | Q(status=SongSubmission.STATUS_PLAYED, played_at__gte=cutoff)
+            )
+            .order_by("-created_at", "-id")
+            .values("id", "title", "artist", "platform", "url_key", "status", "played_at")
+        )
+        results = [
+            {**row, "played_at": row["played_at"].isoformat() if row["played_at"] else None}
+            for row in rows
+        ]
+        return Response({"results": results})
 
 
 # ---------------------------------------------------------------------------
@@ -561,6 +660,10 @@ class AdminWeekView(APIView):
         if season is None:
             return Response({"season": None, "draws": [], "carry": []})
         today = timezone.localdate()
+        try:
+            report_mod.finalize_finished_weeks(season, today=today)
+        except Exception:  # noqa: BLE001 —— 周报补发失败不拦排期页
+            pass
         overview = draw_mod.week_overview(season, today)
         return Response({
             "season": _season_payload(season),
@@ -608,6 +711,43 @@ class AdminStatsView(APIView):
             "covered_classes": covered,
             "by_status": by_status,
         })
+
+
+class AdminWeekReportView(APIView):
+    """周报：一周结束后的「入选名单」（管理页清单 + CSV 导出的数据源）。"""
+
+    permission_classes = [CanManageSong]
+
+    def get(self, request):
+        season = _season()
+        if season is None:
+            return Response({"report": None, "weeks": []})
+        try:
+            report_mod.finalize_finished_weeks(season)
+        except Exception:  # noqa: BLE001 —— 周报补发失败不拦读取
+            pass
+
+        iso_year = request.query_params.get("iso_year")
+        iso_week = request.query_params.get("iso_week")
+        if iso_year and iso_week:
+            try:
+                report = report_mod.report_for(season, int(iso_year), int(iso_week))
+            except (TypeError, ValueError):
+                return Response({"detail": "周次参数不正确"}, status=400)
+        else:
+            report = report_mod.latest_report(season)
+
+        weeks = [
+            {
+                "iso_year": week.iso_year,
+                "iso_week": week.iso_week,
+                "label": report_mod.week_label(week.iso_year, week.iso_week),
+                "reported": week.report_sent_at is not None,
+            }
+            for week in SongWeek.objects.filter(season=season)
+            .order_by("-iso_year", "-iso_week")[:26]
+        ]
+        return Response({"report": report, "weeks": weeks})
 
 
 # ---------------------------------------------------------------------------

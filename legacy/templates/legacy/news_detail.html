@@ -18,9 +18,9 @@
       </div>
 
       {% if cover_fallback %}
-      <div class="article-hero"><picture><source type="{{ cover_mime }}" srcset="{{ cover }}"><img src="{{ cover_fallback }}" alt="{{ card.title }}"></picture></div>
+      <div class="article-hero"><picture><source type="{{ cover_mime }}" srcset="{{ cover }}"><img src="{{ cover_fallback }}" alt="{{ card.title }}"{% if cover_size %} width="{{ cover_size.0 }}" height="{{ cover_size.1 }}"{% endif %}{% if cover_orig %} srcset="{{ cover_orig }}" sizes="(min-width: 1250px) 864px, 70vw"{% endif %}></picture></div>
       {% elif cover %}
-      <div class="article-hero"><img src="{{ cover }}" alt="{{ card.title }}"></div>
+      <div class="article-hero"><img src="{{ cover }}" alt="{{ card.title }}"{% if cover_size %} width="{{ cover_size.0 }}" height="{{ cover_size.1 }}"{% endif %}{% if cover_orig %} srcset="{{ cover_orig }}" sizes="(min-width: 1250px) 864px, 70vw"{% endif %}></div>
       {% elif cover_note %}
       <p class="extnote">{{ cover_note }}，因此这里不显示封面。</p>
       {% endif %}
@@ -76,9 +76,10 @@
   <div class="related-grid">
     {% for r in related %}
     <div class="rel-card{% if forloop.last %} last{% endif %}">
-      <div class="rel-media">
-        {% if r.thumb_fallback %}<a href="{% url 'legacy:news_detail' r.id %}"><picture><source type="{{ r.thumb_mime }}" srcset="{{ r.thumb }}"><img src="{{ r.thumb_fallback }}" alt="{{ r.title }}"></picture></a>
-        {% elif r.thumb %}<a href="{% url 'legacy:news_detail' r.id %}"><img src="{{ r.thumb }}" alt="{{ r.title }}"></a>
+      <div class="rel-media{% if not r.rel_crop and not r.thumb_fallback and not r.thumb %} rel-media-empty{% endif %}">
+        {% if r.rel_crop %}<a href="{% url 'legacy:news_detail' r.id %}"><img src="{{ r.rel_crop }}" alt="{{ r.title }}"{% if r.rel_dim %} width="{{ r.rel_dim.0 }}" height="{{ r.rel_dim.1 }}"{% endif %}></a>
+        {% elif r.thumb_fallback %}<a href="{% url 'legacy:news_detail' r.id %}"><picture><source type="{{ r.thumb_mime }}" srcset="{{ r.thumb }}"><img src="{{ r.thumb_fallback }}" alt="{{ r.title }}"{% if r.thumb_dim %} width="{{ r.thumb_dim.0 }}" height="{{ r.thumb_dim.1 }}"{% endif %}></picture></a>
+        {% elif r.thumb %}<a href="{% url 'legacy:news_detail' r.id %}"><img src="{{ r.thumb }}" alt="{{ r.title }}"{% if r.thumb_dim %} width="{{ r.thumb_dim.0 }}" height="{{ r.thumb_dim.1 }}"{% endif %}></a>
         {% else %}<span class="ph-img">{{ r.thumb_note|default:"暂无配图" }}</span>{% endif %}
       </div>
       <div class="rel-body">

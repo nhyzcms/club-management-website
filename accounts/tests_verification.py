@@ -209,7 +209,7 @@ class VerificationStatusEndpointTest(TestCase):
         return c.get(self.URL)
 
     def test_requires_login(self):
-        self.assertEqual(Client().get(self.URL).status_code, 302)
+        self.assertEqual(Client().get(self.URL).status_code, 401)
 
     def test_unverified_user_all_channels_none(self):
         u = User.objects.create_user(username="u", password="p")

@@ -17,10 +17,13 @@ from django.conf import settings
 from django.core.exceptions import DisallowedHost
 from django.http import FileResponse, HttpResponse
 from django.template.loader import render_to_string
+from django.urls import reverse
 from django.views.decorators.http import require_http_methods
 
 from about.models import AboutBlock, AboutPage
+from common.changelog import changelog_entry
 from common.throttles import PublicReadThrottle
+from common.version import build_info
 
 from .queries import (
     _file_url,
@@ -46,7 +49,7 @@ from .queries import (
     tutorials_page,
     vote_options,
 )
-from .images import fallback_file
+from .images import fallback_file, scaled_fallback, scaled_url
 from .sanitize import bare_host, sanitize_legacy_html
 
 
@@ -111,8 +114,75 @@ LEGACY_CSP = (
 )
 
 
+#: 主站与 test 环境的固定入口，与 ``frontend/src/constants.ts`` 里的
+#: ``PRODUCTION_URL`` / ``TEST_ENV_URL`` 是同一对地址。legacy 是服务端直出，
+#: 拿不到前端的常量，只能再写一份；``SiteEnvironmentTest`` 会读那个文件比对字面值，
+#: 只改一边会当场失败。
+PRODUCTION_URL = "https://8.153.145.175/"
+TEST_ENV_URL = "http://8.153.145.175:52603/"
+
+
+def _site_env():
+    """运行时环境名（``production`` / ``test``）。
+
+    settings 里已经小写化过一次，这里再兜一遍：手抄成 ``SITE_ENV=TEST``
+    不该让测试横幅消失——环境名的大小写不决定用户看到什么。
+    """
+    return (settings.SITE_ENV or "").strip().lower() or "production"
+
+
+def _version_label(info):
+    """页脚用的短版本号，规则与主站 ``formatVersion()`` 逐字一致。
+
+    开发版写 ``v1.4.0+3``（1.4.0 之后第 3 个提交），发布版写 ``v1.4.0``。
+    完整的 ``1.4.0-dev.3.g3e698c6`` 放在 title 里：那串把「基于哪个版本」和
+    「落后 tag 几个提交」挤在一起，直接贴到页脚会被读成「1.4.0 的测试版」。
+    """
+    if info.get("channel") == "dev" and info.get("base_version") and info.get("commits_since_tag"):
+        return "v%s+%s" % (info["base_version"], info["commits_since_tag"])
+    return "v%s" % info.get("version", "")
+
+
+def _version_title(info):
+    """悬停提示，等价于主站 ``versionTooltip()``：哪个提交、什么时候构建。"""
+    parts = ["发布版本" if info.get("channel") == "release" else "开发版本"]
+    if info.get("channel") == "dev":
+        if info.get("tag") and info.get("commits_since_tag"):
+            parts.append("%s 之后第 %s 个提交" % (info["tag"], info["commits_since_tag"]))
+        if info.get("version"):
+            parts.append("构建版本 %s" % info["version"])
+    if info.get("commit_short"):
+        parts.append("提交 %s" % info["commit_short"])
+    if info.get("built_at"):
+        parts.append("构建于 %s" % info["built_at"])
+    if info.get("source") != "build_info.json":
+        parts.append("版本来自本地源码")
+    return " · ".join(parts)
+
+
+def _site_meta():
+    """每页都要的站点元信息：环境、版本、两个入口。
+
+    ``build_info()`` 自带 lru_cache，这里不再包一层；一次调用就是取缓存 + 拼串。
+    """
+    info = build_info()
+    env = _site_env()
+    return {
+        "site_env": env,
+        "is_test_env": env == "test",
+        "version_label": _version_label(info),
+        "version_title": _version_title(info),
+        "changelog_url": reverse("legacy:changelog"),
+        "production_url": PRODUCTION_URL,
+        "test_env_url": TEST_ENV_URL,
+    }
+
+
 def _render(template_name, context, status=200):
     context.setdefault("asset_version", LEGACY_ASSET_VERSION)
+    # 环境与版本逐页注入：横幅在 404 上也要出现（测试环境最容易撞见的就是 404）。
+    for key, value in _site_meta().items():
+        context.setdefault(key, value)
     body = render_to_string(template_name, context)
     response = HttpResponse(
         body, content_type="text/html; charset=utf-8", status=status,
@@ -190,6 +260,18 @@ def not_found(request, *args, **kwargs):
     return _render("legacy/missing.html", {
         "what": "这个页面不存在，可能是地址写错了，或内容已经下线。",
     }, status=404)
+
+
+@readonly
+@require_http_methods(["GET", "HEAD"])
+def changelog(request):
+    """当前这一版的发行说明。
+
+    数据源与主站 `/changelog/` 是同一个 ``common.changelog.changelog_entry()``：
+    不复制内容、不另开数据表。镜像里只有当前版本，历史版本不在这里展开。
+    没有内容时给空状态而不是 404——「这一版没写说明」不该看起来像页面挂了。
+    """
+    return _render("legacy/changelog.html", {"entry": changelog_entry()})
 
 
 @readonly
@@ -277,7 +359,7 @@ def news_list(request):
     if page.number == 1 and not keyword.strip():
         top = featured_news()
         if top is not None:
-            feature = news_card(top)
+            feature = news_card(top, feature=True)
             items = [i for i in items if i["id"] != feature["id"]]
     return _render("legacy/news_list.html", {
         "keyword": keyword.strip()[:80],
@@ -301,18 +383,40 @@ def news_detail(request, pk):
         news.content, _own_hosts(request),
     )
     cover = cover_box(news)
+    # 头图同样交给服务端缩放：旧浏览器只认 <img> 的 width/height 属性，
+    # 图被缩到栏宽以内之后它不必再按百分比推算高度，首帧就不会被拉长。
+    cover_img, cover_size, cover_orig = cover["url"], None, ""
+    cover_fallback = cover["fallback"]
+    if cover["url"] and cover_fallback:
+        # WebP/AVIF 头图：<img> 走 JPEG 兜底（旧浏览器解不了 WebP），
+        # 尺寸按兜底图算。<source> 仍然指向原图，现代浏览器观感不变。
+        fb = scaled_fallback(cover["url"])
+        if fb:
+            cover_fallback = fb[0]
+            cover_size = (fb[1], fb[2])
+        else:
+            cover_fallback = ""
+    elif cover["url"]:
+        scaled = scaled_url(cover["url"])
+        if scaled:
+            cover_img = scaled[0]
+            cover_size = (scaled[1], scaled[2])
+            if cover_img != cover["url"]:
+                cover_orig = cover["url"]
     return _render("legacy/news_detail.html", {
         "news": news,
         "card": news_card(news),
         "author": author_name(news),
-        "cover": cover["url"],
-        "cover_fallback": cover["fallback"],
+        "cover": cover_img,
+        "cover_fallback": cover_fallback,
+        "cover_orig": cover_orig,
         "cover_mime": cover["mime"],
         "cover_note": cover["note"],
+        "cover_size": cover_size,
         "content_html": content_html,
         "external_total": external_total,
         "unsupported_total": unsupported_total,
-        "related": [news_card(n) for n in related_news(news)],
+        "related": [news_card(n, related=True) for n in related_news(news)],
     })
 
 

@@ -48,7 +48,8 @@ class MemberLookupTest(TestCase):
         self.assertEqual(len(data["results"]), 1)
         item = data["results"][0]
         self.assertEqual(item["name"], "张三")
-        self.assertEqual(item["code"], "26010201")
+        # issue #379：未认证访客的姓名查询只回脱敏码（末 2 位）。
+        self.assertEqual(item["code"], "******01")
         self.assertEqual(item["cohort"], 1)
         self.assertEqual(item["status"], "active")
         # 电话 / 校牌号等私有字段绝不下发
@@ -58,6 +59,13 @@ class MemberLookupTest(TestCase):
     def test_lookup_by_exact_name(self):
         resp = self.post("张三")
         self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.json()["results"][0]["code"], "******01")
+
+    def test_verified_viewer_sees_full_code(self):
+        """已认证用户（现场核验者）仍拿完整识别码。"""
+        c = APIClient()
+        c.force_login(_verify(User.objects.create_user(username="v", password="x")))
+        resp = c.post(self.URL, {"q": "张三"}, format="json")
         self.assertEqual(resp.json()["results"][0]["code"], "26010201")
 
     def test_partial_name_is_not_a_match(self):

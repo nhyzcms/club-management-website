@@ -7,6 +7,7 @@ import ProfileCompletionHost from "./components/ProfileCompletionHost";
 import AnnouncementHost from "./components/AnnouncementHost";
 import ShellVersionGate from "./components/ShellVersionGate";
 import LoginModalProvider from "./components/LoginModalProvider";
+import { useLoginModal } from "./components/LoginModalProvider";
 import MascotHost from "./components/mascot/MascotHost";
 import { useEmbedMode } from "./embed";
 import { api } from "./api/client";
@@ -85,6 +86,21 @@ function Loading() {
   return <div style={{ textAlign: "center", padding: "80px 0", color: "#6b7280" }}>加载中…</div>;
 }
 
+/**
+ * 登录入口页（`/#/login`）：登录是全局弹窗、没有独立页面。
+ *
+ * 服务端 `LOGIN_URL` 指到这里（`config/settings.py`），老书签 / 干净链接
+ * `/login/` 也经 SPA 深链接翻译落到这里——打开的必须是弹窗本体，
+ * 否则访客只会看到首页而不知道要登录。
+ */
+function LoginRoute() {
+  const { openLogin } = useLoginModal();
+  useEffect(() => {
+    openLogin();
+  }, [openLogin]);
+  return <HomeRoute />;
+}
+
 function MaybeMascot() {
   const embed = useEmbedMode();
   if (embed) return null;
@@ -144,6 +160,7 @@ export default function App() {
             element={<ProtectedRoute><ForcePasswordChangePage /></ProtectedRoute>}
           />
           <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/login" element={<LoginRoute />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/verify-email" element={<VerifyEmailPage />} />
           <Route path="/verify-email-pending" element={<VerifyEmailPendingPage />} />
@@ -212,9 +229,13 @@ export default function App() {
           <Route path="/" element={<HomeRoute />} />
           <Route path="/m" element={<MobileHomePage />} />
           <Route path="/m/news" element={<MobileNewsPage />} />
+          <Route path="/m/news/new" element={<ProtectedRoute><NewsFormPage mobile /></ProtectedRoute>} />
           <Route path="/m/news/:id" element={<MobileNewsDetailPage />} />
+          <Route path="/m/news/:id/edit" element={<ProtectedRoute><NewsFormPage mobile /></ProtectedRoute>} />
           <Route path="/m/activity" element={<MobileActivityPage />} />
+          <Route path="/m/activity/new" element={<ProtectedRoute><ActivityFormPage mobile /></ProtectedRoute>} />
           <Route path="/m/activity/:id" element={<MobileActivityDetailPage />} />
+          <Route path="/m/activity/:id/edit" element={<ProtectedRoute><ActivityFormPage mobile /></ProtectedRoute>} />
           <Route path="/m/tutorials" element={<MobileTutorialsPage />} />
           <Route path="/m/tutorials/:id" element={<MobileTutorialDetailPage />} />
           <Route path="/m/join" element={<MobileJoinPage />} />

@@ -39,6 +39,13 @@ if TESTING:
     # （防御性：本地若在 .env 配了 EMAIL_HOST_USER，否则会被切到真实 SMTP smtp.163.com。）
     EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
 
+# 跑操点歌：投稿时抓取平台元数据做「学生填写 × 平台曲目页」交叉验证。
+# 测试默认关闭，避免测试套件依赖外网；生产可用 SONGREQUEST_METADATA_FETCH=0 紧急关闭
+# （关闭后投稿只按学生填写的信息校验，不拦投稿）。
+SONGREQUEST_METADATA_FETCH = os.environ.get(
+    "SONGREQUEST_METADATA_FETCH", "0" if TESTING else "1",
+) == "1"
+
 
 def _https_security(debug):
     """HSTS + Secure cookies: on in production, off for local HTTP."""
@@ -46,6 +53,27 @@ def _https_security(debug):
         "SECURE_HSTS_SECONDS": 0 if debug else 31536000,
         "SESSION_COOKIE_SECURE": not debug,
         "CSRF_COOKIE_SECURE": not debug,
+    }
+
+
+def _cookie_names(site_env):
+    """test 环境的 Cookie 名加 ``test_`` 前缀，避免与同主机名下的生产互踩。
+
+    根因（issue #415，2026-12 实测）：生产与 test 跑在同一主机名
+    ``8.153.145.175``（生产 https、test http:52603）。Cookie 不区分端口与协议，
+    生产下发的 ``csrftoken`` / ``sessionid`` / ``device_token`` 带 ``Secure``；
+    浏览器执行 RFC 6265bis「Leave Secure Cookies Alone」——非安全源不得创建/覆盖
+    同名 cookie，test 环境的 Set-Cookie 被**静默丢弃**，于是登录/注册一律
+    ``CSRF cookie not set``。
+
+    换名是唯一不依赖域名的解法（Cookie 名不同 → 不构成同名覆盖）。
+    生产（默认）保持 Django 原生名，行为零变化。
+    """
+    prefix = "test_" if (site_env or "").strip().lower() == "test" else ""
+    return {
+        "CSRF_COOKIE_NAME": f"{prefix}csrftoken",
+        "SESSION_COOKIE_NAME": f"{prefix}sessionid",
+        "DEVICE_TOKEN_COOKIE_NAME": f"{prefix}device_token",
     }
 
 
@@ -150,6 +178,10 @@ MIDDLEWARE = [
     'common.middleware.BasicAuthGateMiddleware',
     # 维护旗标 run/MAINTENANCE：503 HTML，不碰 DB / session（须先于 Session/CSRF/Tus）。
     'common.middleware.MaintenanceModeMiddleware',
+    # /admin/ 的 IP 白名单（issue #382）：ADMIN_ALLOWED_IPS 为空时是 no-op。
+    'common.middleware.AdminIPAllowlistMiddleware',
+    # 429 给浏览器导航一张人看的页面（SPA/API 仍是 JSON）。
+    'common.middleware.ThrottleHTMLMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'corsheaders.middleware.CorsMiddleware',
@@ -166,8 +198,13 @@ MIDDLEWARE = [
     # 统一设备令牌（ADR-0047）：请求阶段挂 request.device_token，响应阶段发 Cookie。
     # 须早于 MultiDeviceSessionMiddleware（后者要读它）。
     'accounts.middleware.DeviceTokenMiddleware',
+    # 风控封禁（ADR-0053）：须在 DeviceTokenMiddleware 之后（要读它的风险标记），
+    # 在 MultiDeviceSessionMiddleware 之前（被封的请求不必再碰会话）。
+    'accounts.middleware.RiskGuardMiddleware',
     'accounts.middleware.MultiDeviceSessionMiddleware',
     'accounts.middleware.LoginThrottleMiddleware',
+    # 未登录的 XHR 拿 401 JSON，而不是跟着 302 去下载 HTML 登录页（issue #416）。
+    'accounts.middleware.ApiLoginRedirectMiddleware',
     # tus 数字头格式闸门：须早于 TusMiddleware（后者裸 int()，畸形值即 500，审计 #273）。
     'attachments.middleware.TusHeaderValidationMiddleware',
     # tus 可续传上传：把 Tus-* / Upload-* 请求头解析到 request 属性上。
@@ -325,9 +362,27 @@ SECURE_HSTS_SECONDS = _https["SECURE_HSTS_SECONDS"]
 SESSION_COOKIE_SECURE = _https["SESSION_COOKIE_SECURE"]
 CSRF_COOKIE_SECURE = _https["CSRF_COOKIE_SECURE"]
 
+# test 环境与生产同主机名 → Cookie 名隔离（issue #415）；生产保持原生名。
+_cookies = _cookie_names(SITE_ENV)
+CSRF_COOKIE_NAME = _cookies["CSRF_COOKIE_NAME"]
+SESSION_COOKIE_NAME = _cookies["SESSION_COOKIE_NAME"]
+DEVICE_TOKEN_COOKIE_NAME = _cookies["DEVICE_TOKEN_COOKIE_NAME"]
+
 # 「记住登录」勾选时的会话有效期（30 天）。不勾 → login_view 调 set_expiry(0)，
 # Django 按浏览器会话 cookie 处理（max-age 不下发，关闭浏览器即失效）。
 REMEMBER_LOGIN_SECONDS = 30 * 24 * 60 * 60
+
+# ── 问卷附件上传的分源日配额（issue #381）─────────────────────────────
+# 全局配额（policy.survey_upload_daily_bytes）是全站兜底；这里再加「单一设备 /
+# 单一 IP」的日上限，避免一个来源把全体用户当天的额度写满。
+# 设备维度是主约束；IP 维度只作高水位兜底——校园 NAT 下几十台设备共用一个出口 IP，
+# 5MB/天/IP 这类小额度会把整间机房一起挡掉。
+SURVEY_UPLOAD_DEVICE_DAILY_BYTES = int(
+    os.environ.get("SURVEY_UPLOAD_DEVICE_DAILY_BYTES", 20 * 1024 * 1024)
+)
+SURVEY_UPLOAD_IP_DAILY_BYTES = int(
+    os.environ.get("SURVEY_UPLOAD_IP_DAILY_BYTES", 100 * 1024 * 1024)
+)
 
 # IP → 城市定位（离线 ip2region xdb，魏 11MB，不入库；缺失时自动降级为只记 IP）。
 IP2REGION_DB = os.environ.get("IP2REGION_DB", str(BASE_DIR / "data" / "ip2region_v4.xdb"))
@@ -336,6 +391,12 @@ IP2REGION_DB = os.environ.get("IP2REGION_DB", str(BASE_DIR / "data" / "ip2region
 # P3 自己的测试用 override_settings 打开。生产可置 LOGIN_CHALLENGE=0 应急回滚。
 LOGIN_CHALLENGE_ENABLED = (
     os.environ.get("LOGIN_CHALLENGE", "1") != "0" and sys.argv[1:2] != ["test"]
+)
+
+# 风控封禁（ADR-0053）。RISK_BAN=0 是应急总闸：中间件整体跳过，一个请求都不判。
+# 2026-12-04 取消影子期：默认就拦；RISK_BAN=0 是唯一总闸。
+RISK_BAN_ENABLED = (
+    os.environ.get("RISK_BAN", "1") != "0" and sys.argv[1:2] != ["test"]
 )
 
 # ---- 邮件 / SMTP ----
@@ -360,7 +421,21 @@ NOTIFICATIONS_DELIVERY_ASYNC = os.environ.get(
     "NOTIFICATIONS_DELIVERY_ASYNC", "0" if TESTING else "1",
 ).lower() in ("1", "true", "yes", "on")
 
+# 登录入口：前端是 HashRouter，登录是全局弹窗、没有独立页面。
+# 这里保留服务端路径 `/login/`（`login_required` 的 302 目标），由
+# `config.urls.SPA_PATH_PREFIXES` 把它 302 到 `/#/login`，再由 `App.tsx` 的
+# `LoginRoute` 打开弹窗；XHR 上的 302 另由 `ApiLoginRedirectMiddleware`
+# 改写成 401 JSON——少了后两者，匿名请求就会拿到 HTML 错误页。
 LOGIN_URL = "/login/"
+
+# /admin/ 的 IP 白名单（issue #382）。留空 = 不限制（默认，行为零变化）；
+# 配置后只允许这些 IP 访问后台，其余一律 404（不暴露后台存在性）。
+# 例：ADMIN_ALLOWED_IPS="8.153.145.175,10.0.0.8"
+ADMIN_ALLOWED_IPS = [
+    ip.strip()
+    for ip in os.environ.get("ADMIN_ALLOWED_IPS", "").split(",")
+    if ip.strip()
+]
 
 # Origin of the frontend, used to build links sent to users (e.g. password-reset /
 # verify-email email). Override via the FRONTEND_URL env var in production.
@@ -382,6 +457,11 @@ MEDIA_ROOT = DATA_DIR / "media"
 # 注意：DEBUG 下 config/urls.py 会用 static(MEDIA_URL) 公开服务整个 MEDIA_ROOT，
 # 故私有存储必须落在 MEDIA_ROOT 之外（见 #31 / ADR 0002）。
 PRIVATE_MEDIA_ROOT = DATA_DIR / "private_media"
+
+# 附件发文件（#437）：置 1 时 AttachmentFileView 只回 X-Accel-Redirect，字节由 nginx
+# 的 internal location 直接发（Range 也交给 nginx）；置 0 时退回 Django FileResponse，
+# 供没有 nginx 的开发环境使用。生产 .env 必须为 1。
+ATTACHMENT_X_ACCEL = os.environ.get("ATTACHMENT_X_ACCEL", "0").strip() == "1"
 
 # ---- Cloudflare Turnstile（人机校验，自助注册用）----
 # 两项都空 → 功能关闭。都配了才启用：sitekey 经 GET /site-policy/ 下发，secret 只留进程内。

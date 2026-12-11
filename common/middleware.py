@@ -3,12 +3,13 @@ import base64
 import binascii
 import hashlib
 import hmac
+import json
 import os
 from pathlib import Path
 
 from django.conf import settings
 from django.core import signing
-from django.http import HttpResponse
+from django.http import HttpResponse, HttpResponseNotFound
 from django.template.loader import render_to_string
 
 from common.maintenance import REASON_UPDATE, read_status
@@ -46,6 +47,29 @@ class MaintenanceModeMiddleware:
         response["Cache-Control"] = "no-store"
         response["Retry-After"] = "5" if status and status.reason == REASON_UPDATE else "120"
         return response
+
+
+class AdminIPAllowlistMiddleware:
+    """按 ``ADMIN_ALLOWED_IPS`` 限制 `/admin/` 的来源 IP（issue #382）。
+
+    默认留空 = **no-op**（生产升级不会因为漏配变量把管理员锁在门外）；
+    配置后非白名单来源一律 404——返回 403 等于告诉扫描器「这里有个后台」。
+
+    取 IP 复用站点的统一口径（`get_client_ip`：XFF 末段，REMOTE_ADDR 缺失或
+    回环时信任转发头），不在这里另写一套。只拦 `/admin`，SPA / API / 静态不受影响。
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        allowed = getattr(settings, "ADMIN_ALLOWED_IPS", None) or []
+        if allowed and (request.path == "/admin" or request.path.startswith("/admin/")):
+            from accounts.utils import get_client_ip
+
+            if get_client_ip(request) not in allowed:
+                return HttpResponseNotFound("Not Found")
+        return self.get_response(request)
 
 
 class BasicAuthGateMiddleware:
@@ -150,3 +174,98 @@ class BasicAuthGateMiddleware:
             )
         except UnicodeEncodeError:
             return False
+
+#: 限流页：浏览器导航撞 429 时看到的页面，而不是一坨 JSON。
+#: 模板经 str.format 填充，CSS 花括号须写成 {{ }}。
+_THROTTLED_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>请求过于频繁</title>
+<style>
+  :root {{
+    color-scheme: light dark;
+    --bg: #f6f7f9; --card: #fff; --fg: #1f2328; --muted: #656d76; --accent: #2563eb;
+  }}
+  @media (prefers-color-scheme: dark) {{
+    :root {{ --bg: #0d1117; --card: #161b22; --fg: #e6edf3; --muted: #8b949e; --accent: #58a6ff; }}
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{
+    margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+    background: var(--bg); color: var(--fg);
+    font: 15px/1.7 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  }}
+  .card {{
+    width: min(420px, 100%); background: var(--card); border-radius: 14px;
+    padding: 32px 28px; box-shadow: 0 8px 30px rgba(0,0,0,.08); text-align: center;
+  }}
+  .code {{ font-size: 13px; letter-spacing: .12em; color: var(--muted); }}
+  h1 {{ margin: 6px 0 10px; font-size: 22px; }}
+  p {{ margin: 0 0 8px; color: var(--muted); }}
+  .wait {{ margin: 18px 0 22px; font-size: 15px; }}
+  .wait strong {{ color: var(--accent); font-size: 19px; }}
+  a.btn {{
+    display: inline-block; padding: 10px 22px; border-radius: 999px;
+    background: var(--accent); color: #fff; text-decoration: none; font-weight: 600;
+  }}
+  .hint {{ margin-top: 18px; font-size: 12px; color: var(--muted); }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="code">429 · TOO MANY REQUESTS</div>
+    <h1>慢一点，站点有点忙</h1>
+    <p>你的操作频率超过了站点的限制，稍等片刻再来。</p>
+    <div class="wait">{wait}</div>
+    <a class="btn" href="javascript:location.reload()">刷新重试</a>
+    <div class="hint">一直遇到这个页面？请联系社长或信息组。</div>
+  </div>
+</body>
+</html>
+"""
+
+
+class ThrottleHTMLMiddleware:
+    """把浏览器导航拿到的 429 从 JSON 换成一张人看的页面。
+
+    只改「导航请求」：``Accept`` 含 ``text/html``（浏览器地址栏 / 表单提交）且
+    响应是 JSON。SPA 与 API 客户端拿到的仍是 DRF 原样的 JSON 契约，前端靠
+    ``detail`` 字段分支不受影响。
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        if getattr(response, "status_code", None) != 429:
+            return response
+        if "text/html" not in (request.headers.get("Accept") or ""):
+            return response
+        # 不按响应类型过滤：DRF 的可浏览 API 在 429 时会给一页调试 HTML，
+        # 对人来说还不如一张说明卡；统一换成我们的页面。
+
+        wait = self._retry_seconds(response)
+        text = f"约 <strong>{wait}</strong> 秒后可重试" if wait else "请稍后再试"
+        return HttpResponse(
+            _THROTTLED_HTML.format(wait=text),
+            status=429,
+            content_type="text/html; charset=utf-8",
+        )
+
+    @staticmethod
+    def _retry_seconds(response) -> int | None:
+        header = response.get("Retry-After")
+        if header and header.isdigit():
+            return int(header)
+        try:
+            payload = json.loads(response.content.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return None
+        value = payload.get("retry_after") if isinstance(payload, dict) else None
+        try:
+            return int(float(value)) if value not in (None, "") else None
+        except (TypeError, ValueError):
+            return None

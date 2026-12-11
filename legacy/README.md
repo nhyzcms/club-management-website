@@ -25,6 +25,24 @@
 6. **兜底图是缓存文件，不是站点数据**：存在 `CLUB_DATA_DIR/legacy-cache/`，
    token 带源图 mtime+size，源图换了 URL 就换；别把它挪进 MEDIA_ROOT 当内容发。
 
+## 环境标识：同一个镜像跑生产与 test
+
+`deploy/test/` 那套 compose 与生产用同一个镜像，只靠环境变量 `SITE_ENV=test` 区分。
+legacy 因此要在页面上把「你在哪」说清楚，否则读者分不清自己看到的是不是真站：
+
+- **test 环境**（`SITE_ENV` 大小写不敏感，见 `views._site_env()`）在页面最顶部挂
+  `.test-banner`：`TEST` 徽标 +「测试环境 · 数据与生产隔离 · 请勿录入真实数据」+
+  「返回生产 →」。404 页也挂——测试环境里最容易撞见的就是 404。
+- **生产**页脚给一个 `.footer-test-env` 链接，指向 test 环境的 `/legacy/`；test 环境不显示它。
+- 页脚每个环境都有版本 chip（发布版 `v1.4.1`，开发版 `v1.4.1+3`，规则与主站
+  `formatVersion()` 一致）和「更新日志」入口，链到 `/legacy/changelog/`：当前这一版的
+  发行说明，数据源与主站是同一个 `common.changelog.changelog_entry()`；没有内容时给空状态
+  而不是 404（「这一版没写说明」不该看起来像页面挂了）。
+
+两个地址写在 `views.py` 顶部（`PRODUCTION_URL` / `TEST_ENV_URL`），与
+`frontend/src/constants.ts` 是同一对值；`SiteEnvironmentTest` 会读那个文件比对字面值，
+改一边忘了另一边会当场失败。横幅只能用 class——CSP 是 `style-src 'self'`，内联样式会被拦。
+
 ## 2026-11 安全审计后的约定
 
 审计报告打的是线上 1.2.1。下面每一条都配了回归测试，改这些代码前先看测试名。
@@ -91,6 +109,110 @@ IE8 时代原文，现站已下架，存档：
 结论：`/legacy/` 在 IE8 上是"CSS 2.1 + 未知元素降级"，不会白屏，也不用 polyfill；
 真正的红线只有两条 —— **别用 CSS3 选择器兜底列表**、**别把图片的兜底从 `<img>` 挪走**。
 
+## IE6/7 象征性兼容（2026-12）
+
+能到 IE6/7 手里的只有一条通道：**测试环境的明文 http**（`http://8.153.145.175:52603/legacy/`）。
+生产只开 TLS 1.2/1.3，XP/2003 上的 IE6/7 连握手都过不去，页面根本到不了浏览器——所以这里的
+目标只是「万一连上了不至于读不了」，不是像素还原。
+
+依据仍是官方表（`cc351024`，列依次为 IE5 / 5.5 / IE6 / IE7 / IE8 / IE9）：
+
+| 我们用到的 | IE6 | 依据 | 本仓库的处理 |
+| --- | --- | --- | --- |
+| `max-width` / `min-width` / `max-height` / `min-height` | **不支持** | 官方表四行都是 No,No,No,Yes,Yes,Yes → IE7 起才有 | 封面不再靠 CSS 缩放：头条与列表缩略图由**服务端按框裁好**（`ImageOps.fit`，居中裁），页面只写死框宽高；其余定高图框在 `* html` 里补定宽；正文图/头图**完全不在 CSS 里声明尺寸**（现代缩放规则整段藏在 `@media only screen` 里，IE6/7/8 不认媒体查询、整块跳过），只靠服务端写好的属性；`.feature-body` 用 `height` 顶替 `min-height`（IE6 把 height 当最小值） |
+| `overflow-x` / `overflow-y` | Partial | 只认 `overflow` 简写 | 只写 `overflow: hidden`，没分开写过。注意它**不触发 IE6 的 hasLayout**（IE7 才进触发清单），所以清浮动要另配 `height: 1%`，见下第 4 条 |
+| `position` | Partial | 没有 `fixed` | 全站没用 `fixed` |
+| `display` | Partial | `inline-block` 只对原生 inline 元素生效 | 徽标/chip/分页都挂在 `a`/`span` 上，恰好是原生 inline |
+| `word-wrap` | **支持** | 官方表：IE5 起全 Yes | `body { word-wrap: break-word }`，长 URL 不会撑破版心；现代浏览器同样受益，因此不需要 hack |
+| `float` / `clear` / `line-height` / 背景图 | 支持 | 官方表全 Yes | 版式主力 |
+| `.a.b` 复合类选择器 | 只按 `.b` 匹配 | 官方表 `css-sel2` IE6 = Partial | `.type-tab.active`、各种 `.xxx.last` 在 IE6 会命中页面上所有 `.active`/`.last`；**已知降级，不拆** |
+| `@media` / `:last-child` / `rgba()` / 圆角 / 阴影 | 不支持 | 与 IE8 同一批证据，见上一节 | IE6 补丁里一条都不写（`LegacyCssCompatTest` 会拦） |
+
+落地的只有 `static/legacy/legacy.css` 末尾的「IE6 象征性兼容」一节，全部用 `* html` 前缀
+（IE6/5.5 认、IE7 起忽略），外加一条对全站生效的 `body { word-wrap: break-word }`：
+
+1. **头条与列表缩略图改由服务端裁切**（`legacy/images.py` 的 `crop_url()` + `ImageOps.fit(centering=(0.5, 0.5))`）：
+   头条框 `480×240`（`FEATURE_CROP = (960, 480)`，二倍图）、列表缩略图 `220×140`（`THUMB_CROP = (440, 280)`）。
+   页面只写死框宽高；现代浏览器用 `width: 100%; height: auto`，IE6 这两处额外把宽高都钉死
+   （`220×140` / `480×240`）——图已经是裁好的 2 倍图，宽高定死不会变形，还能绕开 IE6
+   「图片解码前先按容器高摆、解码后不重排」的老毛病（表现为首次进入封面是扁的、点进详情再回来才对）。
+   IE6–8 既没有 `object-fit` 也没有 `background-size`、还不许挂脚本，浏览器端无解，只能服务端先裁。
+   裁切尺寸进缓存键（`_token_for` 带 `WxH`），同一张原图的不同框各占一份缓存文件。
+2. 其余定高图框仍在 `* html` 里补定宽——教程封面 `170px`、图集 `180px`。
+   这些父级是**固定高度** + `overflow: hidden`，IE6 里 `max-width/max-height` 失效，图片按
+   原尺寸撑开只会露出左上角。「继续阅读」的卡片不在此列：它的框高不写死，图由服务端按
+   `520:300` 裁好（见 `queries.REL_CROP`）；IE6 里它改成定宽 `300px` 的两列、图 `300×173`
+   （见下第 7 条）。正文图与文章头图也不在此列，见第 7 条。
+3. `.feature-body` 补 `height: 240px`：IE6 把 height 当 min-height 用，等价于把 `min-height`
+   补回来，否则右栏塌到内容高度、绝对定位的作者行会压住正文。
+4. `.btn-mini` 补 `margin-left: 4px` 和显式字体栈：IE6 的 float + margin-left 会翻倍，
+   且不认 `font-family: inherit`（会退回 Times）。
+5. 全站清浮动的容器（`.news-item`、`.feature`、`.news-layout`、`.stat-row`、`.tgrid` 等，
+   共 21 个选择器）补 `height: 1%`。`overflow: hidden` 在 IE6 里不触发 hasLayout，float
+   会直接逃出父框、在行内横向累积：新闻列表一条比一条右移成阶梯状，首页「社团概览」的
+   键值行塌成 0 高、把下面的链接顶进行里。IE6 把 `height` 兼作 min-height，父高 auto 时
+   按 auto 解析，所以不会压扁内容。
+6. 头条卡不再双浮动：左右各 50% 的 `float` 在 IE6 里取整后超出 100%，右栏被挤到图片下方。
+   现在两种内核走同一条路径——图 `float: left` 定宽 `480px`，正文用 `margin-left: 480px`
+   的普通块（窄屏媒体查询里 `margin-left: 0`），不再依赖 IE6 的浮动取整行为。
+7. 正文图与文章头图**不在浏览器里缩放**：服务端先把超过栏宽的图等比缩到
+   `CONTENT_MAX_WIDTH = 700`（`images.scaled_url`，1024 窗下正文栏约 707px），
+   再把缩放后的真实像素写进 `<img>` 的 `width`/`height` 属性；IE6 一节对这两处
+   **一条 CSS 尺寸都不给**（`* html` 里没有 `.article-hero img`；`.prose img` 只有
+   `display: block; margin`——内联图会被挤到行尾、看起来歪到右边，但与尺寸无关）。
+   IE6 只要看到百分比宽度或 `height: auto` 就自己去算高，算错的方向是纵向拉长，
+   而且解码完不重排——限速 40 KB/s 的对照页（`slow/prose-fill.html`）里带
+   `height: auto` 的两组一律变形，只给属性、CSS 不碰尺寸的那组永远正确
+   （本地 `file://` 看不到，图几毫秒就解码完）。
+   现代浏览器照旧 `max-width: 100%; height: auto`；图被缩过时 `srcset` 指回原图
+   （`sizes="(min-width: 1250px) 864px, 70vw"`），宽屏不会糊。缩放图的缓存键含
+   `images.ENCODER_VERSION`，改缩放参数即刻换文件。
+8. 浮动元素的水平 margin 在 IE6 上翻倍：`.tcard` 的 `1.5%` 左边距变成 `3%`，
+   第一列比标题栏右移一截。给 `.tcard` 补 `display: inline`（官方解法）并把左边距归零，
+   第一列因此与页头的左边框对齐。
+9. 无封面时的占位文字一律**由父框定位**，不写死「上内边距 = 半个框高」：
+   `.ph-img { position: absolute; left: 0; width: 100%; top: 50%; height: 1.6em; margin-top: -0.8em }`，
+   父框给 `position: relative` + 一个确定的高度即可。以前是三处硬编码（`.ph-img` 56px、
+   列表缩略图 84px、图集 78px），框一改尺寸文字就偏，现在换框尺寸不用重算数字。
+   「继续阅读」的空框改用 `.rel-media-empty`：`padding-bottom: 57.6923%`（= `REL_CROP`
+   的 300/520，CSS 2.1 里百分比内边距按**宽度**算），空框与有图的卡片严格等高，
+   卡片一宽一窄都跟得上；有封面时模板不挂这个类，高度交给图片本身。
+
+10. 正文 `<img>` 一律补上**显示像素**的 `width`/`height`（`sanitize.py` 的
+    `_display_image`：先 `images.scaled_url()` 把超宽图缩到 700，再写属性）。
+    WebP/AVIF 头图（旧 IE 解不了）走 `images.scaled_fallback()`：`<source>` 指原图，
+    `<img>` 指 JPEG 兜底并带兜底图的真实像素——**小图也必须换兜底**，否则 IE6 一片空白。IE6 拿不到宽高比时，**首帧**会把高度
+    算错——真机表现为「第一次点开某篇新闻，正文图被纵向拉长，改窗口大小或重新进入就
+    正常」。属性把比例提前交给排版引擎，首帧即正确；顺带在图片下载前占住位置，页面不跳。
+    作者自己写了 `width`/`height` 的一律保留（也保留作者想要的缩放）。
+
+    列表缩略图、头条、继续阅读的封面同样补属性（`queries.box_size`：裁过的图直接用
+    `THUMB_CROP`/`FEATURE_CROP`/`REL_CROP` 的像素，退回原图时读文件头）。IE6 里
+    这几处曾出现「首帧被拉长、重排后回正」，根因与正文图相同。
+
+    裁切图一律存**基线** JPEG（`images._convert` 不写 `progressive=True`）：IE6 解渐进式
+    图片时先按第一遍扫描的不完整尺寸排版，解码完又不重排，配 CSS 百分比宽度就是
+    「首帧被拉长、拖一下窗口才回正」。编码参数进缓存键（`images.ENCODER_VERSION`），
+    改参数即刻换文件，不会继续发旧缓存。
+
+**为什么不用区分 quirks 模式**：`legacy/base.html` 用的是带 system id 的 HTML 4.01
+Transitional DOCTYPE，IE6/7/8 一律按 standards 解析（真机截图也印证了盒模型正常：`.thumb` 的
+220px 是内容宽，不是含边框宽）。而本节修的是 hasLayout——IE6 的引擎级概念，quirks 下同样存在，
+`height: 1%` 两种模式行为一致；即使哪天 DOCTYPE 被弄丢、页面掉进 quirks，这 21 条规则照样生效
+（顺带：真掉进 quirks 时 `width` 会含边框，缩略图的 `220px` 只剩 218 的内容宽，钉死的
+`220×140` 会被 `overflow: hidden` 裁掉右边和下边各 2px——可见范围内不变形，可以接受）。`* html` 前缀是 IE6/5.5 专属——IE7 修好了选择器引擎，
+`* html` 在 IE7/8（含兼容性视图）里永远匹配不到，所以对 IE8 零影响；
+`LegacyCssCompatTest.test_block_is_ie6_only` 会盯住这条边界。
+
+明确**不做**的一件事，是取舍而不是遗漏：
+
+- **复合类选择器不拆**（`.prop-card.last`、`.type-tab.active` 等）。拆成单类要同时改模板和
+  测试，收益只是几根分隔线；IE6 上多出来的边框/少掉的分隔线属于可接受降级。
+
+验收限制：Playwright 没有 IE 引擎，测试客户端只验 HTML 不验 CSS 引擎，所以
+`LegacyCssCompatTest` 钉的是**边界**（`* html` 前缀、属性白名单、禁止 CSS3、四个图框都有宽度），
+真正的观感只能在装了 IE6 的 XP 虚拟机里看。
+
 ## 新增一个页面（4 步）
 
 1. `legacy/queries.py` 加查询（复用 `public_*()` 的过滤链，别新写 `filter()`）。
@@ -118,8 +240,9 @@ SECRET_KEY=dev DJANGO_DEBUG=1 python manage.py test legacy
 - **`/legacy/` 下任何没匹配上的路径**：走 `urls.py` 末尾的兜底路由，回 legacy 自己的中文 404 页。
 - **改了 WebP 处理逻辑后现代浏览器也看不到图**：说明兜底被写成了唯一路径。检查模板是否
   还在用 `<picture>`、`cover_mime` 是否为空（空 `type` 会让浏览器跳过 `<source>`）。
-- **图片被压扁**：容器给了固定高度时，图片只能用 `width/height:auto + max-width/max-height`
-  （IE8 没有 `object-fit`，同时写死宽高必然变形），垂直居中靠容器的 `line-height` + `vertical-align:middle`。
+- **图片被压扁**：封面走服务端裁切（`crop_url()`），裁切比例与框完全一致，所以 IE6 里同时
+  钉死宽高也不会变形。反过来，**没有裁过的图**（`article-hero` / `prose`）服务端已按原图
+  比例写死宽高，CSS 里绝不能再改宽度——只改宽不改高就是压扁/拉长。
 - **把站内图判成外链**：`_own_hosts()` 决定哪些主机名算自己（请求 Host / ALLOWED_HOSTS /
   FRONTEND_URL）；换域名或改用 IP 访问时，新主机名要能被这三处之一覆盖，否则正文里的绝对地址会被拦。
 - **手机窄屏样式**：只写在 `legacy.css` 末尾的 `@media only screen and (...)` 里。必须带 `only`：

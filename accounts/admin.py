@@ -35,11 +35,9 @@ from .member_roster import (
     plan_import,
 )
 from .models import (
-    AccountDeletionLog,
     AccountDevice,
     AccountIdentity,
     AccountLifecycle,
-    AdminAccessLog,
     AuthCode,
     AuthCodeRedemption,
     DeviceToken,
@@ -49,6 +47,7 @@ from .models import (
     MemberEquipment,
     MemberIdentity,
     Profile,
+    RiskBan,
     SecurityQuestion,
     StepUpEvent,
     Verification,
@@ -1101,7 +1100,7 @@ class StepUpEventAdmin(admin.ModelAdmin):
         return False
 
 
-# ---- 账号安全中心（P4）：登录事件 / 设备 / 管理端访问审计 ----
+# ---- 账号安全中心（P4）：登录事件 / 设备（只读）----
 
 @admin.register(LoginEvent)
 class LoginEventAdmin(admin.ModelAdmin):
@@ -1123,47 +1122,58 @@ class LoginEventAdmin(admin.ModelAdmin):
     def has_delete_permission(self, request, obj=None):
         return False
 
-    def changelist_view(self, request, extra_context=None):
-        # 查看即留痕：谁看了谁的登录记录（scope=login_events）
-        target_id = request.GET.get("user__id__exact") or None
-        try:
-            target_id = int(target_id) if target_id else None
-        except (TypeError, ValueError):
-            target_id = None
-        AdminAccessLog.objects.create(
-            actor=request.user,
-            target_id=target_id,
-            scope="login_events",
-            ip=get_client_ip(request),
-        )
-        return super().changelist_view(request, extra_context)
-
-
 @admin.register(AccountDevice)
 class AccountDeviceAdmin(admin.ModelAdmin):
-    """设备记录（只读）：信任状态只由二次验证写入，后台不提供手改。"""
+    """设备记录（只读 + 封禁动作）：字段仍是事实，不允许手改。
 
-    list_display = ("user", "label", "platform", "last_city", "last_seen", "trusted_at", "revoked_at")
-    list_filter = ("platform", "last_city")
+    唯一能做的动作是「封禁该设备」：写 ``blocked_at``，同时吊销这台设备的在线
+    会话。封禁后该设备的登录请求一律 403（``accounts/views.py`` LoginView），
+    登录信号也不会给它建会话（``accounts/utils.record_user_session``）。
+    想让犯人换个手法绕过？换 UA 会得到新的 device_token，但账号还在——所以
+    封禁是**提高成本**，不是身份认证的替代品。
+    """
+
+    list_display = (
+        "user", "label", "platform", "last_city", "last_seen",
+        "trusted_at", "revoked_at", "blocked_at",
+    )
+    list_filter = ("platform", "last_city", "blocked_at")
     search_fields = ("user__username", "device_id", "label", "model")
     raw_id_fields = ("user",)
     ordering = ("-last_seen",)
+    actions = ("block_devices", "unblock_devices")
+
+    @admin.action(description="封禁该设备（立即下线，禁止再登录）")
+    def block_devices(self, request, queryset):
+        from .models import UserSession
+
+        now = timezone.now()
+        sessions = 0
+        for device in queryset:
+            device.blocked_at = now
+            device.blocked_reason = device.blocked_reason or "管理员封禁"
+            device.revoked_at = now
+            device.save(update_fields=["blocked_at", "blocked_reason", "revoked_at"])
+            sessions += UserSession.objects.filter(
+                account_device=device, revoked_at__isnull=True,
+            ).update(revoked_at=now, revoked_reason=UserSession.REVOKE_SECURITY)
+        self.message_user(request, f"已封禁 {queryset.count()} 台设备，吊销 {sessions} 个在线会话。")
+
+    @admin.action(description="解除封禁")
+    def unblock_devices(self, request, queryset):
+        updated = queryset.update(blocked_at=None, blocked_reason="")
+        self.message_user(request, f"已解除 {updated} 台设备的封禁。")
+
+    def get_readonly_fields(self, request, obj=None):
+        # 字段全是事实，不允许手改；但保留「可改」权限位，否则 changelist 不给
+        # 勾选、封禁动作根本发不出去（同 DeviceTokenAdmin 的做法）。
+        return [f.name for f in self.model._meta.fields]
 
     def has_add_permission(self, request):
         return False
 
-    def has_change_permission(self, request, obj=None):
-        return False
-
     def has_delete_permission(self, request, obj=None):
         return False
-
-    def changelist_view(self, request, extra_context=None):
-        AdminAccessLog.objects.create(
-            actor=request.user, target=None, scope="devices", ip=get_client_ip(request),
-        )
-        return super().changelist_view(request, extra_context)
-
 
 @admin.register(DeviceToken)
 class DeviceTokenAdmin(admin.ModelAdmin):
@@ -1206,48 +1216,6 @@ class DeviceTokenAdmin(admin.ModelAdmin):
         self.message_user(request, f"已封禁 {len(rows)} 个设备令牌。", messages.SUCCESS)
 
 
-@admin.register(AccountDeletionLog)
-class AccountDeletionLogAdmin(admin.ModelAdmin):
-    """彻底删除审计：只读，不给增删改（记录本身就是取证用的）。"""
-
-    list_display = (
-        "created_at", "target_username", "target_id", "mode",
-        "actor_username", "ip",
-    )
-    list_filter = ("mode",)
-    search_fields = ("target_username", "actor_username")
-    date_hierarchy = "created_at"
-    ordering = ("-created_at", "-id")
-
-    def has_add_permission(self, request):
-        return False
-
-    def has_change_permission(self, request, obj=None):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-
-@admin.register(AdminAccessLog)
-class AdminAccessLogAdmin(admin.ModelAdmin):
-    """管理端访问留痕（只读）：监控权本身也要可审计。"""
-
-    list_display = ("created_at", "actor", "target", "scope", "ip")
-    list_filter = ("scope",)
-    search_fields = ("actor__username", "target__username")
-    ordering = ("-created_at",)
-
-    def has_add_permission(self, request):
-        return False
-
-    def has_change_permission(self, request, obj=None):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-
 @admin.register(MemberEquipment)
 class MemberEquipmentAdmin(admin.ModelAdmin):
     """社员设备（2026-11-10）：按社员浏览 / 搜索物品名，管理员可改名或删除。
@@ -1273,3 +1241,59 @@ class MemberEquipmentAdmin(admin.ModelAdmin):
     def cohort(self, obj):
         identity = getattr(obj.user, "member_identity", None)
         return identity.cohort if identity else "—"
+
+
+@admin.register(RiskBan)
+class RiskBanAdmin(admin.ModelAdmin):
+    """风控封禁台账（ADR-0053）：只读 + 两个动作（解除 / 候选转正式）。
+
+    为什么不让手改：``expires_at`` 与缓存里的封禁是同一件事的两份表述，手改数据库
+    不会改缓存——看起来解封了、实际还在拦。要解封请用「解除所选封禁」动作或
+    ``manage.py lift_ban``，两个入口都会清缓存。
+    """
+
+    list_display = (
+        "created_at", "prefix", "rule", "status", "strike", "expires_at", "lifted_by",
+    )
+    list_filter = ("status", "rule")
+    search_fields = ("prefix",)
+    date_hierarchy = "created_at"
+    ordering = ("-created_at", "-id")
+    list_per_page = 50
+    actions = ("lift_bans", "activate_bans")
+    readonly_fields = (
+        "prefix", "rule", "status", "scope", "strike", "evidence",
+        "created_at", "expires_at", "lifted_at", "lifted_by",
+    )
+    fields = readonly_fields
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return request.user.is_superuser
+
+    @admin.action(description="解除所选封禁（立即生效）")
+    def lift_bans(self, request, queryset):
+        from . import risk
+
+        prefixes = sorted(set(queryset.values_list("prefix", flat=True)))
+        total = 0
+        for prefix in prefixes:
+            total += risk.lift(prefix, actor=request.user)
+        self.message_user(request, f"已解除 {total} 条封禁（{len(prefixes)} 个网段）。", messages.SUCCESS)
+
+    @admin.action(description="把候选转为正式封禁")
+    def activate_bans(self, request, queryset):
+        from . import risk
+
+        rows = list(queryset.filter(status=RiskBan.STATUS_CANDIDATE))
+        done = sum(1 for row in rows if risk.activate(row))
+        self.message_user(
+            request,
+            f"已激活 {done} 条；其余 {len(rows) - done} 条不是候选状态。" if rows else "没有候选记录。",
+            messages.SUCCESS if done else messages.WARNING,
+        )

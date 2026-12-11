@@ -27,7 +27,7 @@ from .policy import (
     DEFAULT_DEVICE_TOKEN_ISSUE_PER_IP_PER_DAY,
     DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR,
     DEFAULT_DEVICE_IP_HOP_PER_DAY,
-    DEFAULT_DEVICE_RISK_ENFORCE_ENABLED,
+    DEFAULT_RISK_BAN_R2_ENABLED,
     DEFAULT_SURVEY_RESPOND_PER_IP_PER_HOUR,
     DEFAULT_SURVEY_RESPOND_PER_DEVICE_PER_HOUR,
     DEFAULT_REGISTER_PER_IP_PER_DAY,
@@ -469,10 +469,10 @@ class RateLimitPolicy(_SingletonPolicy):
         validators=[MinValueValidator(1)],
         help_text="手机在校园 WiFi / 4G / 家庭 WiFi 间切换属正常，阈值应高于日常上限。",
     )
-    device_risk_enforce_enabled = models.BooleanField(
-        "风控拦截开关",
-        default=DEFAULT_DEVICE_RISK_ENFORCE_ENABLED,
-        help_text="关闭时只记录风险标记、不拦截；观察期结束后再打开。",
+    risk_ban_r2_enabled = models.BooleanField(
+        "风控：404 洪水封禁",
+        default=DEFAULT_RISK_BAN_R2_ENABLED,
+        help_text="四条规则里唯一可能误伤真人的一条；误杀人工解封即可（2026-12-04 起默认开）。",
     )
     survey_respond_per_ip_per_hour = models.PositiveIntegerField(
         "调研作答：每 IP 每小时次数",

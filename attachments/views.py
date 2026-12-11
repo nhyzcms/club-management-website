@@ -1,15 +1,22 @@
-"""统一附件端点：POST /attachments/（上传）、DELETE /attachments/{id}/（删除）。"""
+"""统一附件端点：POST /attachments/（上传）、DELETE /attachments/{id}/（删除）、
+GET /attachments/{id}/file/（鉴权发文件）。"""
 import logging
+import mimetypes
 
+from django.conf import settings
+from django.http import FileResponse, Http404, HttpResponse
+from django.utils.http import content_disposition_header
 from rest_framework import mixins, status, viewsets
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from .create import PARENTS, create_attachment, parent_of, spec_for
 from .models import Attachment
 from .permissions import can_manage_parent_attachments, can_upload_to_parent
 from .serializers import AttachmentSerializer
 from .validation import feedback_quota_error, upload_error
+from .visibility import can_view
 
 log = logging.getLogger(__name__)
 
@@ -105,3 +112,57 @@ class AttachmentViewSet(
             )
         attachment.delete()  # post_delete 信号回收磁盘文件
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class AttachmentFileView(APIView):
+    """GET /attachments/<pk>/file/ —— 鉴权后发附件（#437）。
+
+    ``/media/`` 由 nginx 直出、不经过 Django，历史上 ``file_url`` 直接返回存储直链，
+    等于把「父对象受众鉴权」整段跳过：父详情 403 了，链接照样能读。现在一律走这里，
+    由 ``visibility.can_view`` 判定宿主读权限。
+
+    生产走 X-Accel-Redirect（``ATTACHMENT_X_ACCEL=1``）：Django 只回一个头，字节由
+    nginx 的 ``internal`` location 直接发，不经过 Python，Range 请求也由 nginx 处理。
+    否则退回 ``FileResponse``——开发环境没有 nginx，功能要能跑。
+
+    **不存在与无权一律 404**：状态码本身不能当「某 id 是否存在」的探针。
+    公开新闻的附件对匿名开放，所以这里不能用 ``IsAuthenticated``。
+    """
+
+    permission_classes = [AllowAny]
+
+    def get(self, request, pk):
+        attachment = (
+            Attachment.objects.select_related("target", "uploaded_by")
+            .filter(pk=pk)
+            .first()
+        )
+        if attachment is None or not attachment.file:
+            raise Http404
+        if not can_view(request.user, attachment):
+            raise Http404
+
+        name = attachment.file.name
+        # 路径来自模型的 upload_to（attachments/<uuid>.<ext>），不是用户输入；
+        # 仍然挡一道，避免将来换存储后端时把逃逸路径带进 X-Accel-Redirect。
+        if not name or name.startswith("/") or ".." in name.split("/"):
+            raise Http404
+
+        content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        if settings.ATTACHMENT_X_ACCEL:
+            response = HttpResponse(content_type=content_type)
+            response["X-Accel-Redirect"] = f"{settings.MEDIA_URL}{name}"
+            response["Content-Disposition"] = content_disposition_header(
+                True, attachment.file_name,
+            )
+            # 与 nginx 侧重复声明：配置没更新时这层也能兜住（#439）。
+            response["Cache-Control"] = "private, no-store"
+            response["Referrer-Policy"] = "no-referrer"
+            return response
+
+        return FileResponse(
+            attachment.file.open("rb"),
+            content_type=content_type,
+            as_attachment=False,
+            filename=attachment.file_name,
+        )

@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { api } from "../api/client";
 import { newsApi } from "../api/news";
 import type { NewsListItem } from "../types/news";
+import { ICONS } from "../components/icons";
 import MobileTabBar from "../components/MobileTabBar";
 import "../styles/mobile.css";
 
@@ -14,9 +16,14 @@ function fmtDate(iso: string | null): string {
 export default function MobileNewsPage() {
   const [items, setItems] = useState<NewsListItem[]>([]);
   const [loaded, setLoaded] = useState(false);
+  // 写新闻入口按能力投影出现（news.manage_news），匿名 / 无权限不渲染空按钮。
+  const [canPublish, setCanPublish] = useState(false);
 
   useEffect(() => {
     document.title = "新闻 · 南汇一中传媒社";
+    api.me()
+      .then((d: any) => setCanPublish(!!d.user?.permissions?.can_manage_news))
+      .catch(() => {});
     newsApi
       .list()
       .then((d) => setItems(d.results))
@@ -28,6 +35,12 @@ export default function MobileNewsPage() {
     <div className="m-app">
       <header className="m-topbar">
         <div className="m-brand">新闻</div>
+        {canPublish && (
+          <Link className="m-topbar-action" to="/m/news/new">
+            {ICONS.plus}
+            写新闻
+          </Link>
+        )}
       </header>
 
       <div className="m-cards" style={{ marginTop: 14 }}>
