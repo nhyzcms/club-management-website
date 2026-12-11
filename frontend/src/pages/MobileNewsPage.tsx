@@ -3,14 +3,9 @@ import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { newsApi } from "../api/news";
 import type { NewsListItem } from "../types/news";
+import { ICONS } from "../components/icons";
 import MobileTabBar from "../components/MobileTabBar";
 import "../styles/mobile.css";
-
-const plusIcon = (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" aria-hidden="true">
-    <path d="M12 5v14M5 12h14" />
-  </svg>
-);
 
 function fmtDate(iso: string | null): string {
   if (!iso) return "";
@@ -42,7 +37,7 @@ export default function MobileNewsPage() {
         <div className="m-brand">新闻</div>
         {canPublish && (
           <Link className="m-topbar-action" to="/m/news/new">
-            {plusIcon}
+            {ICONS.plus}
             写新闻
           </Link>
         )}

@@ -4,14 +4,9 @@ import { api } from "../api/client";
 import { activityApi } from "../api/activities";
 import type { ActivityListItem } from "../types/activities";
 import { ACTIVITY_TYPE_META, ACTIVITY_STATUS_LABELS } from "../types/activities";
+import { ICONS } from "../components/icons";
 import MobileTabBar from "../components/MobileTabBar";
 import "../styles/mobile.css";
-
-const plusIcon = (
-  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" aria-hidden="true">
-    <path d="M12 5v14M5 12h14" />
-  </svg>
-);
 
 function fmtDate(iso: string | null): string {
   if (!iso) return "";
@@ -44,7 +39,7 @@ export default function MobileActivityPage() {
         <div className="m-brand">活动</div>
         {canCreate && (
           <Link className="m-topbar-action" to="/m/activity/new">
-            {plusIcon}
+            {ICONS.plus}
             发起活动
           </Link>
         )}
