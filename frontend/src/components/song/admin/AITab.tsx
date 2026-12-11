@@ -1,0 +1,382 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  songApi,
+  type SongAIConfig,
+  type SongAIConfigInput,
+} from "../../../api/song";
+import { errMessage } from "./pure";
+
+type Preset = {
+  key: string;
+  label: string;
+  baseUrl: string;
+  model: string;
+  timeout: number;
+  headers: Record<string, string>;
+};
+
+/**
+ * 服务商预设只填「接入差异」，模型 ID 仍可下拉 / 手填。
+ * DeepSeek 与 OpenCode-GO 的头与路径来自 2026-11 明信片模块的实测结论，
+ * 点歌台只是复用同一个 OpenAI 兼容协议层。
+ */
+const PRESETS: Preset[] = [
+  {
+    key: "deepseek",
+    label: "DeepSeek",
+    baseUrl: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
+    timeout: 20,
+    headers: {},
+  },
+  {
+    key: "opencode-go",
+    label: "OpenCode-GO",
+    baseUrl: "https://opencode.ai/zen/go/v1",
+    model: "deepseek-v4.1-flash",
+    timeout: 60,
+    headers: {
+      "User-Agent": "nhyz-song-review/1.0",
+      "x-opencode-client": "nhyz-song-review",
+    },
+  },
+];
+
+interface Draft {
+  enabled: boolean;
+  base_url: string;
+  api_key: string;
+  model: string;
+  timeout_seconds: number;
+  temperature: number;
+  prompt_prefix: string;
+  extra_headers_text: string;
+}
+
+const EMPTY_DRAFT: Draft = {
+  enabled: false,
+  base_url: "",
+  api_key: "",
+  model: "",
+  timeout_seconds: 20,
+  temperature: 0,
+  prompt_prefix: "",
+  extra_headers_text: "{}",
+};
+
+function parseHeaders(text: string): Record<string, string> {
+  const raw = text.trim();
+  if (!raw) return {};
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new Error("自定义请求头必须是合法 JSON（例如 {\"X-Api-Key\": \"...\"}）");
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("自定义请求头必须是 JSON 对象");
+  }
+  const headers: Record<string, string> = {};
+  Object.entries(value as Record<string, unknown>).forEach(([key, item]) => {
+    if (key.trim()) headers[key.trim()] = String(item ?? "");
+  });
+  return headers;
+}
+
+function toDraft(cfg: SongAIConfig): Draft {
+  return {
+    enabled: cfg.enabled,
+    base_url: cfg.base_url || "",
+    api_key: "",
+    model: cfg.model || "",
+    timeout_seconds: cfg.timeout_seconds || 20,
+    temperature: cfg.temperature ?? 0,
+    prompt_prefix: cfg.prompt_prefix || "",
+    extra_headers_text: JSON.stringify(cfg.extra_headers || {}, null, 2),
+  };
+}
+
+function toInput(draft: Draft): SongAIConfigInput {
+  return {
+    enabled: draft.enabled,
+    base_url: draft.base_url.trim(),
+    // 留空 = 保持已保存的 Key；只有填了新值才提交。
+    ...(draft.api_key.trim() ? { api_key: draft.api_key.trim() } : {}),
+    model: draft.model.trim(),
+    timeout_seconds: Number(draft.timeout_seconds) || 20,
+    temperature: Math.min(2, Math.max(0, Number(draft.temperature) || 0)),
+    prompt_prefix: draft.prompt_prefix,
+    extra_headers: parseHeaders(draft.extra_headers_text),
+  };
+}
+
+export default function AITab({
+  onError,
+  onNotice,
+}: {
+  onError: (message: string) => void;
+  onNotice: (message: string) => void;
+}) {
+  const [cfg, setCfg] = useState<SongAIConfig | null>(null);
+  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  const [models, setModels] = useState<string[]>([]);
+  const [advanced, setAdvanced] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [loadingModels, setLoadingModels] = useState(false);
+
+  const apply = useCallback((data: SongAIConfig) => {
+    setCfg(data);
+    setDraft(toDraft(data));
+  }, []);
+
+  useEffect(() => {
+    setLoading(true);
+    songApi
+      .aiConfig()
+      .then(apply)
+      .catch((err) => onError(errMessage(err)))
+      .finally(() => setLoading(false));
+  }, [apply, onError]);
+
+  function patch(part: Partial<Draft>) {
+    setDraft((prev) => ({ ...prev, ...part }));
+  }
+
+  function applyPreset(key: string) {
+    const preset = PRESETS.find((item) => item.key === key);
+    if (!preset) return;
+    patch({
+      base_url: preset.baseUrl,
+      model: preset.model,
+      timeout_seconds: preset.timeout,
+      extra_headers_text: JSON.stringify(preset.headers, null, 2),
+    });
+    setModels([]);
+  }
+
+  async function save() {
+    setSaving(true);
+    onError("");
+    onNotice("");
+    try {
+      const data = await songApi.saveAIConfig(toInput(draft));
+      apply(data);
+      onNotice("AI 配置已保存（API Key 留空表示未修改）。");
+    } catch (err) {
+      onError(errMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function test() {
+    setTesting(true);
+    onError("");
+    onNotice("");
+    try {
+      const result = await songApi.testAIConfig(toInput(draft));
+      if (result.ok) {
+        const latency = result.latency_ms != null ? `，耗时 ${result.latency_ms} ms` : "";
+        const reply = result.reply ? `，模型回复「${result.reply}」` : "";
+        onNotice(`连接正常${latency}${reply}。`);
+      } else {
+        onError(result.error || "测试连接失败");
+      }
+    } catch (err) {
+      onError(errMessage(err));
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  async function loadModels() {
+    setLoadingModels(true);
+    onError("");
+    onNotice("");
+    try {
+      const input = toInput(draft);
+      const result = await songApi.aiModels({
+        base_url: input.base_url,
+        api_key: input.api_key,
+        extra_headers: input.extra_headers,
+        timeout_seconds: input.timeout_seconds,
+      });
+      if (result.ok) {
+        setModels(result.models || []);
+        onNotice(`已从服务商获取 ${result.models?.length ?? 0} 个模型。`);
+      } else {
+        onError(result.error || "获取模型列表失败");
+      }
+    } catch (err) {
+      onError(errMessage(err));
+    } finally {
+      setLoadingModels(false);
+    }
+  }
+
+  const busy = loading || saving || testing || loadingModels;
+
+  return (
+    <div className="card card-pad song-form">
+      <div className="song-form-foot">
+        <h3>AI 审核配置</h3>
+        <div className="song-badges">
+          {cfg?.api_key_set && <span className="badge badge-success">已配置 Key</span>}
+          <span className={`badge ${cfg?.ready ? "badge-success" : "badge-neutral"}`}>
+            {cfg?.ready ? "可用" : "未启用 / 未配全"}
+          </span>
+          {cfg?.model && <span className="badge badge-brand">{cfg.model}</span>}
+        </div>
+      </div>
+      <p className="muted">
+        文本初审使用 OpenAI 兼容协议：只发歌名、演唱者与链接，不上传音频。
+        测试连接与模型列表都用当前填写的草稿参数，不会改动已保存配置。
+      </p>
+
+      <fieldset className="song-fieldset" disabled={busy}>
+        <div className="song-form-grid">
+          <label className="field">
+            <span>服务商预设</span>
+            <select className="select" defaultValue="" onChange={(e) => applyPreset(e.target.value)}>
+              <option value="">自定义（不套用预设）</option>
+              {PRESETS.map((preset) => (
+                <option key={preset.key} value={preset.key}>{preset.label}</option>
+              ))}
+            </select>
+          </label>
+          <label className="field song-check-line">
+            <span>启用 AI 初审</span>
+            <label className="song-check">
+              <input
+                type="checkbox"
+                checked={draft.enabled}
+                onChange={(e) => patch({ enabled: e.target.checked })}
+              />
+              启用（关闭后全部转人工）
+            </label>
+          </label>
+        </div>
+
+        <div className="song-form-grid">
+          <label className="field">
+            <span>Base URL（OpenAI 兼容，含 /v1）</span>
+            <input
+              className="input"
+              value={draft.base_url}
+              placeholder="https://api.deepseek.com/v1"
+              onChange={(e) => patch({ base_url: e.target.value })}
+            />
+          </label>
+          <label className="field">
+            <span>API Key</span>
+            <input
+              className="input"
+              type="password"
+              autoComplete="new-password"
+              value={draft.api_key}
+              placeholder={cfg?.api_key_set ? "已保存，留空表示不修改" : "未配置"}
+              onChange={(e) => patch({ api_key: e.target.value })}
+            />
+          </label>
+        </div>
+
+        <div className="song-form-grid">
+          <label className="field">
+            <span>模型 ID</span>
+            <input
+              className="input"
+              list="song-ai-models"
+              value={draft.model}
+              placeholder="deepseek-chat"
+              onChange={(e) => patch({ model: e.target.value })}
+            />
+            <datalist id="song-ai-models">
+              {models.map((model) => <option key={model} value={model} />)}
+            </datalist>
+            <small className="muted">
+              可选模型列表只从服务商 /models 获取，不内置写死清单。
+            </small>
+          </label>
+          <div className="field song-ai-actions">
+            <span>连接检查</span>
+            <div className="song-inline-buttons">
+              <button className="btn btn-secondary btn-sm" type="button" onClick={loadModels}>
+                {loadingModels ? "获取中…" : "拉取模型列表"}
+              </button>
+              <button className="btn btn-primary btn-sm" type="button" onClick={test}>
+                {testing ? "测试中…" : "测试连接"}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <button
+          className="btn btn-ghost btn-sm"
+          type="button"
+          onClick={() => setAdvanced((prev) => !prev)}
+        >
+          {advanced ? "收起高级选项" : "展开高级选项"}
+        </button>
+
+        {advanced && (
+          <div className="song-advanced">
+            <div className="song-form-grid">
+              <label className="field">
+                <span>单次超时（秒）</span>
+                <input
+                  className="input"
+                  type="number"
+                  min={5}
+                  max={120}
+                  value={draft.timeout_seconds}
+                  onChange={(e) => patch({ timeout_seconds: Number(e.target.value) })}
+                />
+              </label>
+              <label className="field">
+                <span>温度（0–2）</span>
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={2}
+                  step={0.1}
+                  value={draft.temperature}
+                  onChange={(e) => patch({ temperature: Number(e.target.value) })}
+                />
+              </label>
+            </div>
+            <label className="field">
+              <span>自定义请求头（JSON 对象）</span>
+              <textarea
+                className="textarea"
+                rows={4}
+                value={draft.extra_headers_text}
+                onChange={(e) => patch({ extra_headers_text: e.target.value })}
+              />
+            </label>
+            <label className="field">
+              <span>前置提示词（每次请求都会拼在 system 消息前）</span>
+              <textarea
+                className="textarea"
+                rows={4}
+                value={draft.prompt_prefix}
+                onChange={(e) => patch({ prompt_prefix: e.target.value })}
+              />
+            </label>
+          </div>
+        )}
+      </fieldset>
+
+      <div className="song-form-foot">
+        <span className="muted">
+          保存后立即对新的投稿生效；已进入队列的投稿不受影响。
+        </span>
+        <button className="btn btn-primary" type="button" onClick={save} disabled={busy}>
+          {saving ? "保存中…" : "保存 AI 配置"}
+        </button>
+      </div>
+    </div>
+  );
+}

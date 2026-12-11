@@ -1,0 +1,30 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+  <p>以下点歌学期会被<strong>永久删除</strong>，不可恢复：</p>
+  <ul>
+    {% for row in rows %}
+      <li>
+        <strong>{{ row.title }}</strong>
+        —— {{ row.status }} · 学生档案 {{ row.students }} 条、
+        投稿 {{ row.submissions }} 条、抽取记录 {{ row.draws }} 条
+      </li>
+    {% endfor %}
+  </ul>
+  <p>
+    年级、班级、学生档案、投稿、周计划、抽取记录与准入规则会随学期一并删除；
+    审计日志保留（学期字段置空），仅用于追溯。日常配置请到网站
+    <code>/#/song/manage</code> 操作。
+  </p>
+
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="{{ action }}">
+    <input type="hidden" name="post" value="yes">
+    {% for row in rows %}
+      <input type="hidden" name="{{ action_checkbox_name }}" value="{{ row.pk }}">
+    {% endfor %}
+    <input type="submit" class="default" value="确认删除">
+    <a href="{% url 'admin:events_songseason_changelist' %}" class="button cancel-link">取消</a>
+  </form>
+{% endblock %}
