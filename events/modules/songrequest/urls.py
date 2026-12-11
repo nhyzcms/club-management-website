@@ -10,6 +10,8 @@ urlpatterns = [
     # —— 公开 / 学生 ——
     path("portal/", views.PortalView.as_view(), name="song-portal"),
     path("playlist/", views.PlaylistView.as_view(), name="song-playlist"),
+    path("metadata/", views.MetadataPreviewView.as_view(), name="song-metadata"),
+    path("tracks/", views.TrackIndexView.as_view(), name="song-tracks"),
     path("profile/", views.ProfileView.as_view(), name="song-profile"),
     path("submissions/", views.SubmissionListCreateView.as_view(), name="song-submissions"),
     path("my/", views.SubmissionListCreateView.as_view(), name="song-my"),
@@ -35,6 +37,7 @@ urlpatterns = [
         name="song-admin-redraw",
     ),
     path("admin/stats/", views.AdminStatsView.as_view(), name="song-admin-stats"),
+    path("admin/report/", views.AdminWeekReportView.as_view(), name="song-admin-report"),
     # —— 广播室 ——
     path("broadcast/today/", views.BroadcastTodayView.as_view(), name="song-broadcast-today"),
     path(

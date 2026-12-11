@@ -39,6 +39,13 @@ if TESTING:
     # （防御性：本地若在 .env 配了 EMAIL_HOST_USER，否则会被切到真实 SMTP smtp.163.com。）
     EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
 
+# 跑操点歌：投稿时抓取平台元数据做「学生填写 × 平台曲目页」交叉验证。
+# 测试默认关闭，避免测试套件依赖外网；生产可用 SONGREQUEST_METADATA_FETCH=0 紧急关闭
+# （关闭后投稿只按学生填写的信息校验，不拦投稿）。
+SONGREQUEST_METADATA_FETCH = os.environ.get(
+    "SONGREQUEST_METADATA_FETCH", "0" if TESTING else "1",
+) == "1"
+
 
 def _https_security(debug):
     """HSTS + Secure cookies: on in production, off for local HTTP."""
