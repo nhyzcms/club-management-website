@@ -16,6 +16,15 @@ test.describe("移动版（匿名）", () => {
     await expect(page).toHaveURL(/#\/m$/);
     await expect(page.locator(".m-app")).toBeVisible();
   });
+
+  test("列表页不出现发布入口（未登录）", async ({ page }) => {
+    await page.goto("/#/m/news");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-topbar-action")).toHaveCount(0);
+    await page.goto("/#/m/activity");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-topbar-action")).toHaveCount(0);
+  });
 });
 
 test.describe("移动版（登录）", () => {
@@ -39,8 +48,7 @@ test.describe("移动版（登录）", () => {
     await expect(page.getByText("进入后台管理")).toBeVisible();
   });
 
-  test("详情页：从列表进入新闻 / 活动详情", async ({ page }) => {
-    await page.goto("/#/m/news");
+  test("详情页：从列表进入新闻 / 活动详情", async ({ page }) => {    await page.goto("/#/m/news");
     await page.getByText("E2E 种子新闻").first().click();
     await expect(page).toHaveURL(/#\/m\/news\/\d+$/);
     await expect(page.locator(".m-detail-title")).toContainText("E2E 种子新闻");
@@ -57,6 +65,24 @@ test.describe("移动版（登录）", () => {
     // 此时本页是「已投/已结算」的结果态；单跑本文件时则是未投的选项态。
     await expect(page.locator(".m-detail-sec h3").filter({ hasText: "投票" })).toBeVisible();
     await expect(page.locator(".m-vote-opt, .m-vote-result").first()).toBeVisible();
+  });
+
+  test("发布入口：新闻写稿与活动发起直达手机版表单", async ({ page }) => {
+    await page.goto("/#/m/news");
+    const write = page.getByRole("link", { name: "写新闻" });
+    await expect(write).toBeVisible({ timeout: 10_000 });
+    await write.click();
+    await expect(page).toHaveURL(/#\/m\/news\/new$/);
+    await expect(page.locator(".m-page-title")).toHaveText("写新闻");
+    await expect(page.locator(".compose-title")).toBeVisible();
+
+    await page.goto("/#/m/activity");
+    const create = page.getByRole("link", { name: "发起活动" });
+    await expect(create).toBeVisible({ timeout: 10_000 });
+    await create.click();
+    await expect(page).toHaveURL(/#\/m\/activity\/new$/);
+    await expect(page.locator(".m-page-title")).toHaveText("发起活动");
+    await expect(page.locator(".m-app form")).toBeVisible();
   });
 
   test("工作台：桌面路径自动改道到手机版，审核台与任务可直达", async ({ page }) => {
