@@ -22,7 +22,23 @@ urlpatterns = [
     ),
     # —— 教师 ——
     path("admin/config/", views.AdminConfigView.as_view(), name="song-admin-config"),
+    path("admin/seasons/", views.AdminSeasonsView.as_view(), name="song-admin-seasons"),
     path("admin/season/", views.AdminSeasonActionView.as_view(), name="song-admin-season"),
+    path("admin/ai/", views.AdminAIConfigView.as_view(), name="song-admin-ai"),
+    path("admin/ai/test/", views.AdminAITestView.as_view(), name="song-admin-ai-test"),
+    path("admin/ai/models/", views.AdminAIModelsView.as_view(), name="song-admin-ai-models"),
+    path("admin/submissions/", views.AdminSubmissionListView.as_view(), name="song-admin-submissions"),
+    path("admin/audit/", views.AdminAuditView.as_view(), name="song-admin-audit"),
+    path(
+        "admin/export/submissions.xlsx",
+        views.AdminExportSubmissionsView.as_view(),
+        name="song-admin-export-submissions",
+    ),
+    path(
+        "admin/export/schedule.xlsx",
+        views.AdminExportScheduleView.as_view(),
+        name="song-admin-export-schedule",
+    ),
     path("admin/review/", views.AdminReviewQueueView.as_view(), name="song-admin-review"),
     path(
         "admin/review/<int:pk>/",

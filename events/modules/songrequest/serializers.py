@@ -33,6 +33,55 @@ class ReviewInput(serializers.Serializer):
 
 class SeasonActionInput(serializers.Serializer):
     action = serializers.ChoiceField(choices=[("activate", "激活"), ("archive", "归档")])
+    #: 管理端可切换历史学期；缺省 = 当前进行中 / 最近一个学期。
+    season_id = serializers.IntegerField(required=False, min_value=1)
+
+
+class AIConfigInput(serializers.Serializer):
+    """点歌 AI 配置（全局单例）。
+
+    ``api_key`` 只写不读：管理端 GET 永远只回 ``api_key_set``；PUT 留空表示
+    保持原值（令牌轮换时才会带上新值）。
+    """
+
+    enabled = serializers.BooleanField(required=False)
+    base_url = serializers.CharField(max_length=256, required=False, allow_blank=True)
+    api_key = serializers.CharField(
+        max_length=512, required=False, allow_blank=True, write_only=True,
+    )
+    model = serializers.CharField(max_length=128, required=False, allow_blank=True)
+    extra_headers = serializers.DictField(
+        child=serializers.CharField(max_length=256, allow_blank=True),
+        required=False,
+    )
+    timeout_seconds = serializers.IntegerField(min_value=5, max_value=120, required=False)
+    temperature = serializers.DecimalField(
+        max_digits=3, decimal_places=1, min_value=0, max_value=2, required=False,
+    )
+    prompt_prefix = serializers.CharField(
+        max_length=4000, required=False, allow_blank=True,
+    )
+
+    def validate_extra_headers(self, value):
+        cleaned = {}
+        for key, item in (value or {}).items():
+            key = str(key or "").strip()
+            if not key:
+                continue
+            cleaned[key] = str(item or "")
+        return cleaned
+
+    def validate_base_url(self, value):
+        return (value or "").strip()
+
+    def validate_model(self, value):
+        return (value or "").strip()
+
+
+class AIConfigProbeInput(AIConfigInput):
+    """测试连接 / 拉模型列表：允许带一份未保存的草稿参数。"""
+
+    dry_run = serializers.BooleanField(required=False, default=False)
 
 
 class DrawActionInput(serializers.Serializer):
