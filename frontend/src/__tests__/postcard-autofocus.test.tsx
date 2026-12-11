@@ -49,12 +49,6 @@ vi.mock("../turnstile", () => ({
   }),
 }));
 
-vi.mock("../postcardSim/session", () => ({
-  enterSim: () => {},
-  isSimMode: () => false,
-  isSimRoute: () => false,
-}));
-
 vi.mock("../components/AppShell", () => ({
   default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
