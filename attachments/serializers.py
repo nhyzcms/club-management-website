@@ -23,8 +23,14 @@ class AttachmentSerializer(serializers.ModelSerializer):
         return SimpleUserSerializer(obj.uploaded_by, context=self.context).data
 
     def get_file_url(self, obj):
+        """附件读取入口（#437）：不再返回存储直链，改走鉴权视图。
+
+        ``/media/attachments/`` 在 nginx 层是 ``internal``，直链已经拿不到文件；
+        这里给出 ``/attachments/<pk>/file/``，由 ``AttachmentFileView`` 判定宿主受众后
+        X-Accel-Redirect 发字节。
+        """
+        from django.urls import reverse
+
+        url = reverse("attachment-file", kwargs={"pk": obj.pk})
         request = self.context.get("request")
-        if obj.file and hasattr(obj.file, "url"):
-            url = obj.file.url
-            return request.build_absolute_uri(url) if request else url
-        return None
+        return request.build_absolute_uri(url) if request else url

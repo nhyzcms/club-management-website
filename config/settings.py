@@ -458,6 +458,11 @@ MEDIA_ROOT = DATA_DIR / "media"
 # 故私有存储必须落在 MEDIA_ROOT 之外（见 #31 / ADR 0002）。
 PRIVATE_MEDIA_ROOT = DATA_DIR / "private_media"
 
+# 附件发文件（#437）：置 1 时 AttachmentFileView 只回 X-Accel-Redirect，字节由 nginx
+# 的 internal location 直接发（Range 也交给 nginx）；置 0 时退回 Django FileResponse，
+# 供没有 nginx 的开发环境使用。生产 .env 必须为 1。
+ATTACHMENT_X_ACCEL = os.environ.get("ATTACHMENT_X_ACCEL", "0").strip() == "1"
+
 # ---- Cloudflare Turnstile（人机校验，自助注册用）----
 # 两项都空 → 功能关闭。都配了才启用：sitekey 经 GET /site-policy/ 下发，secret 只留进程内。
 TURNSTILE_SITE_KEY = os.environ.get("TURNSTILE_SITE_KEY", "")
