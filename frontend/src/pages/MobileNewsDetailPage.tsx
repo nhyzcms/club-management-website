@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { api } from "../api/client";
 import { newsApi } from "../api/news";
 import type { NewsDetail } from "../types/news";
 import ImageLightbox from "../components/ImageLightbox";
+import { ICONS } from "../components/icons";
 import MobileTabBar from "../components/MobileTabBar";
 import "../styles/mobile.css";
 
@@ -20,7 +22,15 @@ export default function MobileNewsDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [lightboxUrl, setLightboxUrl] = useState("");
+  // 手机版详情也要给信息组一个改稿入口：能力投影同桌面（news.manage_news）。
+  const [canEdit, setCanEdit] = useState(false);
   const proseRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    api.me()
+      .then((d: any) => setCanEdit(!!d.user?.permissions?.can_manage_news))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!id) return;
@@ -69,6 +79,12 @@ export default function MobileNewsDetailPage() {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6" /></svg>
           返回
         </button>
+        {canEdit && news && (
+          <Link className="m-topbar-action is-ghost" to={`/m/news/${news.id}/edit`}>
+            {ICONS.edit}
+            编辑
+          </Link>
+        )}
       </header>
 
       {loading && <p className="m-empty">加载中…</p>}

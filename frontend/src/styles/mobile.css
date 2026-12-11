@@ -31,6 +31,42 @@
 .m-brand img { width: 26px; height: 26px; border-radius: 7px; }
 .m-topbar-user { font-size: 13px; color: var(--brand-600); }
 
+/* 顶栏右侧主操作（写新闻 / 发起活动）：胶囊按钮，比文字链更像“可以点” */
+.m-topbar-action {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 7px 12px; border-radius: var(--r-pill);
+  background: var(--brand-600); color: #fff;
+  font-size: 13px; font-weight: 600;
+}
+.m-topbar-action:active { background: var(--brand-700); }
+.m-topbar-action svg { width: 15px; height: 15px; }
+/* 次要动作（详情页「编辑」）：浅底、品牌色文字，不与「写新闻」抢主按钮 */
+.m-topbar-action.is-ghost { background: var(--brand-50); color: var(--brand-700); }
+.m-topbar-action.is-ghost:active { background: var(--brand-100); }
+
+/* ---------- 复用桌面撰写页（/m/news/new、/m/activity/new）----------
+   RichTextEditor 在 390px 上会换行成 6 排、吃掉半屏；手机版改为单行横向滚动，
+   动作按钮（嵌入网页 / 上传视频 / 导入 Word）保持一行文字，不再被挤成竖排。 */
+.m-app .rte-toolbar {
+  flex-wrap: nowrap;
+  align-items: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  top: calc(65px + env(safe-area-inset-top));
+  padding: 6px 10px;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.m-app .rte-toolbar::-webkit-scrollbar { display: none; }
+.m-app .rte-toolbar > * { flex: none; }
+.m-app .rte-toolbar .rte-divider { margin: 0 6px; }
+.m-app .rte-toolbar .rte-spacer { flex: 1 0 8px; }
+.m-app .rte-toolbar .rte-action { white-space: nowrap; padding: 5px 8px; }
+
+/* 撰写页在手机上去掉桌面那层额外的上留白，标题也从 34px 降到 24px */
+.m-app .compose { padding-top: 0; }
+.m-app .compose-title { margin-top: 0; font-size: 24px; }
+
 /* ---------- hero 紧凑版 ---------- */
 .m-hero {
   margin: 14px 16px 0;

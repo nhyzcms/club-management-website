@@ -1,10 +1,11 @@
-import { lazy, Suspense, useState, useEffect } from "react";
+import { lazy, Suspense, useState, useEffect, type ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { activityApi } from "../api/activities";
 import { messagingApi } from "../api/messaging";
 import { useSitePolicy } from "../api/sitePolicy";
 import RichTextEditor from "../components/RichTextEditor";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
 import CommentThreadStatusField from "../components/CommentThreadStatusField";
 import type { ActivityType, ExhibitionFormData, SurveyAudience, SurveyFormData } from "../types/activities";
 import type { ThreadStatus } from "../types/messaging";
@@ -36,15 +37,35 @@ function toLocalInput(iso: string | null | undefined): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export default function ActivityFormPage() {
+interface Props {
+  /** 手机版复用本页：换成 /m 的顶栏与回跳，成功后落在 /m/activity/:id。 */
+  mobile?: boolean;
+}
+
+export default function ActivityFormPage({ mobile = false }: Props = {}) {
   const navigate = useNavigate();
   const { id } = useParams<{ id: string }>();
   const editId = id ? Number(id) : null;
+  // 手机版复用同一套发起逻辑：只换最外层壳（顶栏 / 回跳），表单本身与桌面版一致。
+  useEffect(() => {
+    if (mobile) document.title = `${editId ? "编辑活动" : "发起活动"} · 南汇一中传媒社`;
+  }, [mobile, editId]);
+  const wrap = (content: ReactNode) =>
+    mobile ? (
+      <MobilePage title={editId ? "编辑活动" : "发起活动"} back={editId ? `/m/activity/${editId}` : "/m/activity"} tabBar={false}>
+        {content}
+      </MobilePage>
+    ) : (
+      <AppShell>{content}</AppShell>
+    );
   const policy = useSitePolicy();
   const syncMb = Math.round(policy.sync_upload_max_bytes / 1024 / 1024);
   const [type, setType] = useState<ActivityType>("deliberation");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  // RichTextEditor 只把 content 当初始值：编辑态的回填是异步的，必须 remount 才能显示原正文
+  // （否则打开编辑页正文区是空的，用户以为没内容，改标题保存时容易误覆盖）。
+  const [rteKey, setRteKey] = useState(0);
   const [endAt, setEndAt] = useState(defaultEnd(3));
   const [permanent, setPermanent] = useState(false); // 长期有效：不设截止
   const [startAt, setStartAt] = useState("");
@@ -129,6 +150,7 @@ export default function ActivityFormPage() {
       setType(a.type);
       setTitle(a.title);
       setBody(a.body);
+      setRteKey((k) => k + 1);
       setStartAt(toLocalInput(a.start_at));
       setPermanent(!!a.is_permanent);
       setEndAt(toLocalInput(a.end_at) || defaultEnd(a.type === "deliberation" ? 3 : 7));
@@ -265,7 +287,7 @@ export default function ActivityFormPage() {
           : await activityApi.create(payload);
       }
       await messagingApi.applyHostThreadStatus({ activity: saved.id }, commentThreadStatus);
-      navigate(`/activity/${saved.id}`);
+      navigate(mobile ? `/m/activity/${saved.id}` : `/activity/${saved.id}`);
     } catch (err: any) {
       setError(err.message || (editId ? "保存失败" : "创建失败"));
     } finally {
@@ -273,19 +295,22 @@ export default function ActivityFormPage() {
     }
   };
 
-  return (
-    <AppShell>
-      <div className="page-head">
-        <div className="container">
-          <nav className="breadcrumb">
-            <a href="#" onClick={(e) => { e.preventDefault(); navigate("/activity"); }}>活动</a>
-            <span className="sep">/</span>
-            <span>{editId ? "编辑活动" : "发起活动"}</span>
-          </nav>
-          <h1>{editId ? "编辑活动" : "发起活动"}</h1>
-          <p className="section-sub">{editId ? "修改待开始活动的时间与内容（开放后即锁定）。" : "发起一场众议、征集、展示或调研。调研可在发起前直接把问卷设计好。"}</p>
+  return wrap(
+    <>
+      {/* 手机版顶栏已经给了页面标题，桌面版才需要这层带面包屑的页头。 */}
+      {!mobile && (
+        <div className="page-head">
+          <div className="container">
+            <nav className="breadcrumb">
+              <a href="#" onClick={(e) => { e.preventDefault(); navigate("/activity"); }}>活动</a>
+              <span className="sep">/</span>
+              <span>{editId ? "编辑活动" : "发起活动"}</span>
+            </nav>
+            <h1>{editId ? "编辑活动" : "发起活动"}</h1>
+            <p className="section-sub">{editId ? "修改待开始活动的时间与内容（开放后即锁定）。" : "发起一场众议、征集、展示或调研。调研可在发起前直接把问卷设计好。"}</p>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="container" style={{ maxWidth: 820, paddingTop: "var(--s-8)", paddingBottom: "var(--s-16)" }}>
         {error && (
@@ -313,6 +338,7 @@ export default function ActivityFormPage() {
           <div className="field">
             <label className="label">正文说明</label>
             <RichTextEditor
+              key={rteKey}
               content={body}
               onChange={setBody}
               minHeight={320}
@@ -466,7 +492,7 @@ export default function ActivityFormPage() {
 
           <div style={{ display: "flex", gap: 12, marginTop: "var(--s-4)" }}>
             <button className="btn btn-primary" type="submit" disabled={submitting}>{submitting ? "保存中…" : editId ? "保存修改" : "发起活动"}</button>
-            <button className="btn btn-ghost" type="button" onClick={() => navigate("/activity")}>取消</button>
+            <button className="btn btn-ghost" type="button" onClick={() => navigate(mobile ? (editId ? `/m/activity/${editId}` : "/m/activity") : "/activity")}>取消</button>
           </div>
         </form>
 
@@ -503,6 +529,6 @@ export default function ActivityFormPage() {
           </Suspense>
         )}
       </div>
-    </AppShell>
+    </>,
   );
 }

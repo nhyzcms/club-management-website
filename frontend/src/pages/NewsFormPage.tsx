@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
 import RichTextEditor from "../components/RichTextEditor";
 import { api } from "../api/client";
 import { newsApi } from "../api/news";
@@ -33,10 +34,27 @@ const legacyDraftKey = () => "news-draft-new";
 
 type SaveState = "idle" | "saving" | "saved" | "error";
 
-export default function NewsFormPage() {
+interface Props {
+  /** 手机版复用本页：换成 /m 的顶栏与回跳，成功后落在 /m/news/:id。 */
+  mobile?: boolean;
+}
+
+export default function NewsFormPage({ mobile = false }: Props = {}) {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const isEdit = !!id;
+  // 手机版复用同一套撰写逻辑：只换最外层壳（顶栏 / 回跳），表单本身与桌面版一致。
+  useEffect(() => {
+    if (mobile) document.title = `${isEdit ? "编辑新闻" : "写新闻"} · 南汇一中传媒社`;
+  }, [mobile, isEdit]);
+  const wrap = (content: ReactNode) =>
+    mobile ? (
+      <MobilePage title={isEdit ? "编辑新闻" : "写新闻"} back={isEdit ? `/m/news/${id}` : "/m/news"} tabBar={false}>
+        {content}
+      </MobilePage>
+    ) : (
+      <AppShell>{content}</AppShell>
+    );
   const fileRef = useRef<HTMLInputElement>(null);
   const newsIdRef = useRef<number | null>(id ? Number(id) : null);
   const autosaveTimer = useRef<number | null>(null);
@@ -415,7 +433,7 @@ export default function NewsFormPage() {
       if (!newsIdRef.current) newsIdRef.current = saved.id;
       await messagingApi.applyHostThreadStatus({ news: saved.id }, commentThreadStatus);
       localStorage.removeItem(legacyDraftKey());
-      navigate(`/news/${saved.id}`);
+      navigate(mobile ? `/m/news/${saved.id}` : `/news/${saved.id}`);
     } catch (e: any) {
       setError(e.message || "保存失败");
     } finally {
@@ -424,32 +442,33 @@ export default function NewsFormPage() {
   };
 
   if (allowed === null || loading) {
-    return <AppShell><div className="container"><p className="news-empty">加载中…</p></div></AppShell>;
+    return wrap(<div className="container"><p className="news-empty">加载中…</p></div>);
   }
   if (!allowed) {
-    return (
-      <AppShell>
-        <div className="container" style={{ paddingTop: "var(--s-10)" }}>
-          <div className="alert alert-warning">仅「信息组」成员可发布与编辑新闻。</div>
-        </div>
-      </AppShell>
+    return wrap(
+      <div className="container" style={{ paddingTop: "var(--s-10)" }}>
+        <div className="alert alert-warning">仅「信息组」成员可发布与编辑新闻。</div>
+      </div>,
     );
   }
 
-  return (
-    <AppShell>
-      <div className="page-head">
-        <div className="container">
-          <nav className="breadcrumb">
-            <a href="#" onClick={(e) => { e.preventDefault(); navigate("/"); }}>主页</a>
-            <span className="sep">/</span>
-            <a href="#" onClick={(e) => { e.preventDefault(); navigate("/news"); }}>新闻</a>
-            <span className="sep">/</span>
-            <span>{isEdit ? "编辑" : "撰写"}</span>
-          </nav>
-          <h1>{isEdit ? "编辑新闻" : "撰写新闻"}</h1>
+  return wrap(
+    <>
+      {/* 手机版顶栏已经给了页面标题，桌面版才需要这层带面包屑的页头。 */}
+      {!mobile && (
+        <div className="page-head">
+          <div className="container">
+            <nav className="breadcrumb">
+              <a href="#" onClick={(e) => { e.preventDefault(); navigate("/"); }}>主页</a>
+              <span className="sep">/</span>
+              <a href="#" onClick={(e) => { e.preventDefault(); navigate("/news"); }}>新闻</a>
+              <span className="sep">/</span>
+              <span>{isEdit ? "编辑" : "撰写"}</span>
+            </nav>
+            <h1>{isEdit ? "编辑新闻" : "撰写新闻"}</h1>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="container" style={{ paddingBottom: "var(--s-16)" }}>
         <div className="compose">
@@ -583,6 +602,6 @@ export default function NewsFormPage() {
           </div>
         </div>
       </div>
-    </AppShell>
+    </>,
   );
 }
