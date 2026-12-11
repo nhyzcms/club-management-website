@@ -100,12 +100,18 @@ def cast_ballot(*, activity, user, option_ids, ip_address=None, device_id=""):
     if is_member:
         if Ballot.objects.filter(activity=activity, voter=user).exists():
             raise BallotError("你已经投过票了，不能修改")
+        # 去重口径（2026-12 调整）：登录票记 user + device，但**判重只看 user**——
+        # 同一台设备上的两个账号互不影响。额外只挡一种情况：这台设备上已经有
+        # **游客票**，说明同一个人先前以游客身份投过，先游客后登录不能让票翻倍。
+        if device_id and Ballot.objects.filter(
+            activity=activity, voter__isnull=True, device_id=device_id,
+        ).exists():
+            raise BallotError("该设备已有游客投票记录，请勿重复参与")
     else:
         if not device_id:
             raise BallotError("缺少设备标识")
-        if Ballot.objects.filter(
-            activity=activity, voter__isnull=True, device_id=device_id,
-        ).exists():
+        # 游客侧相反：设备上任何记录都算（含登录票）——挡住「登录投完退登再投」。
+        if Ballot.objects.filter(activity=activity, device_id=device_id).exists():
             raise BallotError("该设备已投过票，不能重复投票")
 
     if not isinstance(option_ids, list) or len(option_ids) < 1:
@@ -127,7 +133,9 @@ def cast_ballot(*, activity, user, option_ids, ip_address=None, device_id=""):
             ballot = Ballot.objects.create(
                 activity=activity, voter=user,
                 voter_ip=ip_address if not is_member else None,
-                device_id="" if is_member else device_id,
+                # 登录票也记设备号（2026-12 去重调整）：本人判重仍只看 voter，
+                # 但游客侧要能看见「这台设备投过」，退登再投才挡得住。
+                device_id=device_id,
             )
         except IntegrityError:
             # 并发窗口兜底（DB 唯一约束）：同一用户 / 同一设备的双请求同时过判重。

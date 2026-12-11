@@ -400,22 +400,37 @@ class ActivityViewSet(viewsets.ModelViewSet):
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         user = request.user if request.user.is_authenticated else None
         device_id = device_id_from_request(request)
+        # 去重口径（2026-12 调整）：登录行也记设备号。
+        # - 登录：本人判重走 dedupe_key（q:id:uN），只看自己；额外挡「这台设备上
+        #   已有游客票」——先游客后登录不能让作答翻倍。不同账号互不影响。
+        # - 游客：设备上任何记录都算（含登录行），挡住「提交完退登再提交」。
+        conflict = ""
         if user is None:
             # 本次请求刚签发令牌 = 客户端没先加载页面（脚本直连 / 禁 Cookie）。
             # 旧方案在这里报「缺少 X-Device-Id」，新方案等价地要求令牌已在上一
-            # 个响应里种下，否则每次换一个令牌就能反复作答。
+            # 个响应里种下，否则每次换一个新令牌就能反复作答。
             if getattr(request, "device_token_issued", False):
                 return Response(
                     {"detail": "请刷新页面后重试。"}, status=status.HTTP_400_BAD_REQUEST,
                 )
             dedupe_key = f"q{questionnaire.pk}:d{device_id}"
+            if QuestionnaireResponse.objects.filter(
+                questionnaire=questionnaire, device_id=device_id,
+            ).exists():
+                conflict = "你已经提交过了"
         else:
             dedupe_key = f"q{questionnaire.pk}:u{user.pk}"
+            if device_id and QuestionnaireResponse.objects.filter(
+                questionnaire=questionnaire, user__isnull=True, device_id=device_id,
+            ).exists():
+                conflict = "该设备已提交过，请勿重复参与"
+        if conflict:
+            return Response({"detail": conflict}, status=status.HTTP_400_BAD_REQUEST)
         try:
             with transaction.atomic():
                 QuestionnaireResponse.objects.create(
                     questionnaire=questionnaire, user=user,
-                    device_id=device_id if user is None else "",
+                    device_id=device_id,
                     dedupe_key=dedupe_key,
                     answers=answers,
                 )
