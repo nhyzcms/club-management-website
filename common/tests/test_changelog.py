@@ -9,8 +9,8 @@ from pathlib import Path
 
 from django.test import TestCase, override_settings
 
-from common.changelog import changelog_entry
-from common.changelog_parse import parse_entry
+from common.changelog import changelog_entries, changelog_entry, changelog_history
+from common.changelog_parse import parse_entries, parse_entry
 
 SAMPLE = """# Changelog
 
@@ -61,9 +61,31 @@ class ParseEntryTests(TestCase):
         self.assertEqual([s["title"] for s in entry["sections"]], ["修复"])
 
 
+class ParseEntriesTests(TestCase):
+    """页脚「更新日志」要最近几版，规则必须和单版弹窗同源。"""
+
+    def test_returns_versions_in_document_order(self):
+        entries = parse_entries(SAMPLE, 5)
+        self.assertEqual([e["version"] for e in entries], ["1.2.3", "1.2.2"])
+
+    def test_limit_caps_the_list(self):
+        self.assertEqual(len(parse_entries(SAMPLE, 1)), 1)
+        self.assertEqual(parse_entries(SAMPLE, 0)[0]["version"], "1.2.3")
+
+    def test_skips_unreleased_and_empty_sections(self):
+        md = (
+            "## [Unreleased]\n\n_待归类_\n\n"
+            "## [1.1.0] - 2026-02-01\n\n### Added\n\n"
+            "## [1.0.0] - 2026-01-01\n\n### Fixed\n\n- 修了一处\n"
+        )
+        entries = parse_entries(md, 5)
+        self.assertEqual([e["version"] for e in entries], ["1.0.0"])
+
+
 class ChangelogEntryTests(TestCase):
     def tearDown(self):
         changelog_entry.cache_clear()
+        changelog_entries.cache_clear()
 
     def test_reads_generated_json(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -141,3 +163,78 @@ class ChangelogEndpointTests(TestCase):
     def test_summary_key_always_present(self):
         md = "## [2.0.1] - 2026-12-02\n\n### Fixed\n\n- 乙\n"
         self.assertIsNone(parse_entry(md, "2.0.1")["summary"])
+
+
+class ChangelogHistoryTests(TestCase):
+    """历史列表的来源优先级：构建产物 > Markdown > 只有当前一版。"""
+
+    def tearDown(self):
+        changelog_entry.cache_clear()
+        changelog_entries.cache_clear()
+
+    def test_reads_history_json_and_caps_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "changelog_history.json"
+            path.write_text(json.dumps([
+                {"version": f"1.0.{i}", "released": "2026-12-01", "summary": None,
+                 "sections": [{"title": "修复", "items": [f"第 {i} 版"]}]}
+                for i in range(8, 0, -1)
+            ]), encoding="utf-8")
+            with override_settings(CHANGELOG_HISTORY_JSON_PATH=path):
+                changelog_entries.cache_clear()
+                default = changelog_history()
+                two = changelog_history(2)
+                huge = changelog_history(999)
+                broken = changelog_history("abc")
+
+        self.assertEqual(len(default), 5)
+        self.assertEqual([e["version"] for e in two], ["1.0.8", "1.0.7"])
+        self.assertEqual(len(huge), 8)
+        self.assertEqual(len(broken), 5)
+        self.assertEqual(default[0]["version"], "1.0.8")
+
+    def test_falls_back_to_current_entry_when_history_missing(self):
+        """老镜像只有 changelog.json：列表不能空，至少给出当前一版。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            entry_path = Path(tmp) / "changelog.json"
+            entry_path.write_text(json.dumps({
+                "version": "1.0.1",
+                "released": "2026-11-21",
+                "sections": [{"title": "修复", "items": ["修了一处"]}],
+            }), encoding="utf-8")
+            with override_settings(
+                CHANGELOG_JSON_PATH=entry_path,
+                CHANGELOG_HISTORY_JSON_PATH=Path(tmp) / "missing.json",
+                CHANGELOG_MARKDOWN_PATH=Path(tmp) / "missing.md",
+            ):
+                changelog_entry.cache_clear()
+                changelog_entries.cache_clear()
+                entries = changelog_history()
+
+        self.assertEqual([e["version"] for e in entries], ["1.0.1"])
+
+
+class ChangelogHistoryEndpointTests(TestCase):
+    def tearDown(self):
+        changelog_entry.cache_clear()
+        changelog_entries.cache_clear()
+
+    def test_endpoint_is_public_and_returns_entries(self):
+        response = self.client.get("/changelog/history/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertIsInstance(response.json().get("entries"), list)
+
+    def test_limit_query_param_is_honoured(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "changelog_history.json"
+            path.write_text(json.dumps([
+                {"version": f"1.0.{i}", "released": None, "summary": None,
+                 "sections": [{"title": "修复", "items": ["甲"]}]}
+                for i in range(4, 0, -1)
+            ]), encoding="utf-8")
+            with override_settings(CHANGELOG_HISTORY_JSON_PATH=path):
+                changelog_entries.cache_clear()
+                payload = self.client.get("/changelog/history/?limit=2").json()
+
+        self.assertEqual([e["version"] for e in payload["entries"]], ["1.0.4", "1.0.3"])

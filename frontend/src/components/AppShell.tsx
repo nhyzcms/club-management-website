@@ -441,7 +441,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
                   type="button"
                   className="footer-version-chip"
                   title={versionTooltip(info)}
-                  onClick={openChangelog}
+                  onClick={() => openChangelog()}
                 >
                   {version}
                 </button>
@@ -451,7 +451,12 @@ export default function AppShell({ children }: { children: ReactNode }) {
                 </span>
               )}
               {hasChangelog && (
-                <button type="button" className="footer-version-log" onClick={openChangelog}>
+                <button
+                  type="button"
+                  className="footer-version-log"
+                  title="最近几次发版的更新内容"
+                  onClick={() => openChangelog({ history: true })}
+                >
                   更新日志
                 </button>
               )}

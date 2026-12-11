@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ChangelogEntry } from "../api/version";
 import ChangelogModal from "./ChangelogModal";
-import { loadChangelog } from "../hooks/useBuildInfo";
+import { loadChangelog, loadChangelogHistory } from "../hooks/useBuildInfo";
 
 /** 上次看过的**发行说明版本**存在这里（不是构建版本号）。
  *  清缓存不会让弹窗重来（localStorage 是持久的）。 */
@@ -10,8 +10,16 @@ export const SEEN_VERSION_KEY = "club.seenVersion";
 /** 页脚「更新日志」用事件打开，省得把弹窗状态提到 AppShell。 */
 export const OPEN_CHANGELOG_EVENT = "club:open-changelog";
 
-export function openChangelog() {
-  window.dispatchEvent(new Event(OPEN_CHANGELOG_EVENT));
+/** 「更新日志」展示最近几版；与后端 /changelog/history/ 的默认 limit 一致。 */
+export const CHANGELOG_HISTORY_LIMIT = 5;
+
+export interface OpenChangelogOptions {
+  /** true = 页脚「更新日志」（最近几版）；省略 = 「这一次的更新」。 */
+  history?: boolean;
+}
+
+export function openChangelog(options: OpenChangelogOptions = {}) {
+  window.dispatchEvent(new CustomEvent(OPEN_CHANGELOG_EVENT, { detail: options }));
 }
 
 function readSeen(): string | null {
@@ -49,6 +57,9 @@ function writeSeen(version: string) {
  */
 export default function ChangelogHost() {
   const [entry, setEntry] = useState<ChangelogEntry | null>(null);
+  /** 「更新日志」点开后的最近几版；null = 还没取到（或取失败）。 */
+  const [history, setHistory] = useState<ChangelogEntry[] | null>(null);
+  const [mode, setMode] = useState<"latest" | "history">("latest");
   const [open, setOpen] = useState(false);
 
   useEffect(() => {
@@ -77,7 +88,18 @@ export default function ChangelogHost() {
   }, []);
 
   useEffect(() => {
-    const handler = () => setOpen(true);
+    const handler = (event: Event) => {
+      const options =
+        ((event as CustomEvent<OpenChangelogOptions>).detail ?? {}) as OpenChangelogOptions;
+      // 版本号按钮 = 这一次；「更新日志」= 最近几版。两个入口共用一个弹窗，
+      // 但内容长度不同，所以把「哪个入口」记在状态里，不靠调用方自己塞数据。
+      setMode(options.history ? "history" : "latest");
+      setOpen(true);
+      if (!options.history) return;
+      loadChangelogHistory(CHANGELOG_HISTORY_LIMIT).then((entries) => {
+        if (entries) setHistory(entries);
+      });
+    };
     window.addEventListener(OPEN_CHANGELOG_EVENT, handler);
     return () => window.removeEventListener(OPEN_CHANGELOG_EVENT, handler);
   }, []);
@@ -87,6 +109,19 @@ export default function ChangelogHost() {
     if (entry?.version) writeSeen(entry.version);
   }, [entry]);
 
-  if (!open || !entry || !entry.sections.length) return null;
-  return <ChangelogModal entry={entry} onClose={close} />;
+  // 历史列表取不到时退回「这一次」，别开一个空窗；两边都没有就干脆不弹。
+  const entries =
+    mode === "history"
+      ? history?.length
+        ? history
+        : entry?.sections.length
+          ? [entry]
+          : []
+      : entry?.sections.length
+        ? [entry]
+        : [];
+  if (!open || !entries.length) return null;
+  return (
+    <ChangelogModal entries={entries} history={mode === "history"} onClose={close} />
+  );
 }
