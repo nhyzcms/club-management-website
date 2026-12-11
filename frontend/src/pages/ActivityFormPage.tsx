@@ -52,7 +52,7 @@ export default function ActivityFormPage({ mobile = false }: Props = {}) {
   }, [mobile, editId]);
   const wrap = (content: ReactNode) =>
     mobile ? (
-      <MobilePage title={editId ? "编辑活动" : "发起活动"} back="/m/activity" tabBar={false}>
+      <MobilePage title={editId ? "编辑活动" : "发起活动"} back={editId ? `/m/activity/${editId}` : "/m/activity"} tabBar={false}>
         {content}
       </MobilePage>
     ) : (
@@ -63,6 +63,9 @@ export default function ActivityFormPage({ mobile = false }: Props = {}) {
   const [type, setType] = useState<ActivityType>("deliberation");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
+  // RichTextEditor 只把 content 当初始值：编辑态的回填是异步的，必须 remount 才能显示原正文
+  // （否则打开编辑页正文区是空的，用户以为没内容，改标题保存时容易误覆盖）。
+  const [rteKey, setRteKey] = useState(0);
   const [endAt, setEndAt] = useState(defaultEnd(3));
   const [permanent, setPermanent] = useState(false); // 长期有效：不设截止
   const [startAt, setStartAt] = useState("");
@@ -147,6 +150,7 @@ export default function ActivityFormPage({ mobile = false }: Props = {}) {
       setType(a.type);
       setTitle(a.title);
       setBody(a.body);
+      setRteKey((k) => k + 1);
       setStartAt(toLocalInput(a.start_at));
       setPermanent(!!a.is_permanent);
       setEndAt(toLocalInput(a.end_at) || defaultEnd(a.type === "deliberation" ? 3 : 7));
@@ -334,6 +338,7 @@ export default function ActivityFormPage({ mobile = false }: Props = {}) {
           <div className="field">
             <label className="label">正文说明</label>
             <RichTextEditor
+              key={rteKey}
               content={body}
               onChange={setBody}
               minHeight={320}
@@ -487,7 +492,7 @@ export default function ActivityFormPage({ mobile = false }: Props = {}) {
 
           <div style={{ display: "flex", gap: 12, marginTop: "var(--s-4)" }}>
             <button className="btn btn-primary" type="submit" disabled={submitting}>{submitting ? "保存中…" : editId ? "保存修改" : "发起活动"}</button>
-            <button className="btn btn-ghost" type="button" onClick={() => navigate(mobile ? "/m/activity" : "/activity")}>取消</button>
+            <button className="btn btn-ghost" type="button" onClick={() => navigate(mobile ? (editId ? `/m/activity/${editId}` : "/m/activity") : "/activity")}>取消</button>
           </div>
         </form>
 

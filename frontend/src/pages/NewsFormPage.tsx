@@ -49,7 +49,7 @@ export default function NewsFormPage({ mobile = false }: Props = {}) {
   }, [mobile, isEdit]);
   const wrap = (content: ReactNode) =>
     mobile ? (
-      <MobilePage title={isEdit ? "编辑新闻" : "写新闻"} back="/m/news" tabBar={false}>
+      <MobilePage title={isEdit ? "编辑新闻" : "写新闻"} back={isEdit ? `/m/news/${id}` : "/m/news"} tabBar={false}>
         {content}
       </MobilePage>
     ) : (

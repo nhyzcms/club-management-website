@@ -216,9 +216,11 @@ export default function App() {
           <Route path="/m/news" element={<MobileNewsPage />} />
           <Route path="/m/news/new" element={<ProtectedRoute><NewsFormPage mobile /></ProtectedRoute>} />
           <Route path="/m/news/:id" element={<MobileNewsDetailPage />} />
+          <Route path="/m/news/:id/edit" element={<ProtectedRoute><NewsFormPage mobile /></ProtectedRoute>} />
           <Route path="/m/activity" element={<MobileActivityPage />} />
           <Route path="/m/activity/new" element={<ProtectedRoute><ActivityFormPage mobile /></ProtectedRoute>} />
           <Route path="/m/activity/:id" element={<MobileActivityDetailPage />} />
+          <Route path="/m/activity/:id/edit" element={<ProtectedRoute><ActivityFormPage mobile /></ProtectedRoute>} />
           <Route path="/m/tutorials" element={<MobileTutorialsPage />} />
           <Route path="/m/tutorials/:id" element={<MobileTutorialDetailPage />} />
           <Route path="/m/join" element={<MobileJoinPage />} />

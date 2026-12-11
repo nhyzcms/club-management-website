@@ -85,6 +85,18 @@ test.describe("移动版（登录）", () => {
     await expect(page.locator(".m-app form")).toBeVisible();
   });
 
+  test("新闻详情：有权限时可直接进手机版编辑", async ({ page }) => {
+    await page.goto("/#/m/news");
+    await page.getByText("E2E 种子新闻").first().click();
+    await expect(page).toHaveURL(/#\/m\/news\/\d+$/);
+    const edit = page.getByRole("link", { name: "编辑" });
+    await expect(edit).toBeVisible({ timeout: 10_000 });
+    await edit.click();
+    await expect(page).toHaveURL(/#\/m\/news\/\d+\/edit$/);
+    await expect(page.locator(".m-page-title")).toHaveText("编辑新闻");
+    await expect(page.locator(".compose-title")).toHaveValue(/E2E 种子新闻/);
+  });
+
   test("工作台：桌面路径自动改道到手机版，审核台与任务可直达", async ({ page }) => {
     // 桌面专属页面在手机 UA 下应改道（避免看到未适配宽屏的布局）
     await page.goto("/#/reviews");
