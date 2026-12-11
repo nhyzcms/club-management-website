@@ -66,8 +66,9 @@ jobs:
       - name: Generate changelog
         run: |
           set -euo pipefail
-          python3 scripts/gen_changelog.py --output changelog.json
+          python3 scripts/gen_changelog.py --output changelog.json --history-output changelog_history.json
           python3 -c "import json;d=json.load(open('changelog.json'));print('changelog:', 'null' if d is None else f\"{d['version']} / {len(d['sections'])} 节\")"
+          python3 -c "import json;d=json.load(open('changelog_history.json'));print('changelog history:', len(d), '版')"
 
           # 冒烟测试要知道「构建时到底写进去了什么」。
           # 解析不出来（null）是合法的——那一版没写说明——但必须显式区分，
@@ -181,6 +182,27 @@ jobs:
           if want and not d["sections"]:
               sys.exit("::error::构建时明明有更新说明，镜像里却没有条目")
           print("更新说明 OK：", d["version"], len(d["sections"]), "节")
+          PY
+
+          # 「更新日志」读的是另一份产物：它没进镜像时页面照样能开，只是列表永远只有一版，
+          # 所以这里单独断言——形状 + 第一条必须就是当前版本。
+          curl -fsS --max-time 5 'http://127.0.0.1:18000/changelog/history/?limit=5' >/tmp/changelog-history.json \
+            || { echo "::error::/changelog/history/ 不可访问"; exit 1; }
+          echo "changelog history: $(cat /tmp/changelog-history.json)"
+          python3 - <<'PY'
+          import json, os, sys
+          d = json.load(open("/tmp/changelog-history.json"))
+          if not isinstance(d, dict) or not isinstance(d.get("entries"), list):
+              sys.exit("::error::/changelog/history/ 形状不对（应为 {entries: [...]}）")
+          want = os.environ.get("CHANGELOG_VERSION", "")
+          if want:
+              if not d["entries"]:
+                  sys.exit("::error::构建时有更新说明，历史列表却是空的")
+              if len(d["entries"]) > 5:
+                  sys.exit("::error::?limit=5 返回了超过 5 条")
+              if d["entries"][0]["version"] != want:
+                  sys.exit(f"::error::历史列表第一条 ({d['entries'][0]['version']}) ≠ 当前版本 ({want})")
+          print("更新历史 OK：", len(d["entries"]), "版")
           PY
 
       - name: Dump container logs
