@@ -7,16 +7,18 @@ import {
   type SongDraw,
   type SongStats,
   type SongSubmission,
+  type SongWeekReport,
 } from "../../api/song";
 import "../../styles/song.css";
 
-type TabKey = "config" | "review" | "pool" | "week" | "stats";
+type TabKey = "config" | "review" | "pool" | "week" | "report" | "stats";
 
 const TABS: { key: TabKey; label: string }[] = [
   { key: "config", label: "配置" },
   { key: "review", label: "审核队列" },
   { key: "pool", label: "待播池" },
   { key: "week", label: "本周排期" },
+  { key: "report", label: "周报" },
   { key: "stats", label: "统计" },
 ];
 
@@ -36,6 +38,35 @@ function lines(value: string): string[] {
   return value.split("\n").map((item) => item.trim()).filter(Boolean);
 }
 
+function csvCell(value: string | number | null | undefined): string {
+  const text = String(value ?? "");
+  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+/** 周报导出：带 BOM，Excel 直接打开不乱码。 */
+function downloadReportCsv(report: SongWeekReport): void {
+  const header = ["周次", "年级", "班级", "学生", "歌名", "演唱者", "平台", "链接", "状态", "排期日期"];
+  const rows = report.rows.map((row) => [
+    report.week.label,
+    row.grade,
+    row.class_name,
+    row.student_name,
+    row.title,
+    row.artist,
+    row.platform_label,
+    row.url,
+    row.status_label,
+    row.scheduled_date || "",
+  ]);
+  const body = [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
+  const blob = new Blob([`\ufeff${body}`], { type: "text/csv;charset=utf-8" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `跑操点歌-${report.week.label}-入选名单.csv`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
 export default function SongManagePage() {
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [canManage, setCanManage] = useState(false);
@@ -45,6 +76,10 @@ export default function SongManagePage() {
   const [pool, setPool] = useState<SongSubmission[]>([]);
   const [week, setWeek] = useState<{ draws: SongDraw[]; carry: SongDraw[] }>({ draws: [], carry: [] });
   const [stats, setStats] = useState<SongStats | null>(null);
+  const [report, setReport] = useState<SongWeekReport | null>(null);
+  const [reportWeeks, setReportWeeks] = useState<
+    { iso_year: number; iso_week: number; label: string; reported: boolean }[]
+  >([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -116,6 +151,10 @@ export default function SongManagePage() {
         setWeek({ draws: data.draws, carry: data.carry });
       } else if (key === "stats") {
         setStats(await songApi.stats());
+      } else if (key === "report") {
+        const data = await songApi.weekReport();
+        setReport(data.report);
+        setReportWeeks(data.weeks);
       } else if (key === "config") {
         applyConfig(await songApi.adminConfig());
       }
@@ -127,6 +166,20 @@ export default function SongManagePage() {
   }, [allowed, applyConfig]);
 
   useEffect(() => { void loadTab(tab); }, [tab, loadTab]);
+
+  async function loadReport(isoYear?: number, isoWeek?: number) {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await songApi.weekReport(isoYear, isoWeek);
+      setReport(data.report);
+      setReportWeeks(data.weeks);
+    } catch (err: any) {
+      setError(err?.message || "加载周报失败");
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function saveConfig(e: FormEvent) {
     e.preventDefault();
@@ -238,7 +291,7 @@ export default function SongManagePage() {
           {notice && <div className="song-alert song-alert-ok">{notice}</div>}
 
           <div className="song-tabs">
-            {TABS.map((item) => (
+            {TABS.filter((item) => canManage || (item.key !== "config" && item.key !== "report")).map((item) => (
               <button key={item.key} type="button"
                 className={`song-tab ${tab === item.key ? "active" : ""}`}
                 onClick={() => setTab(item.key)}
@@ -393,6 +446,12 @@ export default function SongManagePage() {
                     <b>AI：</b>{sub.ai_comment || "（无）"}
                     {sub.ai_confidence != null && <span className="muted"> · 置信度 {sub.ai_confidence}</span>}
                   </p>
+                  <p className="song-review-ai">
+                    <b>元数据：</b>
+                    {sub.metadata?.status === "matched"
+                      ? `平台已校验（${sub.metadata.title} — ${sub.metadata.artist}）`
+                      : (sub.metadata?.reason || "未做平台校验")}
+                  </p>
                   <div className="song-review-links">
                     <a href={sub.url} target="_blank" rel="noopener noreferrer">打开单曲页</a>
                   </div>
@@ -474,6 +533,88 @@ export default function SongManagePage() {
                         </div>
                       </div>
                     ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {tab === "report" && canManage && (
+            <div className="card card-pad">
+              <div className="song-form-foot">
+                <h3>入选名单{report ? ` · ${report.week.label}` : ""}</h3>
+                <div className="song-report-tools">
+                  {reportWeeks.length > 0 && (
+                    <select
+                      className="select"
+                      value={report ? `${report.week.iso_year}-${report.week.iso_week}` : ""}
+                      onChange={(e) => {
+                        const [year, week] = e.target.value.split("-").map(Number);
+                        if (year && week) void loadReport(year, week);
+                      }}
+                    >
+                      {!report && <option value="">选择周次</option>}
+                      {reportWeeks.map((item) => (
+                        <option key={item.label} value={`${item.iso_year}-${item.iso_week}`}>
+                          {item.label}{item.reported ? "" : "（未发）"}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {report && (
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      type="button"
+                      onClick={() => downloadReportCsv(report)}
+                    >
+                      导出 CSV
+                    </button>
+                  )}
+                </div>
+              </div>
+              {!report && (
+                <p className="muted">
+                  还没有已结束的周。周结束后会自动生成入选名单，并发站内通知给管理员。
+                </p>
+              )}
+              {report && (
+                <>
+                  <p className="muted">
+                    {report.week.start_date} — {report.week.end_date}
+                    {" · "}名额 {report.counts.slots}
+                    {" · "}入选 {report.counts.selected}
+                    {" · "}已播放 {report.counts.played}
+                    {report.counts.deferred > 0 && ` · 顺延 ${report.counts.deferred}`}
+                    {report.counts.invalid > 0 && ` · 失效 ${report.counts.invalid}`}
+                    {report.reported_at ? " · 通知已发送" : " · 通知待发送"}
+                  </p>
+                  <div className="song-table-wrap">
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>年级</th><th>班级</th><th>学生</th><th>歌名</th>
+                          <th>演唱者</th><th>平台</th><th>状态</th><th>链接</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {report.rows.map((row) => (
+                          <tr key={row.draw_id}>
+                            <td>{row.grade}</td>
+                            <td>{row.class_name || "—"}</td>
+                            <td>{row.student_name || "—"}</td>
+                            <td>{row.title || "—"}</td>
+                            <td>{row.artist || "—"}</td>
+                            <td>{row.platform_label || "—"}</td>
+                            <td>{row.status_label}</td>
+                            <td>
+                              {row.url
+                                ? <a href={row.url} target="_blank" rel="noopener noreferrer">打开</a>
+                                : "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 </>
               )}

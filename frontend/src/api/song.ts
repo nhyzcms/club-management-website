@@ -73,6 +73,16 @@ export interface SongSubmission {
   played_at: string | null;
   can_withdraw: boolean;
   can_appeal: boolean;
+  /** 平台元数据与学生填写是否一致（交叉验证通过）。 */
+  metadata_verified?: boolean;
+  /** 教师端可见的平台元数据快照。 */
+  metadata?: {
+    status?: string;
+    title?: string;
+    artist?: string;
+    album?: string;
+    reason?: string;
+  };
   student?: {
     id: number;
     real_name: string;
@@ -146,13 +156,89 @@ export interface SongStats {
   by_status?: { status: string; count: number }[];
 }
 
+export interface SongMetadataValues {
+  title: string;
+  artist: string;
+  album: string;
+  duration_ms: number | null;
+}
+
+/** 链接预览：平台 + 平台元数据（抓不到时 metadata 为 null，reason 说明原因）。 */
+export interface SongLinkInfo {
+  platform: string;
+  platform_label: string;
+  track_id: string;
+  url_key: string;
+  canonical_url: string;
+  metadata: SongMetadataValues | null;
+  reason: string;
+}
+
+/** 已知曲目索引（前端查重用；不含学生信息）。 */
+export interface SongTrackRow {
+  id: number;
+  title: string;
+  artist: string;
+  platform: string;
+  url_key: string;
+  status: string;
+  played_at: string | null;
+}
+
+export interface SongWeekReportRow {
+  draw_id: number;
+  slot_index: number;
+  grade: string;
+  class_name: string;
+  student_name: string;
+  title: string;
+  artist: string;
+  platform: string;
+  platform_label: string;
+  url: string;
+  status: string;
+  status_label: string;
+  scheduled_date: string | null;
+  deferred_from: string | null;
+  note: string;
+}
+
+export interface SongWeekReport {
+  week: {
+    iso_year: number;
+    iso_week: number;
+    label: string;
+    start_date: string;
+    end_date: string;
+  };
+  rows: SongWeekReportRow[];
+  counts: {
+    slots: number;
+    selected: number;
+    played: number;
+    scheduled: number;
+    deferred: number;
+    invalid: number;
+    vacant: number;
+  };
+  reported_at: string | null;
+}
+
+export interface SongWeekReportResponse {
+  report: SongWeekReport | null;
+  weeks: { iso_year: number; iso_week: number; label: string; reported: boolean }[];
+}
+
 export const songApi = {
   portal: (): Promise<SongPortal> => request("/portal/"),
   playlist: (): Promise<{ week: SongDraw[]; today: SongDraw[] }> => request("/playlist/"),
+  metadata: (url: string): Promise<SongLinkInfo> =>
+    request("/metadata/", { method: "POST", body: JSON.stringify({ url }) }),
+  tracks: (): Promise<{ results: SongTrackRow[] }> => request("/tracks/"),
   saveProfile: (data: { real_name: string; grade_key: string; class_name: string }) =>
     request("/profile/", { method: "POST", body: JSON.stringify(data) }),
   my: (): Promise<{ results: SongSubmission[] }> => request("/submissions/"),
-  create: (data: { title: string; artist: string; platform: string; url: string }) =>
+  create: (data: { title: string; artist: string; url: string }) =>
     request("/submissions/", { method: "POST", body: JSON.stringify(data) }),
   action: (id: number, action: "withdraw" | "appeal") =>
     request(`/submissions/${id}/${action}/`, { method: "POST" }),
@@ -171,6 +257,10 @@ export const songApi = {
     request("/admin/week/"),
   redraw: (drawId: number) => request(`/admin/week/${drawId}/redraw/`, { method: "POST" }),
   stats: (): Promise<SongStats> => request("/admin/stats/"),
+  weekReport: (isoYear?: number, isoWeek?: number): Promise<SongWeekReportResponse> => {
+    const query = isoYear && isoWeek ? `?iso_year=${isoYear}&iso_week=${isoWeek}` : "";
+    return request(`/admin/report/${query}`);
+  },
 
   broadcastToday: (): Promise<{
     season: SongSeasonInfo | null;

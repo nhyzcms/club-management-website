@@ -2,7 +2,15 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import AppShell from "../../components/AppShell";
 import MobilePage from "../../components/MobilePage";
 import { useLoginModal } from "../../components/LoginModalProvider";
-import { songApi, type SongDraw, type SongPortal, type SongSubmission } from "../../api/song";
+import {
+  songApi,
+  type SongDraw,
+  type SongLinkInfo,
+  type SongPortal,
+  type SongSubmission,
+  type SongTrackRow,
+} from "../../api/song";
+import { detectSongLink, duplicateReason, metadataMatches } from "../../utils/songMeta";
 import { isMobileDevice } from "../../utils/device";
 import "../../styles/song.css";
 
@@ -62,7 +70,11 @@ function SongContent() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [profileForm, setProfileForm] = useState({ real_name: "", grade_key: "", class_name: "" });
-  const [form, setForm] = useState({ title: "", artist: "", platform: "netease", url: "" });
+  const [form, setForm] = useState({ title: "", artist: "", url: "" });
+  const [tracks, setTracks] = useState<SongTrackRow[]>([]);
+  const [linkInfo, setLinkInfo] = useState<SongLinkInfo | null>(null);
+  const [linkError, setLinkError] = useState("");
+  const [linkBusy, setLinkBusy] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -74,6 +86,8 @@ function SongContent() {
       if (data.authenticated) {
         const rows = await songApi.my().catch(() => ({ results: [] }));
         setMine(rows.results);
+        const trackRows = await songApi.tracks().catch(() => ({ results: [] as SongTrackRow[] }));
+        setTracks(trackRows.results);
         setProfileForm((prev) => ({
           real_name: prev.real_name || data.me?.real_name || "",
           grade_key: prev.grade_key || data.grades[0]?.key || "",
@@ -81,6 +95,7 @@ function SongContent() {
         }));
       } else {
         setMine([]);
+        setTracks([]);
       }
     } catch (err: any) {
       setError(err?.message || "加载失败，请刷新重试");
@@ -104,6 +119,74 @@ function SongContent() {
   const registered = Boolean(portal?.me?.registered);
   const canSubmit = Boolean(portal?.me?.can_submit);
 
+  const parsedLink = useMemo(
+    () => (form.url.trim() ? detectSongLink(form.url) : null),
+    [form.url],
+  );
+
+  useEffect(() => {
+    setLinkError("");
+    setLinkInfo(null);
+    setLinkBusy(false);
+    if (!parsedLink?.ok) return;
+    let alive = true;
+    const timer = window.setTimeout(() => {
+      setLinkBusy(true);
+      songApi.metadata(parsedLink.link.canonicalUrl)
+        .then((info) => {
+          if (!alive) return;
+          setLinkInfo(info);
+          if (info.metadata) {
+            const meta = info.metadata;
+            setForm((prev) => ({
+              ...prev,
+              title: prev.title.trim() || meta.title,
+              artist: prev.artist.trim() || meta.artist,
+            }));
+          }
+        })
+        .catch((err: any) => {
+          if (alive) setLinkError(err?.message || "平台元数据读取失败，按你填写的信息校验");
+        })
+        .finally(() => {
+          if (alive) setLinkBusy(false);
+        });
+    }, 400);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [parsedLink]);
+
+  const duplicate = useMemo(
+    () => duplicateReason(
+      form.title,
+      form.artist,
+      linkInfo?.url_key || (parsedLink?.ok ? parsedLink.link.urlKey : ""),
+      tracks,
+    ),
+    [form.title, form.artist, linkInfo, parsedLink, tracks],
+  );
+
+  const mismatch = Boolean(
+    linkInfo?.metadata
+    && form.title.trim()
+    && form.artist.trim()
+    && !metadataMatches(
+      form.title, form.artist, linkInfo.metadata.title, linkInfo.metadata.artist,
+    ),
+  );
+
+  const songReady = Boolean(
+    parsedLink?.ok && form.title.trim() && form.artist.trim() && !duplicate && !mismatch,
+  );
+
+  function applyPlatformMetadata() {
+    const meta = linkInfo?.metadata;
+    if (!meta) return;
+    setForm((prev) => ({ ...prev, title: meta.title, artist: meta.artist }));
+  }
+
   async function submitProfile(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -125,8 +208,13 @@ function SongContent() {
     setError("");
     setNotice("");
     try {
-      await songApi.create(form);
-      setForm({ title: "", artist: "", platform: "netease", url: "" });
+      await songApi.create({
+        title: form.title.trim(),
+        artist: form.artist.trim(),
+        url: form.url.trim(),
+      });
+      setForm({ title: "", artist: "", url: "" });
+      setLinkInfo(null);
       setNotice("投稿已提交，AI / 教师审核结果会在「我的投稿」里更新。");
       await load();
     } catch (err: any) {
@@ -260,6 +348,12 @@ function SongContent() {
                 <div className="song-alert song-alert-warn">{portal.me.reason}</div>
               )}
               <div className="song-form-grid">
+                <label className="field song-url-field">
+                  <span>单曲链接（必填）</span>
+                  <input className="input" value={form.url} maxLength={500} required
+                    placeholder="粘贴网易云 / QQ 音乐 / 酷狗的单曲页链接，平台自动识别"
+                    onChange={(e) => setForm({ ...form, url: e.target.value })} />
+                </label>
                 <label className="field">
                   <span>歌名</span>
                   <input className="input" value={form.title} maxLength={120} required
@@ -270,27 +364,43 @@ function SongContent() {
                   <input className="input" value={form.artist} maxLength={120} required
                     onChange={(e) => setForm({ ...form, artist: e.target.value })} />
                 </label>
-                <label className="field">
-                  <span>平台</span>
-                  <select className="select" value={form.platform}
-                    onChange={(e) => setForm({ ...form, platform: e.target.value })}>
-                    <option value="netease">网易云音乐</option>
-                    <option value="qq">QQ 音乐</option>
-                    <option value="kugou">酷狗音乐</option>
-                  </select>
-                </label>
-                <label className="field song-url-field">
-                  <span>单曲链接</span>
-                  <input className="input" value={form.url} maxLength={500} required
-                    placeholder="粘贴「单曲」页面链接，不是歌单 / 短视频"
-                    onChange={(e) => setForm({ ...form, url: e.target.value })} />
-                </label>
               </div>
+              <div className="song-link-state">
+                {parsedLink && !parsedLink.ok && (
+                  <span className="song-hint-error">{parsedLink.error}</span>
+                )}
+                {parsedLink?.ok && (
+                  <span className="badge badge-brand">{parsedLink.link.platformLabel}</span>
+                )}
+                {linkBusy && <span className="muted">正在读取平台曲目信息…</span>}
+                {linkInfo?.metadata && (
+                  <span className="muted">
+                    链接中的歌曲：<b>{linkInfo.metadata.title}</b> — {linkInfo.metadata.artist}
+                  </span>
+                )}
+                {linkInfo && !linkInfo.metadata && (
+                  <span className="muted">{linkInfo.reason || "平台元数据不可用，按你填写的信息校验"}</span>
+                )}
+                {linkError && <span className="song-hint-error">{linkError}</span>}
+                {mismatch && (
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={applyPlatformMetadata}>
+                    用平台信息填写
+                  </button>
+                )}
+              </div>
+              {duplicate && <div className="song-alert song-alert-warn">{duplicate}</div>}
+              {mismatch && (
+                <div className="song-alert song-alert-warn">
+                  歌名 / 演唱者与链接中的歌曲不一致，请核对或点「用平台信息填写」。
+                </div>
+              )}
               <div className="song-form-foot">
-                <button className="btn btn-primary" type="submit" disabled={busy || !canSubmit}>
+                <button className="btn btn-primary" type="submit" disabled={busy || !canSubmit || !songReady}>
                   提交点歌
                 </button>
-                <span className="muted">AI 初审 → 教师审核 → 进入播放池；每学期最多 3 次提交。</span>
+                <span className="muted">
+                  链接自动识别平台，平台元数据与学生填写交叉校验；AI 初审 → 教师审核 → 进入播放池。
+                </span>
               </div>
             </form>
           )}
@@ -313,6 +423,7 @@ function SongContent() {
                     </div>
                     <div className="song-sub-meta">
                       <span>{sub.platform_label}</span>
+                      {sub.metadata_verified && <span>平台已校验</span>}
                       <span>{fmt(sub.created_at)}</span>
                       <a href={sub.url} target="_blank" rel="noopener noreferrer">打开单曲页</a>
                     </div>

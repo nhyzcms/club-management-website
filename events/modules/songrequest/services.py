@@ -6,13 +6,27 @@ from datetime import timedelta
 from django.db import transaction
 from django.utils import timezone
 
-from . import ai, lifecycle
+from . import ai, lifecycle, metadata as metadata_module
 from .links import LinkError, normalize_artist, normalize_title, parse_song_url
 from .models import SongClass, SongGrade, SongRule, SongStudent, SongSubmission
 
 
 class SubmissionError(ValueError):
     """业务拒绝；``str(exc)`` 可直接展示给学生。"""
+
+
+class MetadataMismatch(SubmissionError):
+    """链接里的曲目与学生填写的歌名 / 演唱者不一致（交叉验证未通过）。
+
+    ``fetched`` 供视图回传前端：学生可一键把平台信息填回表单再提交。
+    """
+
+    def __init__(self, fetched_title: str, fetched_artist: str):
+        self.fetched = {"title": fetched_title, "artist": fetched_artist}
+        super().__init__(
+            f"链接里的歌曲是《{fetched_title}》— {fetched_artist}，与填写的不一致；"
+            "请核对歌名 / 演唱者后重新提交"
+        )
 
 
 SUBMIT_LIMIT = 3
@@ -94,12 +108,50 @@ def _duplicate_reason(season, *, url_key: str, title_norm: str, artist_norm: str
     return ""
 
 
-def create_submission(
-    season, user, *, title: str, artist: str, platform: str, url: str,
-) -> SongSubmission:
-    """创建投稿：配额 → 链接 → 去重 → 落库 → 排队 AI / 人工。
+def _verify_metadata(parsed, *, title_norm: str, artist_norm: str) -> dict:
+    """抓平台元数据并与学生填写交叉验证，返回落库用快照。
 
-    并发安全：锁 SongStudent 行；配额与去重都在同一事务里判定。
+    - 抓不到（网络 / 酷狗不支持 / 曲目页信息不全）：status=unavailable，不拦投稿；
+    - 抓到但不一致：status=mismatch 并抛 ``MetadataMismatch``（落库前打回）；
+    - 一致：status=matched。
+    """
+    result = metadata_module.fetch_metadata(parsed)
+    snapshot = {
+        "source": parsed.platform,
+        "status": "unavailable",
+        "reason": result.reason,
+        "checked_at": timezone.now().isoformat(),
+    }
+    if result.metadata is None:
+        return snapshot
+
+    meta = result.metadata
+    snapshot.update({
+        "title": meta.title,
+        "artist": meta.artist,
+        "album": meta.album,
+        "duration_ms": meta.duration_ms,
+    })
+    meta_title = normalize_title(meta.title)
+    meta_artist = normalize_artist(meta.artist)
+    if not meta_title or not meta_artist:
+        snapshot["reason"] = "平台元数据不完整，按你填写的信息校验"
+        return snapshot
+    if (meta_title, meta_artist) != (title_norm, artist_norm):
+        snapshot["status"] = "mismatch"
+        raise MetadataMismatch(meta.title, meta.artist)
+    snapshot["status"] = "matched"
+    return snapshot
+
+
+def create_submission(
+    season, user, *, title: str, artist: str, url: str, platform: str | None = None,
+) -> SongSubmission:
+    """创建投稿：配额 → 链接 → 元数据交叉验证 → 去重 → 落库 → 排队 AI / 人工。
+
+    ``platform`` 只为兼容旧客户端保留；平台一律从链接识别（学生不再手选）。
+    并发安全：锁 SongStudent 行；配额与去重都在同一事务里判定。网络抓取在
+    事务外完成，绝不在持锁期间等第三方接口。
     """
     if season.status != season.STATUS_ACTIVE:
         raise SubmissionError("当前学期未开放点歌")
@@ -112,7 +164,7 @@ def create_submission(
     if not title or not artist:
         raise SubmissionError("歌名和演唱者都要填")
     try:
-        parsed = parse_song_url(url, platform=platform)
+        parsed = parse_song_url(url, platform=platform or None)
     except LinkError as exc:
         raise SubmissionError(str(exc)) from exc
 
@@ -120,6 +172,8 @@ def create_submission(
     artist_norm = normalize_artist(artist)
     if not title_norm or not artist_norm:
         raise SubmissionError("歌名或演唱者无法识别，请换一种写法")
+
+    meta_snapshot = _verify_metadata(parsed, title_norm=title_norm, artist_norm=artist_norm)
 
     with transaction.atomic():
         student = (
@@ -160,6 +214,7 @@ def create_submission(
             url_key=parsed.url_key,
             title_norm=title_norm,
             artist_norm=artist_norm,
+            meta_snapshot=meta_snapshot,
             status=SongSubmission.STATUS_AI_PENDING,
         )
         student.submit_count += 1

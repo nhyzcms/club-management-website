@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from rest_framework import serializers
 
-from .models import SongSeason, SongSubmission
+from .models import SongSeason
 
 
 class ProfileInput(serializers.Serializer):
@@ -15,7 +15,14 @@ class ProfileInput(serializers.Serializer):
 class SubmissionInput(serializers.Serializer):
     title = serializers.CharField(max_length=120, trim_whitespace=True)
     artist = serializers.CharField(max_length=120, trim_whitespace=True)
-    platform = serializers.ChoiceField(choices=SongSubmission.PLATFORM_CHOICES)
+    #: 兼容旧客户端保留；平台一律从链接识别（学生不再手选平台）。
+    platform = serializers.CharField(
+        max_length=12, required=False, allow_blank=True, default="",
+    )
+    url = serializers.CharField(max_length=500, trim_whitespace=True)
+
+
+class MetadataPreviewInput(serializers.Serializer):
     url = serializers.CharField(max_length=500, trim_whitespace=True)
 
 
