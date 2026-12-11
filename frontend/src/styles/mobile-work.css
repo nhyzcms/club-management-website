@@ -53,6 +53,9 @@
   white-space: nowrap;
 }
 .m-page-body { padding: 12px 16px 24px; }
+/* 复用桌面表单页（写新闻 / 发起活动）时，.m-page-body 已给 16px 留白；
+   .container 再补一层内边距会让 390px 屏只剩窄条，这里抵消掉。 */
+.m-page-body .container { padding-left: 0; padding-right: 0; }
 
 /* ---------- 横向筛选 chip（可滑动，不换行） ---------- */
 .mw-chips {
