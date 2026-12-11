@@ -46,7 +46,8 @@ function csvCell(value: string | number | null | undefined): string {
 /** 周报导出：带 BOM，Excel 直接打开不乱码。 */
 function downloadReportCsv(report: SongWeekReport): void {
   const header = ["周次", "年级", "班级", "学生", "歌名", "演唱者", "平台", "链接", "状态", "排期日期"];
-  const rows = report.rows.map((row) => [
+  // 入选名单只导出真的抽到歌的条目；空缺 / 无候选留在管理页表格里做审计。
+  const rows = report.rows.filter((row) => row.title).map((row) => [
     report.week.label,
     row.grade,
     row.class_name,
