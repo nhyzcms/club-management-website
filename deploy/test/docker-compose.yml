@@ -10,8 +10,9 @@
 #     两边 cache key 前缀都写死 "club"，只能靠 DB 号隔离，不能共用 DB 0。
 #     容器里用 host.docker.internal → docker0 网关（172.17.0.1）。
 #     宿主机 /etc/redis.conf 的 bind 必须含 172.17.0.1，否则容器连不上。
-#   - 不经过 nginx：web 直接把 52603 发布到公网，Django 以 DEBUG=1 运行
-#     （错误页要能看见 traceback）。访问权限由应用层 HTTP Basic 闸门兜住。
+#   - web 只把 8000 发布到 127.0.0.1:18003；公网入口是宿主 nginx 的 52603
+#     （TLS，复用生产那张 IP 证书，配置见 deploy/test/nginx.conf）。Django 以
+#     DEBUG=1 运行（错误页要能看见 traceback），访问权限仍由应用层 HTTP Basic 兜住。
 #   - PG 不 publish 端口，只在 compose 网络内可见。
 #
 # 数据目录（/opt/club-test/*）与生产（/opt/club/*）完全分开；
@@ -66,9 +67,10 @@ services:
       - "host.docker.internal:host-gateway"
     command: ["web-tcp"]
     ports:
-      # 唯一下沉的端口。52603 在安全组已放行（2026-11-27 实测：外部连接立即被拒
-      # = 放行但无监听）；8080 留给其他用途，不再占用。
-      - "0.0.0.0:52603:8000"
+      # 只绑 loopback：公网入口是宿主 nginx 的 52603（TLS），这里不再直接对外。
+      # 52603 在安全组已放行（2026-11-27 实测：外部连接立即被拒 = 放行但无监听），
+      # 18003 不需要放行；8080 留给其他用途，不再占用。
+      - "127.0.0.1:18003:8000"
     depends_on:
       db:
         condition: service_healthy

@@ -1,22 +1,27 @@
 # test 环境（测试服务器）
 
 一条独立的长期分支 `test-env` 维护的测试栈：**应用 + PostgreSQL 在容器里**，Redis 复用
-宿主机实例（DB 1，与生产的 DB 0 隔离），
-不经过 nginx，直接把 `52603` 发布到公网，Django 以 `DEBUG=1` 运行，整站套一层 HTTP Basic 登录。
+宿主机实例（DB 1，与生产的 DB 0 隔离），Django 以 `DEBUG=1` 运行，整站套一层 HTTP Basic 登录。
+容器只绑 `127.0.0.1:18003`；公网入口是**宿主 nginx** 在 `52603` 上做的 TLS 终结
+（复用生产那张 IP 证书，配置见 `deploy/test/nginx.conf`）。
 
 用于在合并进 `main` 之前点真实页面、看真实报错。`develop` 每次前进，CI 会自动把
 `test-env` 更新并部署到这套环境（`.github/workflows/test-env.yml`）。
 
 ## 访问
 
-- 地址：<http://8.153.145.175:52603/>
+- 地址：<https://8.153.145.175:52603/>
 - 账号密码：服务器 `/opt/club-test/.env` 里的 `TEST_BASIC_AUTH_USER` / `TEST_BASIC_AUTH_PASSWORD`
-- 探活：<http://8.153.145.175:52603/healthz/>（豁免 Basic，只回 `{"status": "ok"}`）
+- 探活：<https://8.153.145.175:52603/healthz/>（豁免 Basic，只回 `{"status": "ok"}`；
+  部署脚本探的是宿主 `http://127.0.0.1:18003/healthz/`，不经过 nginx）
 - 环境提示：页面顶部常驻 **TEST 横幅**（compose 里 `SITE_ENV=test`，由 `/version/`
   的 `environment` 字段驱动）；生产站页脚有「测试环境」入口
 
 > `DEBUG=1` 的错误页会带 traceback、局部变量与 settings 片段。Basic 认证只负责
-> 「谁能看」，**不加密传输**（明文 HTTP）。别在里面填真实敏感数据，凭据也要定期换。
+> 「谁能看」；传输层由 nginx 的 TLS 保护（与生产同一张 IP 证书），但页面里仍是测试数据，
+> 别填真实敏感数据，凭据也要定期换。
+>
+> 52603 上不再有明文 HTTP：老的 `http://…:52603` 书签会直接连不上，入口一律用 https。
 
 ## 结构
 
@@ -36,6 +41,10 @@ develop ──push──► Actions「Test Env」
                └── scripts/{deploy.sh,deploy-wrapper.sh,sync.sh}
 ```
 
+`deploy/test/nginx.conf` **不在**同步包里（`sync.sh` 的白名单只收 compose 与脚本）：它要落到
+`/etc/nginx/conf.d/club-test.conf`，属于 root 的手工步，见下面「nginx（52603 TLS）」。改它时要
+「改仓库 + 服务器上重新 install + reload」两件事一起做，否则线上会悄悄漂移。
+
 `test-env` 分支只放这套环境的东西（`deploy/test/`），业务代码一律从 `develop` 合并进来。
 **不要直接往 `test-env` 提交功能代码**；改了 `deploy/test/` 以外的文件，下次同步会与 develop 冲突。
 
@@ -44,11 +53,11 @@ develop ──push──► Actions「Test Env」
 | 资源 | 生产 | test |
 |---|---|---|
 | compose project | `club` | `club-test` |
-| 应用 | `club-app`（host 网络，nginx 反代 unix socket） | `club-test-web`（bridge，直发 52603） |
+| 应用 | `club-app`（host 网络，nginx 反代 unix socket） | `club-test-web`（bridge，绑 `127.0.0.1:18003`） |
 | 数据库 | 宿主机 PG `club`（经 pgbouncer 6432） | 容器内 PG `club_test`（直连 5432） |
 | Redis | 宿主机 `127.0.0.1:6379/0` | 宿主机同一实例 `host.docker.internal:6379/1`（DB 1） |
 | 媒体 / 静态 | `/opt/club/*` | `/opt/club-test/*` |
-| nginx | 有 | **无**（Django 自己服务 `/static/`、`/media/`） |
+| nginx | 有（443，unix socket） | 有（52603 TLS → `127.0.0.1:18003`，复用生产证书；静态仍由 Django 在 DEBUG 下自己服务） |
 | 访问控制 | 无（公网站点） | HTTP Basic（应用层中间件） |
 
 停掉、重建、删掉 `/opt/club-test` 都不会碰到生产。
@@ -70,6 +79,28 @@ sudo -u clubdeploy /opt/club-test/scripts/deploy.sh down
 ```
 
 部署失败会自动回滚到 `/opt/club-test/.last-good` 里的上一版，并把 web 日志尾部打到输出。
+
+## nginx（52603 TLS）
+
+52603 上的 TLS 由宿主 nginx 终结，server 块的真源是 `deploy/test/nginx.conf`。它不随 CI 同步，
+改完要在服务器上手工落一次（root）：
+
+```bash
+# 安装 / 更新（先备份旧文件，nginx -t 不过就别 reload）
+sudo cp /etc/nginx/conf.d/club-test.conf /etc/nginx/conf.d/club-test.conf.bak.$(date +%Y%m%d-%H%M%S) 2>/dev/null || true
+sudo install -m 644 nginx.conf /etc/nginx/conf.d/club-test.conf
+sudo nginx -t && sudo systemctl reload nginx
+
+# 看 52603 实际在说什么协议、证书是哪张
+curl -sI https://127.0.0.1:52603/healthz/ -k | head -3
+echo | openssl s_client -connect 127.0.0.1:52603 2>/dev/null | openssl x509 -noout -dates -ext subjectAltName
+```
+
+**顺序有讲究**：52603 同一时刻只能有一个监听者。容器还在占 52603 时 reload 会报
+`address already in use`，所以要先让新 compose（绑 `127.0.0.1:18003`）部署上去，再 reload。
+
+**回滚**：`sudo rm /etc/nginx/conf.d/club-test.conf && sudo nginx -t && sudo systemctl reload nginx`，
+再把 compose 的 `ports` 改回 `0.0.0.0:52603:8000` 重新 deploy；没有任何数据动作。
 
 ## 首次搭建（已经做过一次，重建时照此执行）
 
@@ -98,6 +129,9 @@ sudo -u clubdeploy /opt/club-test/scripts/deploy.sh down
    sudo -u clubdeploy vim /opt/club-test/.env      # 填 SECRET_KEY / DB_PASSWORD / Basic 凭据
    sudo install -m 755 deploy/test/scripts/*.sh /opt/club-test/scripts/
    sudo chown clubdeploy:clubdeploy /opt/club-test/scripts/*.sh
+   # 52603 的 TLS 终结（root 手工；真源是 deploy/test/nginx.conf，不随 CI 同步）
+   sudo install -m 644 deploy/test/nginx.conf /etc/nginx/conf.d/club-test.conf
+   sudo nginx -t && sudo systemctl reload nginx
    ```
 
 3. **受限 SSH key**（CI 用，与生产 key 分开）：

@@ -15,7 +15,7 @@ COMPOSE="$ROOT/docker-compose.yml"
 ENV_FILE="$ROOT/.env"
 LAST_GOOD="$ROOT/.last-good"
 IMAGE_REPO="${IMAGE_REPO:-ghcr.io/nhyzcms/club-management-website}"
-HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:52603/healthz/}"
+HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:18003/healthz/}"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-180}"
 
 log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*"; }
