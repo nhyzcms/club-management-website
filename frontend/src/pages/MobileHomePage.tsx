@@ -136,6 +136,11 @@ export default function MobileHomePage() {
           <svg viewBox="0 0 24 24" {...stroke}><path d="M3 9l9-6 9 6v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" /><path d="m3 9 9 6 9-6" /></svg>
           <span>明信片</span>
         </Link>
+        {/* 跑操点歌（/#/song）：SongPage 自带手机壳（返回 /m），同窗口进入即可。 */}
+        <Link to="/song" className="m-grid-item">
+          <svg viewBox="0 0 24 24" {...stroke}><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>
+          <span>跑操点歌</span>
+        </Link>
       </div>
 
       <div className="m-section-h">
