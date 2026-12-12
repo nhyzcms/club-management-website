@@ -160,28 +160,34 @@ def _version_title(info):
     return " · ".join(parts)
 
 
-def _site_meta():
+def _site_meta(request=None):
     """每页都要的站点元信息：环境、版本、两个入口。
 
     ``build_info()`` 自带 lru_cache，这里不再包一层；一次调用就是取缓存 + 拼串。
+    HTTP 页面必须把页脚/横幅的入口切成明文地址，否则 IE6 点一下又回到 HTTPS。
     """
     info = build_info()
     env = _site_env()
+    production_url = PRODUCTION_URL
+    test_env_url = TEST_ENV_URL
+    if request is not None and not request.is_secure():
+        production_url = settings.LEGACY_HTTP_PRODUCTION_URL or production_url
+        test_env_url = settings.LEGACY_HTTP_TEST_URL or test_env_url
     return {
         "site_env": env,
         "is_test_env": env == "test",
         "version_label": _version_label(info),
         "version_title": _version_title(info),
         "changelog_url": reverse("legacy:changelog"),
-        "production_url": PRODUCTION_URL,
-        "test_env_url": TEST_ENV_URL,
+        "production_url": production_url,
+        "test_env_url": test_env_url,
     }
 
 
-def _render(template_name, context, status=200):
+def _render(template_name, context, status=200, request=None):
     context.setdefault("asset_version", LEGACY_ASSET_VERSION)
     # 环境与版本逐页注入：横幅在 404 上也要出现（测试环境最容易撞见的就是 404）。
-    for key, value in _site_meta().items():
+    for key, value in _site_meta(request).items():
         context.setdefault(key, value)
     body = render_to_string(template_name, context)
     response = HttpResponse(
@@ -221,7 +227,7 @@ def _too_many_requests(request):
     response = _render("legacy/notice.html", {
         "heading": "请求太频繁",
         "message": "这个页面被请求得太频繁，请等 %d 秒后再刷新。" % wait,
-    }, status=429)
+    }, status=429, request=request)
     response["Retry-After"] = str(wait)
     return response
 
@@ -259,7 +265,7 @@ def not_found(request, *args, **kwargs):
     """
     return _render("legacy/missing.html", {
         "what": "这个页面不存在，可能是地址写错了，或内容已经下线。",
-    }, status=404)
+    }, status=404, request=request)
 
 
 @readonly
@@ -271,7 +277,7 @@ def changelog(request):
     不复制内容、不另开数据表。镜像里只有当前版本，历史版本不在这里展开。
     没有内容时给空状态而不是 404——「这一版没写说明」不该看起来像页面挂了。
     """
-    return _render("legacy/changelog.html", {"entry": changelog_entry()})
+    return _render("legacy/changelog.html", {"entry": changelog_entry()}, request=request)
 
 
 @readonly
@@ -284,7 +290,7 @@ def home(request):
         "intro_html": intro_html,
         "news": [news_card(n) for n in latest_news(limit=5)],
         "activities": [activity_card(a) for a in latest_activities(limit=3)],
-    })
+    }, request=request)
 
 
 def _about_document(block):
@@ -338,7 +344,7 @@ def about(request):
         "blocks": blocks,
         "external_total": external_total,
         "unsupported_total": unsupported_total,
-    })
+    }, request=request)
 
 
 @readonly
@@ -351,7 +357,7 @@ def news_list(request):
         return _render("legacy/notice.html", {
             "heading": "无法搜索",
             "message": "搜索词里含有无法处理的字符，请换一个关键词再试。",
-        }, status=400)
+        }, status=400, request=request)
     page = news_page(request.GET.get("page", 1), keyword=keyword)
     items = [news_card(n) for n in page.object_list]
     feature = None
@@ -368,7 +374,7 @@ def news_list(request):
         "feature": feature,
         "hot": [news_card(n) for n in hot_news(limit=5)],
         "tags": news_tags(limit=20),
-    })
+    }, request=request)
 
 
 @readonly
@@ -378,7 +384,7 @@ def news_detail(request, pk):
     if news is None:
         return _render("legacy/missing.html", {
             "what": "这篇新闻不存在，或尚未公开。",
-        }, status=404)
+        }, status=404, request=request)
     content_html, external_total, unsupported_total = sanitize_legacy_html(
         news.content, _own_hosts(request),
     )
@@ -417,7 +423,7 @@ def news_detail(request, pk):
         "external_total": external_total,
         "unsupported_total": unsupported_total,
         "related": [news_card(n, related=True) for n in related_news(news)],
-    })
+    }, request=request)
 
 
 def _image_missing():
@@ -487,7 +493,7 @@ def activities_list(request):
             {"key": "exhibition", "label": "展示"},
             {"key": "survey", "label": "调研"},
         ],
-    })
+    }, request=request)
 
 
 @readonly
@@ -497,7 +503,7 @@ def activity_detail(request, pk):
     if activity is None:
         return _render("legacy/missing.html", {
             "what": "这个活动不存在，或没有对游客公开。",
-        }, status=404)
+        }, status=404, request=request)
     body_html, external_total, unsupported_total = sanitize_legacy_html(
         activity.body, _own_hosts(request),
     )
@@ -511,7 +517,7 @@ def activity_detail(request, pk):
         "options": options,
         "exhibits": exhibits,
         "related": [activity_card(a) for a in related_activities(activity)],
-    })
+    }, request=request)
 
 
 @readonly
@@ -521,7 +527,7 @@ def tutorials_list(request):
     return _render("legacy/tutorials_list.html", {
         "page": page,
         "items": [tutorial_card(t) for t in page.object_list],
-    })
+    }, request=request)
 
 
 @readonly
@@ -531,7 +537,7 @@ def tutorial_detail(request, pk):
     if tutorial is None:
         return _render("legacy/missing.html", {
             "what": "这个教程不存在，或尚未公开。",
-        }, status=404)
+        }, status=404, request=request)
     return _render("legacy/tutorial_detail.html", {
         "card": tutorial_card(tutorial),
-    })
+    }, request=request)

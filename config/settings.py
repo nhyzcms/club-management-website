@@ -128,6 +128,18 @@ DEBUG = _parse_debug(os.environ.get("DJANGO_DEBUG"))
 # 运行环境标识（production / test）：test 环境由前端显示醒目横幅，页脚给出
 # 返回生产的入口。由 test compose 显式设 SITE_ENV=test；未设置一律按生产。
 SITE_ENV = os.environ.get("SITE_ENV", "production").strip().lower() or "production"
+
+# 旧浏览器只读版的明文入口。HTTPS 页面继续用 legacy/views.py 里的固定 HTTPS
+# 地址；只有 request.is_secure() 为 False 时才换成这两个 HTTP 地址，避免 IE6
+# 从 HTTP 页面点“测试环境/返回生产”又跳回 TLS。
+LEGACY_HTTP_PRODUCTION_URL = (
+    os.environ.get("LEGACY_HTTP_PRODUCTION_URL", "").strip()
+    or "http://8.153.145.175/legacy/"
+)
+LEGACY_HTTP_TEST_URL = (
+    os.environ.get("LEGACY_HTTP_TEST_URL", "").strip()
+    or "http://8.153.145.175:52604/legacy/"
+)
 # 测试运行没有 .env 也要能起：仅测试期允许公开占位密钥（测试库每次清空）。
 SECRET_KEY = _secret_key(os.environ.get("SECRET_KEY"), debug=DEBUG or TESTING)
 
