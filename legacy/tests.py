@@ -1687,10 +1687,13 @@ class SiteEnvironmentTest(TestCase):
         self.assertIn('class="footer-test-env"', body)
         self.assertIn(TEST_ENV_URL, body)
 
-    def test_http_page_uses_http_test_entry(self):
+    def test_http_page_keeps_the_https_test_entry(self):
+        # 测试入口只有 HTTPS 一个（PR #460）。明文页若换回 http://…:52604/，
+        # 生产 IP 的 HSTS 会把它升级成 https://…:52604/，而那个 vhost 只监听
+        # 明文，访客看到的是 400（2026-12 线上实测）。
         body = self._body(secure=False)
-        self.assertIn(settings.LEGACY_HTTP_TEST_URL, body)
-        self.assertNotIn(TEST_ENV_URL, body)
+        self.assertIn(TEST_ENV_URL, body)
+        self.assertNotIn(":52604", body)
 
     @override_settings(SITE_ENV="test")
     def test_test_http_page_uses_http_production_entry(self):
@@ -1759,14 +1762,60 @@ class SiteEnvironmentTest(TestCase):
             "summary": "本次更新说明摘要",
             "sections": [{"title": "新增", "items": ["第一条变更"]}],
         }
-        with mock.patch("legacy.views.changelog_entry", return_value=entry):
+        with mock.patch("legacy.views.changelog_history", return_value=[entry]):
             body = self._body("/legacy/changelog/")
         self.assertIn("本次更新说明摘要", body)
         self.assertIn("第一条变更", body)
         self.assertIn("发布于 2026-12-01", body)
 
+    def test_changelog_page_renders_recent_releases(self):
+        newer = {
+            "version": "1.5.0",
+            "released": "2026-12-01",
+            "summary": "本次更新说明摘要",
+            "sections": [{"title": "新增", "items": ["第一条变更"]}],
+        }
+        older = {
+            "version": "1.4.0",
+            "released": "2026-11-20",
+            "summary": None,
+            "sections": [{"title": "修复", "items": ["更早的一条"]}],
+        }
+        with mock.patch("legacy.views.changelog_history", return_value=[newer, older]) as history:
+            body = self._body("/legacy/changelog/")
+        history.assert_called_once_with()
+        self.assertIn("v1.5.0", body)
+        self.assertIn("v1.4.0", body)
+        self.assertLess(body.index("v1.5.0"), body.index("v1.4.0"))
+        self.assertIn("最近 2 次发版", body)
+        self.assertEqual(body.count('class="changelog-current"'), 1)
+
+    def test_changelog_page_shows_five_releases_max(self):
+        entries = [
+            {
+                "version": "1.%d.0" % n,
+                "released": "2026-12-01",
+                "summary": None,
+                "sections": [{"title": "新增", "items": ["第 %d 版" % n]}],
+            }
+            for n in range(9, 1, -1)
+        ]
+        with mock.patch("common.changelog.changelog_entries", return_value=entries):
+            body = self._body("/legacy/changelog/")
+        self.assertIn("最近 5 次发版", body)
+        self.assertIn("v1.9.0", body)
+        self.assertIn("v1.5.0", body)
+        self.assertNotIn("v1.4.0", body)
+
+    def test_changelog_page_single_release_has_no_count(self):
+        entry = {"version": "1.5.0", "released": "2026-12-01", "summary": None, "sections": []}
+        with mock.patch("legacy.views.changelog_history", return_value=[entry]):
+            body = self._body("/legacy/changelog/")
+        self.assertIn("v1.5.0", body)
+        self.assertNotIn("最近 1 次发版", body)
+
     def test_changelog_page_without_entry_is_not_an_error(self):
-        with mock.patch("legacy.views.changelog_entry", return_value=None):
+        with mock.patch("legacy.views.changelog_history", return_value=[]):
             body = self._body("/legacy/changelog/")
         self.assertIn("没有写发行说明", body)
 
@@ -1781,6 +1830,42 @@ class SiteEnvironmentTest(TestCase):
         source = source_path.read_text(encoding="utf-8")
         self.assertIn('PRODUCTION_URL = "%s"' % PRODUCTION_URL, source)
         self.assertIn('TEST_ENV_URL = "%s"' % TEST_ENV_URL, source)
+
+
+class OldBrowserLandingTest(TestCase):
+    """80 上的老浏览器落地页：IE6 只能吃 HTML 4.01 + 内联样式。
+
+    443 只收 TLS 1.2（XP 最高 TLS 1.0），IE6 拿不到任何 HTTPS 响应，所以旧浏览器提示
+    只能放在明文 80 的落地页里。这页不经过 Django 渲染，靠测试守住：文件随镜像发布、
+    能独立显示（零外部请求）、链接不把人带回 https。
+    """
+
+    PAGE = Path(__file__).resolve().parent.parent / "static" / "legacy" / "old-browser.html"
+
+    def setUp(self):
+        self.html = self.PAGE.read_text(encoding="utf-8")
+
+    def test_page_ships_with_the_image(self):
+        # nginx 用 alias 直接指 collectstatic 产物；文件没了，80 的 302 就是 404，
+        # IE6 看到的是 nginx 默认错误页而不是这条说明。
+        self.assertTrue(self.PAGE.is_file(), "老浏览器落地页不见了")
+
+    def test_page_is_html4_and_self_contained(self):
+        self.assertIn("<!DOCTYPE HTML PUBLIC", self.html)
+        # IE6 里任何外链都可能拖慢甚至拖垮首屏，页面必须一眼就能开。
+        self.assertNotIn("<script", self.html.lower())
+        self.assertNotIn('rel="stylesheet"', self.html)
+        self.assertNotIn("@import", self.html)
+
+    def test_links_stay_on_plain_http(self):
+        # 落地页只能往明文里带：出现 https 链接，IE6 点下去就是握手失败。
+        self.assertNotIn("https://", self.html)
+        self.assertIn('href="/legacy/"', self.html)
+
+    def test_page_names_the_cause_and_the_way_out(self):
+        # 文案是这页唯一的说明渠道：说清「不是站点坏了」并给出精简版入口。
+        self.assertIn("精简版", self.html)
+        self.assertIn("TLS1.2", self.html)
 
 
 class LegacyCssCompatTest(TestCase):

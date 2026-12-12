@@ -5,15 +5,20 @@
   <div class="crumb"><a href="{% url 'legacy:home' %}">主页</a> / 更新日志</div>
   <h2>更新日志</h2>
 </div>
-{% if entry %}
+{% if entries %}
 <div class="article article-plain">
-  <p class="meta">当前版本 {{ version_label }}{% if entry.released %} · 发布于 {{ entry.released }}{% endif %}</p>
-  {% if entry.summary %}<p>{{ entry.summary }}</p>{% endif %}
-  {% for section in entry.sections %}
-  <h3>{{ section.title }}</h3>
-  <ul class="plain-list">
-    {% for item in section.items %}<li>{{ item }}</li>{% endfor %}
-  </ul>
+  <p class="meta">当前版本 {{ version_label }}{% if entries|length > 1 %} · 最近 {{ entries|length }} 次发版{% endif %}</p>
+  {% for entry in entries %}
+  <div class="changelog-release{% if forloop.last %} changelog-release-last{% endif %}">
+    <h3>v{{ entry.version }}{% if entry.released %} · 发布于 {{ entry.released }}{% endif %}{% if forloop.first %}<span class="changelog-current">当前版本</span>{% endif %}</h3>
+    {% if entry.summary %}<p class="changelog-summary">{{ entry.summary }}</p>{% endif %}
+    {% for section in entry.sections %}
+    <h4>{{ section.title }}</h4>
+    <ul class="plain-list">
+      {% for item in section.items %}<li>{{ item }}</li>{% endfor %}
+    </ul>
+    {% endfor %}
+  </div>
   {% endfor %}
 </div>
 {% else %}
