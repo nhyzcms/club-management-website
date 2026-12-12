@@ -118,6 +118,10 @@ export interface SongDraw {
 
 export interface SongPortal {
   authenticated: boolean;
+  /** 管理员（管理 / 审核点歌）可见前端管理台入口。 */
+  is_admin?: boolean;
+  /** 可操作广播台（广播 / 管理点歌）。 */
+  can_broadcast?: boolean;
   season: SongSeasonInfo | null;
   grades: SongGradeOption[];
   rule: SongRuleInfo | null;

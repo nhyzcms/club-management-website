@@ -436,6 +436,32 @@ class PermissionTests(SongFixture):
         resp = self.client.get("/events/song/broadcast/today/")
         self.assertEqual(resp.status_code, 200)
 
+    def test_portal_marks_teacher_for_admin_entry(self):
+        self.client.force_authenticate(user=self.teacher)
+        resp = self.client.get("/events/song/portal/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.data["is_admin"])
+        self.assertTrue(resp.data["can_broadcast"])
+
+    def test_portal_marks_broadcaster(self):
+        self.client.force_authenticate(user=self.broadcaster)
+        resp = self.client.get("/events/song/portal/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.data["is_admin"])
+        self.assertTrue(resp.data["can_broadcast"])
+
+    def test_portal_hides_admin_entry_from_students_and_guests(self):
+        self.client.force_authenticate(user=self.student_user)
+        resp = self.client.get("/events/song/portal/")
+        self.assertFalse(resp.data["is_admin"])
+        self.assertFalse(resp.data["can_broadcast"])
+
+        guest = APIClient()
+        resp = guest.get("/events/song/portal/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.data["is_admin"])
+        self.assertFalse(resp.data["can_broadcast"])
+
 
 class MetadataCrossCheckTests(SongFixture):
     """平台元数据 × 学生填写：交叉验证只在成功抓到元数据时生效。"""
