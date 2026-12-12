@@ -542,6 +542,13 @@ html>body .exhibit-media:before {
 .plain-list { margin: 0 0 16px; padding: 0 0 0 22px; }
 .plain-list li { margin: 0 0 6px; line-height: 1.7; }
 
+/* 侧栏小工具：整行可点，与主站侧栏同一观感 */
+.tool-list { margin: 0; padding: 0; list-style: none; }
+.tool-list li { margin: 0 0 8px; }
+.tool-list li.last { margin-bottom: 0; }
+.tool-list a { display: block; padding: 8px 10px; border: 1px solid #e2e8ef; background: #f5f8fc; color: #0c4a80; text-decoration: none; }
+.tool-list a:hover { border-color: #b3d9fb; background: #ecf5fe; color: #052b56; text-decoration: none; }
+
 /* 最近几次发版：一版一块，块内复用 .plain-list */
 .changelog-release { margin: 0 0 24px; padding: 0 0 4px; border-bottom: 1px solid #e2e8ef; }
 .changelog-release-last { margin-bottom: 0; border-bottom: 0; }

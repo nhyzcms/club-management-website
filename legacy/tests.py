@@ -22,6 +22,7 @@ from django.utils import timezone
 from PIL import Image
 
 from about.models import AboutBlock, AboutPage
+from accounts.models import MemberIdentity
 from common.models import Tag
 from common.throttles import PublicReadThrottle
 from news.models import News
@@ -1257,6 +1258,29 @@ class AboutBlocksTest(TestCase):
         self.assertIn('href="#block-support"', body)
         self.assertIn('id="block-campus-overview"', body)
         self.assertIn('id="block-support"', body)
+
+class HomeOverviewTest(TestCase):
+    """首页「社团概览」：第二行是成员数，口径同主站 /news/news/overview/。"""
+
+    def test_overview_shows_roster_member_count(self):
+        MemberIdentity.objects.create(code="L001", name="甲同学", admit_year=2026, cohort=1)
+        MemberIdentity.objects.create(code="L002", name="乙同学", admit_year=2026, cohort=1)
+        body = self.client.get("/legacy/").content.decode()
+        self.assertIn("社团概览", body)
+        self.assertIn('<span class="v">2</span>', body)
+        # 指导教师挪去「关于我们」页了，概览卡不再占这一行。
+        self.assertNotIn("指导教师", body)
+
+
+class HomeSidebarTest(TestCase):
+    """首页侧栏「小工具」卡：教程集锦入口。"""
+
+    def test_home_sidebar_links_the_tutorials(self):
+        body = self.client.get("/legacy/").content.decode()
+        self.assertIn("小工具", body)
+        self.assertIn('href="/legacy/tutorials/"', body)
+        self.assertNotIn("/legacy/schedule/", body)
+
 
 class RoutingTest(TestCase):
     def test_missing_trailing_slash_redirects_to_legacy_home(self):
