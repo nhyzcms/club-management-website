@@ -60,7 +60,7 @@ def _cookie_names(site_env):
     """test 环境的 Cookie 名加 ``test_`` 前缀，避免与同主机名下的生产互踩。
 
     根因（issue #415，2026-12 实测）：生产与 test 跑在同一主机名
-    ``8.153.145.175``（生产 https、test http:52603）。Cookie 不区分端口与协议，
+    ``8.153.145.175``（生产 https、test https:52603）。Cookie 不区分端口与协议，
     生产下发的 ``csrftoken`` / ``sessionid`` / ``device_token`` 带 ``Secure``；
     浏览器执行 RFC 6265bis「Leave Secure Cookies Alone」——非安全源不得创建/覆盖
     同名 cookie，test 环境的 Set-Cookie 被**静默丢弃**，于是登录/注册一律

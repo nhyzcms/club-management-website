@@ -21,8 +21,9 @@ export const PANORAMA_RENDERER_URL = "/static/panorama/marzipano.js";
 /**
  * 生产站与 test 环境入口（单部署，地址固定）。
  *
- * test 环境走 52603、套 HTTP Basic；前端只负责给链接，不在客户端做任何鉴权。
+ * test 环境走 52603：宿主 nginx 做 TLS 终结（复用生产那张 IP 证书）后反代到只绑
+ * 127.0.0.1 的容器，外层再套 HTTP Basic；前端只负责给链接，不在客户端做任何鉴权。
  * 生产页脚用它给出「测试环境」入口；test 横幅用它「返回生产」。
  */
 export const PRODUCTION_URL = "https://8.153.145.175/";
-export const TEST_ENV_URL = "http://8.153.145.175:52603/";
+export const TEST_ENV_URL = "https://8.153.145.175:52603/";
