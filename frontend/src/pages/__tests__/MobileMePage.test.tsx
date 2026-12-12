@@ -72,7 +72,7 @@ describe("MobileMePage（我的）· 预演环境入口", () => {
     renderPage();
 
     const link = await screen.findByRole("link", { name: /测试环境/ });
-    expect(link).toHaveAttribute("href", "http://8.153.145.175:52603/");
+    expect(link).toHaveAttribute("href", "https://8.153.145.175:52603/");
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
   });

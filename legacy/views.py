@@ -119,7 +119,7 @@ LEGACY_CSP = (
 #: 拿不到前端的常量，只能再写一份；``SiteEnvironmentTest`` 会读那个文件比对字面值，
 #: 只改一边会当场失败。
 PRODUCTION_URL = "https://8.153.145.175/"
-TEST_ENV_URL = "http://8.153.145.175:52603/"
+TEST_ENV_URL = "https://8.153.145.175:52603/"
 
 
 def _site_env():
