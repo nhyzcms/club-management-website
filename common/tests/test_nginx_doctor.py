@@ -13,6 +13,7 @@ from django.core.management.base import CommandError
 from django.test import SimpleTestCase, TestCase
 
 from common.management.commands.nginx_doctor import (
+    attachment_block_problems,
     body_size_directives,
     missing_media_headers,
     parse_size,
@@ -38,9 +39,19 @@ http {
     server {
         listen 80;
         client_max_body_size 600M;
+        location /media/attachments/ {
+            internal;
+            alias /opt/club/data/media/attachments/;
+            add_header Cache-Control "private, no-store" always;
+            add_header Referrer-Policy "no-referrer" always;
+            add_header X-Content-Type-Options nosniff always;
+            add_header X-Frame-Options SAMEORIGIN always;
+            add_header Content-Security-Policy "default-src 'none'" always;
+        }
         location /media/ {
             alias /opt/club/data/media/;
             expires 7d;
+            add_header Referrer-Policy "no-referrer" always;
             add_header X-Content-Type-Options nosniff always;
             add_header X-Frame-Options SAMEORIGIN always;
             add_header Content-Security-Policy "default-src 'none'" always;
@@ -86,7 +97,8 @@ class MediaHeadersTest(SimpleTestCase):
         self.assertEqual(
             sorted(missing_media_headers(DRIFTED)),
             sorted([
-                "X-Content-Type-Options", "X-Frame-Options", "Content-Security-Policy",
+                "X-Content-Type-Options", "X-Frame-Options",
+                "Content-Security-Policy", "Referrer-Policy",
             ]),
         )
 
@@ -96,6 +108,29 @@ class MediaHeadersTest(SimpleTestCase):
     def test_no_media_location_is_not_a_drift(self):
         """没有 /media/ location 属于另一类问题，这里不重复报警。"""
         self.assertEqual(missing_media_headers("server { listen 80; }"), [])
+
+
+class AttachmentBlockTest(SimpleTestCase):
+    """#437 / #439：/media/attachments/ 必须是 internal + no-store + Referrer-Policy。"""
+
+    def test_fixed_config_has_no_problems(self):
+        self.assertEqual(attachment_block_problems(FIXED), [])
+
+    def test_drifted_config_without_block_is_not_reported(self):
+        """老配置还没加这个块：不该把部署判死（升级流程负责）。"""
+        self.assertEqual(attachment_block_problems(DRIFTED), [])
+
+    def test_missing_internal_is_reported(self):
+        config = FIXED.replace("internal;", "")
+        problems = attachment_block_problems(config)
+        self.assertTrue(any("internal" in p for p in problems), problems)
+
+    def test_missing_no_store_is_reported(self):
+        config = FIXED.replace(
+            'add_header Cache-Control "private, no-store" always;', "",
+        )
+        problems = attachment_block_problems(config)
+        self.assertTrue(any("no-store" in p for p in problems), problems)
 
 
 class NginxDoctorCommandTest(TestCase):

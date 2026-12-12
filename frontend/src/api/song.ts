@@ -73,6 +73,16 @@ export interface SongSubmission {
   played_at: string | null;
   can_withdraw: boolean;
   can_appeal: boolean;
+  /** 平台元数据与学生填写是否一致（交叉验证通过）。 */
+  metadata_verified?: boolean;
+  /** 教师端可见的平台元数据快照。 */
+  metadata?: {
+    status?: string;
+    title?: string;
+    artist?: string;
+    album?: string;
+    reason?: string;
+  };
   student?: {
     id: number;
     real_name: string;
@@ -108,6 +118,10 @@ export interface SongDraw {
 
 export interface SongPortal {
   authenticated: boolean;
+  /** 管理员（管理 / 审核点歌）可见前端管理台入口。 */
+  is_admin?: boolean;
+  /** 可操作广播台（广播 / 管理点歌）。 */
+  can_broadcast?: boolean;
   season: SongSeasonInfo | null;
   grades: SongGradeOption[];
   rule: SongRuleInfo | null;
@@ -123,6 +137,7 @@ export interface SongPortal {
 
 export interface SongConfig {
   season: SongSeasonInfo | null;
+  writable?: boolean;
   grades: SongGradeOption[];
   rule: {
     banned_ip_keywords: string[];
@@ -146,31 +161,279 @@ export interface SongStats {
   by_status?: { status: string; count: number }[];
 }
 
+/** 管理端学期一览：顶部切换器 + 历史归档查看。 */
+export interface SongSeasonSummary extends SongSeasonInfo {
+  is_active: boolean;
+  writable: boolean;
+  counts: {
+    students: number;
+    submissions: number;
+    played: number;
+    classes: number;
+    covered_classes: number;
+  };
+}
+
+export interface SongSeasonsResponse {
+  active_id: number | null;
+  seasons: SongSeasonSummary[];
+}
+
+/** AI 配置：api_key 永远不回显，只有 api_key_set 布尔。 */
+export interface SongAIConfig {
+  configured: boolean;
+  enabled: boolean;
+  ready: boolean;
+  base_url: string;
+  model: string;
+  extra_headers: Record<string, string>;
+  timeout_seconds: number;
+  temperature: number;
+  prompt_prefix: string;
+  api_key_set: boolean;
+}
+
+export interface SongAIConfigInput {
+  enabled?: boolean;
+  base_url?: string;
+  api_key?: string;
+  model?: string;
+  extra_headers?: Record<string, string>;
+  timeout_seconds?: number;
+  temperature?: number;
+  prompt_prefix?: string;
+}
+
+export interface SongAITestResult {
+  ok: boolean;
+  latency_ms?: number;
+  model?: string;
+  reply?: string;
+  error?: string;
+}
+
+export interface SongAuditLog {
+  id: number;
+  action: string;
+  action_label: string;
+  actor: string;
+  target_type: string;
+  target_id: number | null;
+  detail: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface SongSubmissionPage {
+  season: SongSeasonInfo | null;
+  total: number;
+  page: number;
+  page_size: number;
+  results: SongSubmission[];
+}
+
+export interface SongAuditPage {
+  season: SongSeasonInfo | null;
+  total: number;
+  page: number;
+  page_size: number;
+  results: SongAuditLog[];
+}
+
+function withQuery(path: string, params: Record<string, unknown>): string {
+  const search = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value === undefined || value === null || value === "") return;
+    search.set(key, String(value));
+  });
+  const query = search.toString();
+  return query ? `${path}?${query}` : path;
+}
+
+/** 带会话下载（Excel 导出）：fetch → blob → <a download>，403/400 能拿到 detail。 */
+export async function songDownload(url: string, filename: string): Promise<void> {
+  const res = await fetch(url, { credentials: "include" });
+  if (!res.ok) {
+    let detail = `下载失败（${res.status}）`;
+    try {
+      const data = await res.json();
+      if (typeof data?.detail === "string") detail = data.detail;
+    } catch {
+      /* 非 JSON 响应：沿用状态码文案 */
+    }
+    throw new Error(detail);
+  }
+  const blob = await res.blob();
+  const href = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(href), 10_000);
+}
+
+export interface SongMetadataValues {
+  title: string;
+  artist: string;
+  album: string;
+  duration_ms: number | null;
+}
+
+/** 链接预览：平台 + 平台元数据（抓不到时 metadata 为 null，reason 说明原因）。 */
+export interface SongLinkInfo {
+  platform: string;
+  platform_label: string;
+  track_id: string;
+  url_key: string;
+  canonical_url: string;
+  metadata: SongMetadataValues | null;
+  reason: string;
+}
+
+/** 已知曲目索引（前端查重用；不含学生信息）。 */
+export interface SongTrackRow {
+  id: number;
+  title: string;
+  artist: string;
+  platform: string;
+  url_key: string;
+  status: string;
+  played_at: string | null;
+}
+
+export interface SongWeekReportRow {
+  draw_id: number;
+  slot_index: number;
+  grade: string;
+  class_name: string;
+  student_name: string;
+  title: string;
+  artist: string;
+  platform: string;
+  platform_label: string;
+  url: string;
+  status: string;
+  status_label: string;
+  scheduled_date: string | null;
+  deferred_from: string | null;
+  note: string;
+}
+
+export interface SongWeekReport {
+  week: {
+    iso_year: number;
+    iso_week: number;
+    label: string;
+    start_date: string;
+    end_date: string;
+  };
+  rows: SongWeekReportRow[];
+  counts: {
+    slots: number;
+    selected: number;
+    played: number;
+    scheduled: number;
+    deferred: number;
+    invalid: number;
+    vacant: number;
+  };
+  reported_at: string | null;
+}
+
+export interface SongWeekReportResponse {
+  report: SongWeekReport | null;
+  weeks: { iso_year: number; iso_week: number; label: string; reported: boolean }[];
+}
+
 export const songApi = {
   portal: (): Promise<SongPortal> => request("/portal/"),
   playlist: (): Promise<{ week: SongDraw[]; today: SongDraw[] }> => request("/playlist/"),
+  metadata: (url: string): Promise<SongLinkInfo> =>
+    request("/metadata/", { method: "POST", body: JSON.stringify({ url }) }),
+  tracks: (): Promise<{ results: SongTrackRow[] }> => request("/tracks/"),
   saveProfile: (data: { real_name: string; grade_key: string; class_name: string }) =>
     request("/profile/", { method: "POST", body: JSON.stringify(data) }),
   my: (): Promise<{ results: SongSubmission[] }> => request("/submissions/"),
-  create: (data: { title: string; artist: string; platform: string; url: string }) =>
+  create: (data: { title: string; artist: string; url: string }) =>
     request("/submissions/", { method: "POST", body: JSON.stringify(data) }),
   action: (id: number, action: "withdraw" | "appeal") =>
     request(`/submissions/${id}/${action}/`, { method: "POST" }),
 
-  adminConfig: (): Promise<SongConfig> => request("/admin/config/"),
+  adminSeasons: (): Promise<SongSeasonsResponse> => request("/admin/seasons/"),
+  adminConfig: (seasonId?: number | null): Promise<SongConfig> =>
+    request(withQuery("/admin/config/", { season: seasonId })),
   saveConfig: (data: unknown): Promise<SongConfig> =>
     request("/admin/config/", { method: "PUT", body: JSON.stringify(data) }),
-  adminSeason: (action: "activate" | "archive") =>
-    request("/admin/season/", { method: "POST", body: JSON.stringify({ action }) }),
-  reviewQueue: (): Promise<{ count: number; results: SongSubmission[] }> =>
-    request("/admin/review/"),
+  adminSeason: (action: "activate" | "archive", seasonId?: number) =>
+    request("/admin/season/", {
+      method: "POST",
+      body: JSON.stringify({ action, season_id: seasonId }),
+    }),
+  aiConfig: (): Promise<SongAIConfig> => request("/admin/ai/"),
+  saveAIConfig: (data: SongAIConfigInput): Promise<SongAIConfig> =>
+    request("/admin/ai/", { method: "PUT", body: JSON.stringify(data) }),
+  testAIConfig: (data: SongAIConfigInput & { dry_run?: boolean }): Promise<SongAITestResult> =>
+    request("/admin/ai/test/", { method: "POST", body: JSON.stringify(data) }),
+  aiModels: (data: SongAIConfigInput): Promise<{ ok: boolean; models?: string[]; error?: string }> =>
+    request("/admin/ai/models/", { method: "POST", body: JSON.stringify(data) }),
+  reviewQueue: (seasonId?: number | null): Promise<{
+    season: SongSeasonInfo | null;
+    writable: boolean;
+    count: number;
+    results: SongSubmission[];
+  }> => request(withQuery("/admin/review/", { season: seasonId })),
   review: (id: number, action: "approve" | "reject", note: string) =>
     request(`/admin/review/${id}/`, { method: "POST", body: JSON.stringify({ action, note }) }),
-  pool: (): Promise<{ total: number; results: SongSubmission[] }> => request("/admin/pool/"),
-  week: (): Promise<{ season: SongSeasonInfo | null; draws: SongDraw[]; carry: SongDraw[] }> =>
-    request("/admin/week/"),
+  pool: (seasonId?: number | null): Promise<{
+    season: SongSeasonInfo | null;
+    total: number;
+    results: SongSubmission[];
+  }> => request(withQuery("/admin/pool/", { season: seasonId })),
+  week: (seasonId?: number | null): Promise<{
+    season: SongSeasonInfo | null;
+    week: { iso_year: number; iso_week: number; grade_order: number[] } | null;
+    draws: SongDraw[];
+    carry: SongDraw[];
+  }> => request(withQuery("/admin/week/", { season: seasonId })),
   redraw: (drawId: number) => request(`/admin/week/${drawId}/redraw/`, { method: "POST" }),
-  stats: (): Promise<SongStats> => request("/admin/stats/"),
+  stats: (seasonId?: number | null): Promise<SongStats> =>
+    request(withQuery("/admin/stats/", { season: seasonId })),
+  submissions: (params: {
+    season?: number | null;
+    status?: string;
+    grade?: string;
+    klass?: string;
+    q?: string;
+    page?: number;
+    page_size?: number;
+  }): Promise<SongSubmissionPage> => request(withQuery("/admin/submissions/", params)),
+  audit: (params: { season?: number | null; action?: string; page?: number; page_size?: number }): Promise<SongAuditPage> =>
+    request(withQuery("/admin/audit/", params)),
+  weekReport: (
+    seasonId?: number | null,
+    isoYear?: number,
+    isoWeek?: number,
+  ): Promise<SongWeekReportResponse> => {
+    const params: Record<string, unknown> = { season: seasonId };
+    if (isoYear && isoWeek) {
+      params.iso_year = isoYear;
+      params.iso_week = isoWeek;
+    }
+    return request(withQuery("/admin/report/", params));
+  },
+  exportSubmissionsUrl: (params: {
+    season?: number | null;
+    status?: string;
+    grade?: string;
+    klass?: string;
+    q?: string;
+  }): string => `/events/song${withQuery("/admin/export/submissions.xlsx", params)}`,
+  exportScheduleUrl: (params: {
+    season?: number | null;
+    iso_year?: number;
+    iso_week?: number;
+  }): string => `/events/song${withQuery("/admin/export/schedule.xlsx", params)}`,
 
   broadcastToday: (): Promise<{
     season: SongSeasonInfo | null;

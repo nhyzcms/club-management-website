@@ -1603,6 +1603,50 @@ class SurveyActivityTest(TestCase):
             **extra,
         )
 
+    # ---- 2026-12 去重调整：登录行也记设备号 ----
+
+    _DEDUPE_DEV = "aaaaaaaabbbb4ccc8dddeeeeeeeeeeee"
+
+    def _member_respond_with_device(self, user, aid, device, answers=None):
+        self.client.force_authenticate(user)
+        return self.client.post(
+            f"/activities/activities/{aid}/respond/",
+            data=json.dumps({"answers": answers if answers is not None else {"q1": "ok"}}),
+            content_type="application/json",
+            HTTP_COOKIE=device_cookie_header(device),
+        )
+
+    def test_member_respond_then_guest_same_device_blocked(self):
+        """登录提交后退登，同设备再以游客提交 → 拒绝。"""
+        a = self._create(self.author, audience="public")
+        aid = a.data["id"]
+        self.assertEqual(
+            self._member_respond_with_device(self.m1, aid, self._DEDUPE_DEV).status_code, 201,
+        )
+        resp = self._guest_respond(aid, device_id=self._DEDUPE_DEV)
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.data["detail"], "你已经提交过了")
+
+    def test_guest_respond_then_member_same_device_blocked(self):
+        """游客先提交，登录后同设备再提交 → 拒绝（先游客后登录翻倍）。"""
+        a = self._create(self.author, audience="public")
+        aid = a.data["id"]
+        self.assertEqual(self._guest_respond(aid, device_id=self._DEDUPE_DEV).status_code, 201)
+        resp = self._member_respond_with_device(self.m1, aid, self._DEDUPE_DEV)
+        self.assertEqual(resp.status_code, 400)
+
+    def test_two_accounts_same_device_can_each_respond(self):
+        """宽松口径：同设备不同账号各答各的。"""
+        a = self._create(self.author, audience="public")
+        aid = a.data["id"]
+        self.assertEqual(
+            self._member_respond_with_device(self.m1, aid, self._DEDUPE_DEV).status_code, 201,
+        )
+        other = grant_verification(User.objects.create_user(username="m2", password="x"))
+        self.assertEqual(
+            self._member_respond_with_device(other, aid, self._DEDUPE_DEV).status_code, 201,
+        )
+
     # ---- 创建 ----
 
     def test_create_survey_defaults_schema_and_members_audience(self):
@@ -2083,6 +2127,48 @@ class PublicVotingGuestTest(TestCase):
         self.assertEqual(len(resp.data["ballots"]), 1)
         self.assertIsNone(resp.data["ballots"][0]["voter"])
 
+    # ---- 2026-12 去重调整：登录票也记设备号 ----
+
+    def _member_vote_with_device(self, user, aid, oid, device):
+        self.client.force_authenticate(user)
+        return self.client.post(
+            f"/activities/activities/{aid}/vote/",
+            data=json.dumps({"option_ids": [oid]}),
+            content_type="application/json",
+            HTTP_COOKIE=device_cookie_header(device),
+        )
+
+    def test_member_vote_then_guest_same_device_blocked(self):
+        """登录投完退登，同一台设备再以游客身份投 → 拒绝（退登刷票）。"""
+        a = self._create()
+        aid, oid = a.data["id"], a.data["options"][0]["id"]
+        self.assertEqual(
+            self._member_vote_with_device(self.member, aid, oid, self.DEV1).status_code, 200,
+        )
+        resp = self._guest_vote(aid, [oid], device=self.DEV1)
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.data["detail"], "该设备已投过票，不能重复投票")
+
+    def test_guest_vote_then_member_same_device_blocked(self):
+        """游客先投，登录后同设备再投 → 拒绝（先游客后登录翻倍）。"""
+        a = self._create()
+        aid, oid = a.data["id"], a.data["options"][0]["id"]
+        self.assertEqual(self._guest_vote(aid, [oid], device=self.DEV1).status_code, 200)
+        resp = self._member_vote_with_device(self.member, aid, oid, self.DEV1)
+        self.assertEqual(resp.status_code, 400)
+
+    def test_two_accounts_same_device_both_allowed(self):
+        """宽松口径：同一台设备上的两个账号互不影响。"""
+        a = self._create()
+        aid, oid = a.data["id"], a.data["options"][0]["id"]
+        self.assertEqual(
+            self._member_vote_with_device(self.member, aid, oid, self.DEV1).status_code, 200,
+        )
+        self.assertEqual(
+            self._member_vote_with_device(self.visitor, aid, oid, self.DEV1).status_code, 200,
+        )
+        self.assertEqual(Activity.objects.get(pk=aid).ballots.count(), 2)
+
     # ---- 成员行为不变 ----
 
     def test_members_activity_404_for_guest(self):
@@ -2097,14 +2183,16 @@ class PublicVotingGuestTest(TestCase):
         resp = self._vote(self.visitor, a.data["id"], [a.data["options"][0]["id"]])
         self.assertEqual(resp.status_code, 403)
 
-    def test_verified_member_votes_public_without_device(self):
+    def test_verified_member_votes_public_records_device(self):
         a = self._create()
         aid, oid = a.data["id"], a.data["options"][0]["id"]
         resp = self._vote(self.member, aid, [oid])
         self.assertEqual(resp.status_code, 200)
         ballot = Activity.objects.get(pk=aid).ballots.get()
         self.assertEqual(ballot.voter_id, self.member.pk)
-        self.assertEqual(ballot.device_id, "")
+        # 2026-12 去重调整：登录票也记设备号（本人判重仍只看 voter），
+        # 这样同一个退登后以游客身份再投会被设备号挡住。
+        self.assertTrue(ballot.device_id)
         self.assertIsNone(ballot.voter_ip)
 
     def test_public_activity_visible_to_guest(self):

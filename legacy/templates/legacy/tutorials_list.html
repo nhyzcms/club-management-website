@@ -7,38 +7,64 @@
   <p class="section-sub">视频与文档条目。精简版只提供查看与下载，不含收藏与评论。</p>
 </div>
 
-<div class="list-wrap">
-  <div class="tgrid">
+<div class="news-layout">
+  <div class="news-main">
     {% for item in items %}
-    <div class="tcard{% if forloop.counter|divisibleby:3 %} last{% endif %}">
-      <div class="tcard-cover">
-        {% if item.cover_fallback %}<picture><source type="{{ item.cover_mime }}" srcset="{{ item.cover }}"><img src="{{ item.cover_fallback }}" alt="{{ item.title }}"></picture>
-        {% elif item.cover %}<img src="{{ item.cover }}" alt="{{ item.title }}">
-        {% elif item.cover_note %}<span class="ph-note">{{ item.cover_note }}</span>
-        {% else %}<span class="tcard-ph">{% if item.type_key == "video" %}&#9654;{% else %}&#9636;{% endif %}</span>{% endif %}
+    <div class="news-item{% if forloop.last %} last{% endif %}">
+      <div class="thumb">
+        {% if item.thumb_crop %}<a href="{% url 'legacy:tutorial_detail' item.id %}"><img src="{{ item.thumb_crop }}" alt="{{ item.title }}"{% if item.thumb_dim %} width="{{ item.thumb_dim.0 }}" height="{{ item.thumb_dim.1 }}"{% endif %}></a>
+        {% elif item.cover_src %}<a href="{% url 'legacy:tutorial_detail' item.id %}"><picture><source type="{{ item.cover_mime }}" srcset="{{ item.cover_src }}"><img src="{{ item.cover }}" alt="{{ item.title }}"{% if item.cover_dim %} width="{{ item.cover_dim.0 }}" height="{{ item.cover_dim.1 }}"{% endif %}></picture></a>
+        {% elif item.cover %}<a href="{% url 'legacy:tutorial_detail' item.id %}"><img src="{{ item.cover }}" alt="{{ item.title }}"{% if item.cover_dim %} width="{{ item.cover_dim.0 }}" height="{{ item.cover_dim.1 }}"{% endif %}></a>
+        {% else %}<span class="ph-img">{{ item.cover_note|default:item.type }}</span>{% endif %}
       </div>
-      <div class="tcard-body">
+      <div class="news-item-body">
+        <div class="meta"><span class="date">{{ item.date|date:"Y.m.d" }}</span> · <span class="badge">{{ item.type }}</span>{% if item.uploader %} · <span>{{ item.uploader }}</span>{% endif %}</div>
         <h3><a href="{% url 'legacy:tutorial_detail' item.id %}">{{ item.title }}</a></h3>
-        <div class="tcard-foot">
-          <span class="badge">{{ item.type }}</span>
-          <span class="tnum">{{ item.views }} 播放</span>
-          <span class="tnum">{{ item.favorites }} 收藏</span>
-        </div>
+        {% if item.desc %}<p>{{ item.desc }}</p>{% endif %}
+        <span class="read">{{ item.views }} 播放 · {{ item.favorites }} 收藏</span>
       </div>
     </div>
     {% empty %}
     <p class="news-empty">暂无公开教程。</p>
     {% endfor %}
+
+    {% if page.paginator.num_pages > 1 %}
+    <div class="pager">
+      {% if page.has_previous %}
+      <a href="?page={{ page.previous_page_number }}">&laquo; 上一页</a>
+      {% else %}<span class="disabled">&laquo; 上一页</span>{% endif %}
+      <span class="pager-info">第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span>
+      {% if page.has_next %}
+      <a href="?page={{ page.next_page_number }}">下一页 &raquo;</a>
+      {% else %}<span class="disabled">下一页 &raquo;</span>{% endif %}
+    </div>
+    {% endif %}
   </div>
 
-  {% if page.paginator.num_pages > 1 %}
-  <div class="pager">
-    {% if page.has_previous %}<a href="?page={{ page.previous_page_number }}">&laquo; 上一页</a>
-    {% else %}<span class="disabled">&laquo; 上一页</span>{% endif %}
-    <span class="pager-info">第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span>
-    {% if page.has_next %}<a href="?page={{ page.next_page_number }}">下一页 &raquo;</a>
-    {% else %}<span class="disabled">下一页 &raquo;</span>{% endif %}
+  <div class="news-side">
+    <div class="side-card">
+      <h4><span class="bar"></span>热门教程</h4>
+      <ol class="hot-list">
+        {% for t in hot %}
+        <li{% if forloop.last %} class="last"{% endif %}>
+          <span class="rank">{{ forloop.counter|stringformat:"02d" }}</span>
+          <div>
+            <a href="{% url 'legacy:tutorial_detail' t.id %}">{{ t.title }}</a>
+            <div class="hv">{{ t.views }} 播放</div>
+          </div>
+        </li>
+        {% empty %}
+        <li><span class="rank">·</span><div class="hv">暂无数据</div></li>
+        {% endfor %}
+      </ol>
+    </div>
+
+    <div class="side-card">
+      <h4><span class="bar"></span>教程形式</h4>
+      <div class="tag-cloud">
+        {% for t in types %}<span class="chip">{{ t.name }} · {{ t.cnt }}</span>{% empty %}<span class="chip">暂无教程</span>{% endfor %}
+      </div>
+    </div>
   </div>
-  {% endif %}
 </div>
 {% endblock %}

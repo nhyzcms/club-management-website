@@ -111,7 +111,8 @@ sudo docker exec club-app .venv/bin/python manage.py version
 ## test 环境
 
 在合并进 `main` 之前点一遍真实页面。它**自动跟 `develop`**，整套栈（应用 + PostgreSQL +
-Redis）独立在容器里，不经过 nginx，直接挂 <http://8.153.145.175:52603/> 并用 HTTP Basic 登录。
+Redis）独立在容器里；容器只绑 `127.0.0.1:18003`，由**宿主 nginx** 在 52603 上做 TLS 终结
+（复用生产那张 IP 证书）再反代过去：<https://8.153.145.175:52603/>，外层仍是 HTTP Basic 登录。
 
 ```bash
 # 看状态 / 跟日志（服务器上）
@@ -124,7 +125,18 @@ sudo -u clubdeploy /opt/club-test/scripts/deploy.sh logs
 [deploy/test/README.md](https://github.com/nhyzcms/club-management-website/blob/test-env/deploy/test/README.md)（文件由 `test-env` 分支维护）。
 
 > 这是 `DEBUG=1` 的环境：错误页会带 traceback 与 settings 片段。Basic 登录只决定
-> 「谁能看」，HTTP 明文不加密凭据；只给内部测试用，别放真实敏感数据。
+> 「谁能看」；传输层由 nginx 的 TLS 保护（与生产同一张 IP 证书），但页面里仍是测试数据，
+> 别放真实敏感数据。
+
+## legacy 明文入口
+
+legacy 保留 HTTPS，同时为 IE6/7 增加 HTTP 入口：
+
+- 生产：`https://8.153.145.175/legacy/` + `http://8.153.145.175/legacy/`
+- 测试：`https://8.153.145.175:52603/legacy/` + `http://8.153.145.175:52604/legacy/`
+
+52604 需要安全组/防火墙放行；生产 80 要放行 `/legacy/`、`/static/legacy/`、`/media/`，
+其余路径仍 301 到 HTTPS。完整 nginx、HSTS 和自检见 [legacy-http.md](legacy-http.md)。
 
 ## 回滚
 

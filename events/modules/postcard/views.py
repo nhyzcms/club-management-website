@@ -73,9 +73,7 @@ from .serializers import (
     registration_summary,
 )
 from .throttles import (
-    AIExplainThrottle,
     AIModelsThrottle,
-    AIReviewPreviewThrottle,
     AITestThrottle,
     CodeAccessDeviceThrottle,
     CodeAccessIPThrottle,
@@ -1590,18 +1588,16 @@ def _ai_overrides(data) -> dict:
 def _admin_ai_cfg(request):
     """管理端 AI 端点的**唯一**配置取值入口：已保存配置 + 本次请求的草稿参数（不落库）。
 
-    返回 ``(cfg, dry_run)``。为什么收成一个入口：早先只有「测试连接 / 模型列表」
-    接了草稿，其余端点（读样例 / 导入海报 / 模拟判定）还在读已保存配置，管理员
-    「填完没保存」时就会出现「测试连接通过、按钮却报配置不完整」——同一个坑踩过
-    两次。新增 AI 端点必须走这里，别再各自 ``PostcardAIConfig.load()``。
+    为什么收成一个入口：早先只有「测试连接 / 模型列表」接了草稿，其余端点（读样例 /
+    导入海报）还在读已保存配置，管理员「填完没保存」时就会出现「测试连接通过、按钮
+    却报配置不完整」——同一个坑踩过两次。新增 AI 端点必须走这里，别再各自
+    ``PostcardAIConfig.load()``。
     """
     cfg = PostcardAIConfig.load()
     overrides = _ai_overrides(request.data)
-    raw_dry = request.data.get("dry_run") if isinstance(request.data, dict) else None
-    dry_run = str(raw_dry).lower() in ("1", "true", "yes") if raw_dry is not None else False
     if overrides:
         cfg = _AIConfigView(cfg, overrides)
-    return cfg, dry_run
+    return cfg
 
 
 class AdminAITestView(APIView):
@@ -1610,9 +1606,8 @@ class AdminAITestView(APIView):
     返回 ``{ok, latency_ms, model, reply}`` 或 ``{ok: false, error}``（HTTP 200，
     由前端按 ok 展示）。失败原因已收敛成人话，**绝不回显 api_key**。
 
-    模拟环境可带临时参数（base_url / model / api_key / extra_headers /
-    timeout_seconds）：只用于本次请求，不写库——正式管理端不传即可。
-    再带 ``dry_run: true`` 时连审计都不写（模拟演练不该污染正式审计日志）。
+    可带临时参数（base_url / model / api_key / extra_headers / timeout_seconds）：
+    只用于本次请求，不写库——管理员填完还没保存时也能先验证。
     """
 
     permission_classes = [CanManagePostcard]
@@ -1622,8 +1617,8 @@ class AdminAITestView(APIView):
     def post(self, request):
         from . import ai
 
-        # 统一入口：已保存配置 + 本次草稿（不落库）。dry_run=true 表示演练，不写审计。
-        cfg, dry_run = _admin_ai_cfg(request)
+        # 统一入口：已保存配置 + 本次草稿（不落库）。
+        cfg = _admin_ai_cfg(request)
         if cfg is None or not cfg.ready:
             return Response({
                 "ok": False,
@@ -1631,7 +1626,7 @@ class AdminAITestView(APIView):
             })
         result = ai.test_connection(cfg)
         event, _, _ = _phase_guard(admin=True)
-        if event is not None and not dry_run:
+        if event is not None:
             _audit(event, request, "ai_test", "ai-config", {
                 "ok": bool(result.get("ok")),
                 "latency_ms": result.get("latency_ms"),
@@ -1644,7 +1639,7 @@ class AdminAIModelsView(APIView):
 
     ``POST {base_url}/models`` 的代理：模型清单**只从服务商取**，不内置任何
     写死清单（各家目录随订阅/版本变化）。与测试连接同样接受临时参数
-    （模拟环境 `?sim=1` 用本次填写的参数试拉，不落库、不写审计）。
+    （管理员可用页面上还没保存的草稿参数试拉，不落库、不写审计）。
     只回 ``{ok, models}`` / ``{ok: false, error}``，绝不回显 api_key。
     """
 
@@ -1654,7 +1649,7 @@ class AdminAIModelsView(APIView):
     def post(self, request):
         from . import ai
 
-        cfg, _ = _admin_ai_cfg(request)
+        cfg = _admin_ai_cfg(request)
         if cfg is None or not cfg.base_url.strip():
             return Response({"ok": False, "error": "请先填写 Base URL"})
         try:
@@ -1758,7 +1753,7 @@ class AdminAISampleExplainView(APIView):
             return Response({"detail": "这条样例没有照片，无法让 AI 阅读"}, status=400)
         # 草稿参数同样生效（统一入口）：管理员常常「填完先点按钮验证、确认后才保存」，
         # 只读已保存配置会让这个按钮在保存前必然报「配置不完整」。
-        cfg, _ = _admin_ai_cfg(request)
+        cfg = _admin_ai_cfg(request)
         if cfg is None or not cfg.ready:
             return Response(
                 {"detail": "AI 未启用或配置不完整：需要启用 AI、填写 Base URL 与模型 ID"},
@@ -1777,105 +1772,6 @@ class AdminAISampleExplainView(APIView):
             _audit(event, request, "ai_sample_explain", f"sample#{pk}", {"ok": False})
             return Response({"detail": detail}, status=502)
         _audit(event, request, "ai_sample_explain", f"sample#{pk}", {"ok": True, "chars": len(text)})
-        return Response({"text": text})
-
-
-class AdminAIReviewPreviewView(APIView):
-    """模拟环境（前端 ``?sim=1``）用：按正式审核同一套 prompt 跑一次真实判定。
-
-    模拟环境的登记也要「和正式一样走 AI」：前端把表单 + 正反面照片发上来，
-    这里复用 ``ai.preview_judgement``（同一套 prompt 与严格 JSON 解析），但
-    **不建登记单、不存照片、不写审计**——只把判定结果回给浏览器。
-
-    AI 未配置 / 调用失败一律返回 ``ok: false``（HTTP 200），前端按「转人工复核」
-    处理，这与正式环境的降级路径一致。
-    """
-
-    permission_classes = [CanManagePostcard]
-    # 一次请求 = 两张照片 + 一次模型调用，按张数计但不该被重放刷额度。
-    throttle_classes = [AIReviewPreviewThrottle]
-
-    def post(self, request):
-        from . import ai
-        from .photos import PhotoRejected, validate_and_reencode
-
-        cfg, _ = _admin_ai_cfg(request)
-        if cfg is None or not cfg.ready:
-            return Response({"ok": False, "reason": "ai_not_ready"})
-        photos = []
-        for field in ("photo_front", "photo_back"):
-            upload = request.FILES.get(field)
-            if upload is None:
-                continue
-            try:
-                photos.append(validate_and_reencode(upload).read())
-            except PhotoRejected as exc:
-                return Response({"detail": exc.reason}, status=400)
-
-        form = {
-            key: request.data.get(key)
-            for key in (
-                "sender_name", "grade_label", "class_no",
-                "dest_region", "dest_school", "barcode",
-            )
-        }
-        event, _, _ = _phase_guard(admin=True)
-        samples = list(event.postcard_ai_samples.all()[:4]) if event is not None else []
-        try:
-            verdict = ai.preview_judgement(cfg, form=form, photos=photos, samples=samples)
-        except ai.AIReviewError:
-            # 与正式审核一致：失败不外抛上游细节，前端按转人工处理。
-            return Response({"ok": False, "reason": "ai_error"})
-        return Response({"ok": True, "verdict": verdict})
-
-
-class AdminAIExplainUploadView(APIView):
-    """一次性样例解读：上传一张图 + 说明，让 AI 复述它的理解（**不落库**）。
-
-    为什么要这个端点：模拟环境（``#/postcard/admin?sim=1``）的填写样例只存在
-    浏览器内存里，没有后端 id，也就没法走 ``ai/samples/<pk>/explain/``。这里复用
-    同一段 prompt 与同一套照片安全管线（魔数 + 解码炸弹 + 重编码去 EXIF），
-    图只在请求内存里活一次，既不写私有存储也不进数据库。
-    """
-
-    permission_classes = [CanManagePostcard]
-    # 一张图 + 一次长输出，管理员连点也会真花钱（与导入海报同档）。
-    throttle_classes = [AIExplainThrottle]
-
-    def post(self, request):
-        from types import SimpleNamespace
-
-        from . import ai
-        from .photos import PhotoRejected, validate_and_reencode
-
-        upload = request.FILES.get("image")
-        if upload is None:
-            return Response({"detail": "请附上样例图片"}, status=400)
-        cfg, _ = _admin_ai_cfg(request)
-        if cfg is None or not cfg.ready:
-            return Response(
-                {"detail": "AI 未启用或配置不完整：需要启用 AI、填写 Base URL 与模型 ID"},
-                status=400,
-            )
-        try:
-            cleaned = validate_and_reencode(upload)
-        except PhotoRejected as exc:
-            return Response({"detail": exc.reason}, status=400)
-        sample = SimpleNamespace(
-            caption=str(request.data.get("caption") or "")[:500],
-            image=cleaned,
-        )
-        try:
-            text = ai.explain_sample(cfg, sample)
-        except ai.AIReviewError as exc:
-            reason = str(exc)
-            if reason.startswith("network:"):
-                detail = "网络不可达或超时：请检查 Base URL 与服务器出网"
-            elif reason.startswith("response:"):
-                detail = "AI 返回内容为空或不是 OpenAI 兼容格式"
-            else:
-                detail = "AI 调用失败，请稍后重试"
-            return Response({"detail": detail}, status=502)
         return Response({"text": text})
 
 
@@ -1913,7 +1809,7 @@ class AdminSchoolsImportView(APIView):
         from . import ai
         from .photos import PhotoRejected, validate_and_reencode
 
-        cfg, dry_run = _admin_ai_cfg(request)
+        cfg = _admin_ai_cfg(request)
         if cfg is None or not cfg.ready:
             return Response(
                 {"code": "ai_not_configured", "detail": "请先配置AI"}, status=400,
@@ -1933,8 +1829,7 @@ class AdminSchoolsImportView(APIView):
                 {"detail": "AI 识别失败，请稍后重试，或手动添加学校"}, status=502,
             )
         event, _, _ = _phase_guard(admin=True)
-        # 模拟环境只借用识别能力，不该在正式审计里留痕（dry_run 由前端模拟层带上）。
-        if event is not None and not dry_run:
+        if event is not None:
             _audit(event, request, "schools_import", "schools", {
                 "recognized": len(result["schools"]),
                 "skipped": len(result["skipped"]),

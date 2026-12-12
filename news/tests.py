@@ -60,7 +60,7 @@ class NewsPermissionTest(TestCase):
 
 
 class NewsReaderCountTest(TestCase):
-    """阅读量去重（登录按 user / 匿名按 IP）与头条（手工优先 else 最热）。"""
+    """阅读量去重（登录按 user / 匿名按设备号）与头条（手工优先 else 最热）。"""
 
     def setUp(self):
         self.author = _info(User.objects.create_user(username="info", password="x"))
@@ -69,18 +69,37 @@ class NewsReaderCountTest(TestCase):
         self.news = approve_news(News.objects.create(title="t", author=self.author, is_published=True))
 
     def test_view_once_per_user(self):
-        """同一登录用户多次打开详情只算一次阅读。"""
+        """同一登录用户多次打开详情只算一次阅读。
+
+        记录是两条：``user:<pk>`` 计数，``device:<token>`` 只做「退登不重算」的占位。
+        """
         self.client.force_authenticate(self.normal)
         for _ in range(3):
             self.client.get(f"/news/news/{self.news.pk}/")
         self.news.refresh_from_db()
         self.assertEqual(self.news.views, 1)
-        self.assertEqual(self.news.view_records.count(), 1)
+        self.assertEqual(self.news.view_records.count(), 2)
 
     def test_view_once_per_ip_anon(self):
-        """同一匿名 IP 多次打开详情只算一次阅读。"""
+        """同一匿名设备多次打开详情只算一次阅读。"""
         for _ in range(3):
             self.client.get(f"/news/news/{self.news.pk}/")
+        self.news.refresh_from_db()
+        self.assertEqual(self.news.views, 1)
+
+    def test_member_read_then_anonymous_same_device_not_counted(self):
+        """登录读过之后退登，同一台设备再读不再 +1（2026-12 去重调整）。"""
+        from activities.tests import device_cookie_header  # noqa: PLC0415
+
+        device = "aaaaaaaabbbb4ccc8dddeeeeeeeeeeee"
+        self.client.force_authenticate(self.normal)
+        self.client.get(
+            f"/news/news/{self.news.pk}/", HTTP_COOKIE=device_cookie_header(device),
+        )
+        self.client.force_authenticate(None)
+        self.client.get(
+            f"/news/news/{self.news.pk}/", HTTP_COOKIE=device_cookie_header(device),
+        )
         self.news.refresh_from_db()
         self.assertEqual(self.news.views, 1)
 

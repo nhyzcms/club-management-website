@@ -5,11 +5,16 @@
 """
 from __future__ import annotations
 
-from datetime import timedelta
+import io
+from datetime import datetime, timedelta
 
 from django.db import transaction
-from django.db.models import Count
+from django.db.models import Count, Q
+from django.http import HttpResponse
 from django.utils import timezone
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 from rest_framework import status as http_status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -17,11 +22,13 @@ from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 
 from accounts.models import is_verified
+from common import ai_openai
 
 from . import draw as draw_mod
-from . import lifecycle, services
+from . import lifecycle, metadata as metadata_mod, report as report_mod, services
 from .models import (
     SongAIConfig,
+    SongAuditLog,
     SongClass,
     SongDraw,
     SongGrade,
@@ -29,12 +36,17 @@ from .models import (
     SongSeason,
     SongStudent,
     SongSubmission,
+    SongWeek,
 )
+from .links import LinkError, parse_song_url
 from .permissions import CanBroadcastSong, CanManageSong, CanReviewSong
 from .rules import rule_summary
 from .serializers import (
+    AIConfigInput,
+    AIConfigProbeInput,
     ConfigInput,
     DrawActionInput,
+    MetadataPreviewInput,
     ProfileInput,
     ReviewInput,
     SeasonActionInput,
@@ -54,8 +66,193 @@ class SongSubmitThrottle(SimpleRateThrottle):
         return self.cache_format % {"scope": self.scope, "ident": request.user.pk}
 
 
+class SongMetadataThrottle(SimpleRateThrottle):
+    """链接元数据预览按账号限流（每次预览都可能触达平台接口）。"""
+
+    scope = "song_metadata"
+    rate = "60/hour"
+
+    def get_cache_key(self, request, view):
+        if not request.user or not request.user.is_authenticated:
+            return None
+        return self.cache_format % {"scope": self.scope, "ident": request.user.pk}
+
+
+class SongAITestThrottle(SimpleRateThrottle):
+    """AI 测试连接：一次请求 = 一次真实模型调用，按账号限流。"""
+
+    scope = "song_ai_test"
+    rate = "20/hour"
+
+    def get_cache_key(self, request, view):
+        if not request.user or not request.user.is_authenticated:
+            return None
+        return self.cache_format % {"scope": self.scope, "ident": request.user.pk}
+
+
+class SongAIModelsThrottle(SimpleRateThrottle):
+    """AI 模型列表：反复拉取会打爆上游，按账号限流。"""
+
+    scope = "song_ai_models"
+    rate = "30/hour"
+
+    def get_cache_key(self, request, view):
+        if not request.user or not request.user.is_authenticated:
+            return None
+        return self.cache_format % {"scope": self.scope, "ident": request.user.pk}
+
+
 def _season():
     return SongSeason.objects.filter(status=SongSeason.STATUS_ACTIVE).first()
+
+
+def _selected_season(request, *, required=False):
+    """管理端学期选择：``?season=<id>``，缺省 = 进行中 / 最近一个学期。
+
+    返回 ``(season, error_response)``；只负责取行，不判断可写性。
+    """
+    raw = request.query_params.get("season")
+    if raw in (None, "", "0"):
+        season = _season() or SongSeason.objects.order_by("-start_date", "-id").first()
+    else:
+        try:
+            pk = int(raw)
+        except (TypeError, ValueError):
+            return None, Response({"detail": "学期参数不正确"}, status=400)
+        season = SongSeason.objects.filter(pk=pk).first()
+        if season is None:
+            return None, Response({"detail": "学期不存在"}, status=404)
+    if season is None and required:
+        return None, Response({"detail": "还没有任何学期"}, status=400)
+    return season, None
+
+
+def _archived_guard(season) -> Response | None:
+    """历史学期只读：归档后配置 / 审核 / 重抽都不许再改。"""
+    if season is not None and season.status == SongSeason.STATUS_ARCHIVED:
+        return Response(
+            {"detail": "该学期已归档，只能查看，不能修改"},
+            status=http_status.HTTP_400_BAD_REQUEST,
+        )
+    return None
+
+
+def _season_summary(season) -> dict:
+    submissions = SongSubmission.objects.filter(season=season)
+    classes = SongClass.objects.filter(grade__season=season)
+    return {
+        **_season_payload(season),
+        "is_active": season.status == SongSeason.STATUS_ACTIVE,
+        "writable": season.status != SongSeason.STATUS_ARCHIVED,
+        "counts": {
+            "students": SongStudent.objects.filter(season=season).count(),
+            "submissions": submissions.count(),
+            "played": submissions.filter(status=SongSubmission.STATUS_PLAYED).count(),
+            "classes": classes.count(),
+            "covered_classes": classes.filter(
+                draws__status=SongDraw.STATUS_PLAYED,
+            ).distinct().count(),
+        },
+    }
+
+
+class _AIDraft:
+    """用请求里的草稿参数覆盖已保存配置（**不落库**）。
+
+    管理端「测试连接 / 模型列表」必须在管理员还没点保存时就能验证当前填写
+    的值，否则会出现「测试通过、保存后又报配置不完整」的老问题。这里只做
+    只读合并，绝不回显 api_key。
+    """
+
+    def __init__(self, base, data: dict):
+        def text(key: str, fallback: str) -> str:
+            value = data.get(key)
+            if value is None or value == "":
+                value = fallback
+            return str(value or "").strip()
+
+        def number(key: str, cast, fallback, low, high):
+            raw = data.get(key)
+            if raw is None or raw == "":
+                raw = fallback
+            try:
+                return max(low, min(high, cast(raw)))
+            except (TypeError, ValueError):
+                return fallback
+
+        headers = data.get("extra_headers")
+        if isinstance(headers, str):
+            try:
+                import json
+
+                headers = json.loads(headers)
+            except ValueError:
+                headers = None
+        if not isinstance(headers, dict):
+            headers = getattr(base, "extra_headers", None) or {}
+
+        self.enabled = True
+        self.base_url = text("base_url", getattr(base, "base_url", ""))
+        self.model = text("model", getattr(base, "model", ""))
+        self.api_key = text("api_key", getattr(base, "api_key", ""))
+        self.extra_headers = {
+            str(key).strip(): str(value)
+            for key, value in headers.items()
+            if str(key).strip()
+        }
+        self.timeout_seconds = number(
+            "timeout_seconds", int, int(getattr(base, "timeout_seconds", 20) or 20), 5, 120,
+        )
+        self.temperature = number("temperature", float, 0.0, 0.0, 2.0)
+        self.prompt_prefix = str(
+            data.get("prompt_prefix")
+            if data.get("prompt_prefix") is not None
+            else getattr(base, "prompt_prefix", "") or ""
+        )
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.base_url and self.model)
+
+
+def _ai_probe_config(request):
+    """测试连接 / 模型列表的唯一取值入口：已保存配置 + 本次草稿参数。"""
+    serializer = AIConfigProbeInput(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    data = {key: value for key, value in serializer.validated_data.items() if key != "dry_run"}
+    base = SongAIConfig.load()
+    if not data:
+        return base, bool(serializer.validated_data.get("dry_run"))
+    return _AIDraft(base, data), bool(serializer.validated_data.get("dry_run"))
+
+
+def _ai_config_payload(cfg) -> dict:
+    if cfg is None:
+        return {
+            "configured": False,
+            "enabled": False,
+            "ready": False,
+            "base_url": "",
+            "model": "",
+            "extra_headers": {},
+            "timeout_seconds": 20,
+            "temperature": 0.0,
+            "prompt_prefix": "",
+            "api_key_set": False,
+        }
+    return {
+        "configured": bool(cfg.base_url or cfg.model or cfg.api_key),
+        "enabled": bool(cfg.enabled),
+        "ready": cfg.ready,
+        "base_url": cfg.base_url,
+        "model": cfg.model,
+        "extra_headers": cfg.extra_headers or {},
+        "timeout_seconds": cfg.timeout_seconds,
+        "temperature": float(cfg.temperature or 0),
+        "prompt_prefix": cfg.prompt_prefix or "",
+        "api_key_set": bool(cfg.api_key),
+    }
+
 
 
 def _season_payload(season) -> dict | None:
@@ -104,6 +301,8 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
         "review_note": sub.review_note,
         "created_at": sub.created_at.isoformat(),
         "played_at": sub.played_at.isoformat() if sub.played_at else None,
+        # 平台元数据交叉验证结果（学生端只看布尔；教师端能看到快照详情）。
+        "metadata_verified": (sub.meta_snapshot or {}).get("status") == "matched",
         "can_withdraw": sub.status in (
             SongSubmission.STATUS_AI_PENDING,
             SongSubmission.STATUS_MANUAL_PENDING,
@@ -124,6 +323,7 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
         data["ai_verdict"] = sub.ai_verdict
         data["ai_confidence"] = sub.ai_confidence
         data["appeal_requested"] = sub.appeal_requested
+        data["metadata"] = sub.meta_snapshot or {}
     return data
 
 
@@ -194,8 +394,27 @@ class PortalView(APIView):
     def get(self, request):
         season = _season()
         today = timezone.localdate()
+        is_authenticated = bool(request.user and request.user.is_authenticated)
+        is_admin = bool(
+            is_authenticated
+            and (
+                request.user.is_superuser
+                or request.user.has_perm("events.manage_songrequest")
+                or request.user.has_perm("events.review_songrequest")
+            )
+        )
+        can_broadcast = bool(
+            is_authenticated
+            and (
+                request.user.is_superuser
+                or request.user.has_perm("events.broadcast_songrequest")
+                or request.user.has_perm("events.manage_songrequest")
+            )
+        )
         payload = {
-            "authenticated": bool(request.user and request.user.is_authenticated),
+            "authenticated": is_authenticated,
+            "is_admin": is_admin,
+            "can_broadcast": can_broadcast,
             "season": _season_payload(season),
             "grades": _grades_payload(season),
             "rule": _rule_payload(season),
@@ -207,6 +426,8 @@ class PortalView(APIView):
             try:
                 if season.start_date <= today <= season.end_date:
                     week = draw_mod.ensure_week(season, today)
+                    # 跨周后补发上一周入选名单（幂等；失败不影响首屏）。
+                    report_mod.finalize_finished_weeks(season, today=today)
                     if season.is_running_on(today):
                         draw_mod.ensure_day(season, today)
                     payload["week"] = [
@@ -298,8 +519,14 @@ class SubmissionListCreateView(APIView):
                 season, request.user,
                 title=serializer.validated_data["title"],
                 artist=serializer.validated_data["artist"],
-                platform=serializer.validated_data["platform"],
+                platform=serializer.validated_data.get("platform") or None,
                 url=serializer.validated_data["url"],
+            )
+        except services.MetadataMismatch as exc:
+            # 交叉验证不通过：把平台元数据回传，前端可一键填回表单再提交。
+            return Response(
+                {"detail": str(exc), "code": "metadata_mismatch", "fetched": exc.fetched},
+                status=http_status.HTTP_400_BAD_REQUEST,
             )
         except services.SubmissionError as exc:
             return Response({"detail": str(exc)}, status=400)
@@ -366,6 +593,79 @@ class PlaylistView(APIView):
         })
 
 
+class MetadataPreviewView(APIView):
+    """链接预览：识别平台并抓平台元数据（提交前展示，供交叉核对）。
+
+    平台一律从链接识别，学生不用手选；酷狗等抓不到的链接返回
+    ``metadata=None`` + ``reason``，前端降级为「按你填写的信息校验」。
+    """
+
+    permission_classes = [IsAuthenticated]
+    throttle_classes = [SongMetadataThrottle]
+
+    def post(self, request):
+        blocked = _student_gate(request)
+        if blocked:
+            return blocked
+        serializer = MetadataPreviewInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            parsed = parse_song_url(serializer.validated_data["url"])
+        except LinkError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        result = metadata_mod.fetch_metadata(parsed)
+        meta = result.metadata
+        return Response({
+            "platform": parsed.platform,
+            "platform_label": dict(SongSubmission.PLATFORM_CHOICES).get(
+                parsed.platform, parsed.platform,
+            ),
+            "track_id": parsed.track_id,
+            "url_key": parsed.url_key,
+            "canonical_url": parsed.canonical_url,
+            "metadata": (
+                {
+                    "title": meta.title,
+                    "artist": meta.artist,
+                    "album": meta.album,
+                    "duration_ms": meta.duration_ms,
+                }
+                if meta is not None else None
+            ),
+            "reason": result.reason,
+        })
+
+
+class TrackIndexView(APIView):
+    """已知曲目索引：给前端做提交前查重（只有元数据，不含学生信息）。
+
+    口径与后端 ``services._duplicate_reason`` 一致：待播 / 审核中的活跃投稿 +
+    近 30 天已播放。归一化与比较在前端完成，后端仍会兜底复核。
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        season = _season()
+        if season is None:
+            return Response({"results": []})
+        cutoff = timezone.now() - timedelta(days=services.RECENT_PLAYED_DAYS)
+        rows = (
+            SongSubmission.objects.filter(season=season)
+            .filter(
+                Q(status__in=SongSubmission.ACTIVE_STATUSES)
+                | Q(status=SongSubmission.STATUS_PLAYED, played_at__gte=cutoff)
+            )
+            .order_by("-created_at", "-id")
+            .values("id", "title", "artist", "platform", "url_key", "status", "played_at")
+        )
+        results = [
+            {**row, "played_at": row["played_at"].isoformat() if row["played_at"] else None}
+            for row in rows
+        ]
+        return Response({"results": results})
+
+
 # ---------------------------------------------------------------------------
 # 教师端
 # ---------------------------------------------------------------------------
@@ -378,6 +678,7 @@ class AdminConfigView(APIView):
         ai = SongAIConfig.load()
         return {
             "season": _season_payload(season),
+            "writable": bool(season and season.status != SongSeason.STATUS_ARCHIVED),
             "grades": _grades_payload(season),
             "rule": {
                 "banned_ip_keywords": list(getattr(rule, "banned_ip_keywords", []) or []),
@@ -396,7 +697,10 @@ class AdminConfigView(APIView):
         }
 
     def get(self, request):
-        return Response(self._payload(_season() or SongSeason.objects.order_by("-start_date").first()))
+        season, error = _selected_season(request)
+        if error:
+            return error
+        return Response(self._payload(season))
 
     def put(self, request):
         serializer = ConfigInput(data=request.data)
@@ -404,16 +708,23 @@ class AdminConfigView(APIView):
         data = serializer.validated_data
         season_data = data["season"]
         target_status = season_data.get("status") or SongSeason.STATUS_DRAFT
+
+        season = None
+        if season_data.get("id"):
+            season = SongSeason.objects.filter(pk=season_data["id"]).first()
+            if season is None:
+                return Response({"detail": "学期不存在"}, status=404)
+            blocked = _archived_guard(season)
+            if blocked:
+                return blocked
+
         with transaction.atomic():
             # 唯一约束要求：先把别的 active 归档，再把目标设为 active。
             if target_status == SongSeason.STATUS_ACTIVE:
                 SongSeason.objects.filter(status=SongSeason.STATUS_ACTIVE).exclude(
-                    pk=season_data.get("id") or 0,
+                    pk=season.pk if season else 0,
                 ).update(status=SongSeason.STATUS_ARCHIVED)
 
-            season = None
-            if season_data.get("id"):
-                season = SongSeason.objects.filter(pk=season_data["id"]).first()
             if season is None:
                 season = SongSeason.objects.create(
                     name=season_data["name"],
@@ -458,6 +769,17 @@ class AdminConfigView(APIView):
                     setattr(rule, field, rule_data[field])
             rule.updated_by = request.user
             rule.save()
+
+        lifecycle.audit(
+            season, request.user, "season_config_update",
+            target_type="season", target_id=season.pk,
+            detail={
+                "name": season.name,
+                "status": season.status,
+                "grades": len(data["grades"]),
+                "run_weekdays": season.run_weekdays,
+            },
+        )
         return Response(self._payload(season))
 
 
@@ -468,9 +790,21 @@ class AdminSeasonActionView(APIView):
         serializer = SeasonActionInput(data=request.data)
         serializer.is_valid(raise_exception=True)
         action = serializer.validated_data["action"]
-        season = _season()
-        if season is None:
-            return Response({"detail": "当前没有进行中的学期"}, status=400)
+        season_id = serializer.validated_data.get("season_id")
+        if season_id:
+            season = SongSeason.objects.filter(pk=season_id).first()
+            if season is None:
+                return Response({"detail": "学期不存在"}, status=404)
+        else:
+            season = _season() or SongSeason.objects.order_by("-start_date", "-id").first()
+            if season is None:
+                return Response({"detail": "当前没有学期"}, status=400)
+        blocked = _archived_guard(season)
+        if blocked and action == "archive":
+            # 归档本身对已归档学期是幂等的：直接返回现状，不报错。
+            return Response({"season": _season_payload(season)})
+        if blocked:
+            return blocked
         if action == "archive":
             season.status = SongSeason.STATUS_ARCHIVED
             season.save(update_fields=["status", "updated_at"])
@@ -480,28 +814,36 @@ class AdminSeasonActionView(APIView):
             ).update(status=SongSeason.STATUS_ARCHIVED)
             season.status = SongSeason.STATUS_ACTIVE
             season.save(update_fields=["status", "updated_at"])
-        lifecycle.audit(season, request.user, f"season_{action}", target_type="season", target_id=season.pk)
+        lifecycle.audit(
+            season, request.user, f"season_{action}",
+            target_type="season", target_id=season.pk,
+        )
         return Response({"season": _season_payload(season)})
+
 
 
 class AdminReviewQueueView(APIView):
     permission_classes = [CanReviewSong]
 
     def get(self, request):
-        season = _season()
+        season, error = _selected_season(request)
+        if error:
+            return error
         if season is None:
-            return Response({"results": [], "count": 0})
+            return Response({"season": None, "results": [], "count": 0})
         # 线程被杀 / 进程重启导致 ai_pending 卡住：超过 10 分钟转人工。
-        cutoff = timezone.now() - timedelta(minutes=10)
-        SongSubmission.objects.filter(
-            season=season,
-            status=SongSubmission.STATUS_AI_PENDING,
-            created_at__lt=cutoff,
-        ).update(
-            status=SongSubmission.STATUS_MANUAL_PENDING,
-            ai_comment="AI 初审超时，已转人工审核",
-            ai_checked_at=timezone.now(),
-        )
+        # 已归档学期只读，不再改写它的状态。
+        if season.status != SongSeason.STATUS_ARCHIVED:
+            cutoff = timezone.now() - timedelta(minutes=10)
+            SongSubmission.objects.filter(
+                season=season,
+                status=SongSubmission.STATUS_AI_PENDING,
+                created_at__lt=cutoff,
+            ).update(
+                status=SongSubmission.STATUS_MANUAL_PENDING,
+                ai_comment="AI 初审超时，已转人工审核",
+                ai_checked_at=timezone.now(),
+            )
         rows = (
             SongSubmission.objects.filter(
                 season=season, status=SongSubmission.STATUS_MANUAL_PENDING,
@@ -510,6 +852,8 @@ class AdminReviewQueueView(APIView):
             .order_by("created_at", "id")
         )
         return Response({
+            "season": _season_payload(season),
+            "writable": season.status != SongSeason.STATUS_ARCHIVED,
             "count": rows.count(),
             "results": [_submission_payload(row, teacher=True) for row in rows],
         })
@@ -521,6 +865,14 @@ class AdminReviewDecisionView(APIView):
     def post(self, request, pk: int):
         serializer = ReviewInput(data=request.data)
         serializer.is_valid(raise_exception=True)
+        submission = (
+            SongSubmission.objects.filter(pk=pk).select_related("season").first()
+        )
+        if submission is None:
+            return Response({"detail": "投稿不存在"}, status=404)
+        blocked = _archived_guard(submission.season)
+        if blocked:
+            return blocked
         try:
             submission = lifecycle.apply_review(
                 pk, serializer.validated_data["action"],
@@ -537,9 +889,11 @@ class AdminPoolView(APIView):
     permission_classes = [CanReviewSong]
 
     def get(self, request):
-        season = _season()
+        season, error = _selected_season(request)
+        if error:
+            return error
         if season is None:
-            return Response({"grades": [], "total": 0})
+            return Response({"season": None, "grades": [], "total": 0, "results": []})
         rows = (
             SongSubmission.objects.filter(
                 season=season, status=SongSubmission.STATUS_APPROVED,
@@ -548,6 +902,7 @@ class AdminPoolView(APIView):
             .order_by("student__grade__sort", "student__klass__sort", "id")
         )
         return Response({
+            "season": _season_payload(season),
             "total": rows.count(),
             "results": [_submission_payload(row, teacher=True) for row in rows],
         })
@@ -557,20 +912,60 @@ class AdminWeekView(APIView):
     permission_classes = [CanManageSong]
 
     def get(self, request):
-        season = _season()
+        season, error = _selected_season(request)
+        if error:
+            return error
         if season is None:
-            return Response({"season": None, "draws": [], "carry": []})
+            return Response({"season": None, "week": None, "draws": [], "carry": []})
         today = timezone.localdate()
-        overview = draw_mod.week_overview(season, today)
+        if season.status != SongSeason.STATUS_ARCHIVED:
+            try:
+                report_mod.finalize_finished_weeks(season, today=today)
+            except Exception:  # noqa: BLE001 —— 周报补发失败不拦排期页
+                pass
+
+        iso_year = request.query_params.get("iso_year")
+        iso_week = request.query_params.get("iso_week")
+        week = None
+        if iso_year and iso_week:
+            try:
+                week = SongWeek.objects.filter(
+                    season=season, iso_year=int(iso_year), iso_week=int(iso_week),
+                ).first()
+            except (TypeError, ValueError):
+                return Response({"detail": "周次参数不正确"}, status=400)
+            if week is None:
+                return Response({"detail": "该周没有排期"}, status=404)
+        elif season.status == SongSeason.STATUS_ARCHIVED:
+            # 历史学期不按「今天」新建周计划，只展示最后一个已有周。
+            week = season.weeks.order_by("-iso_year", "-iso_week").first()
+        else:
+            week = draw_mod.ensure_week(season, today)
+
+        draws = []
+        if week is not None:
+            draws = list(
+                SongDraw.objects.filter(week=week)
+                .select_related("grade", "klass", "submission", "week")
+                .order_by("slot_index")
+            )
+        carry_qs = SongDraw.objects.filter(
+            week__season=season,
+            scheduled_date__isnull=True,
+            status__in=[SongDraw.STATUS_PENDING, SongDraw.STATUS_DEFERRED],
+        ).select_related("grade", "klass", "submission", "week")
+        if week is not None:
+            carry_qs = carry_qs.exclude(week=week)
+        carry = list(carry_qs.order_by("week__iso_year", "week__iso_week", "slot_index"))
         return Response({
             "season": _season_payload(season),
             "week": {
-                "iso_year": overview["week"].iso_year,
-                "iso_week": overview["week"].iso_week,
-                "grade_order": overview["week"].grade_order,
-            },
-            "draws": [_draw_payload(row) for row in overview["draws"]],
-            "carry": [_draw_payload(row) for row in overview["carry"]],
+                "iso_year": week.iso_year,
+                "iso_week": week.iso_week,
+                "grade_order": week.grade_order,
+            } if week is not None else None,
+            "draws": [_draw_payload(row) for row in draws],
+            "carry": [_draw_payload(row) for row in carry],
         })
 
 
@@ -578,6 +973,16 @@ class AdminRedrawView(APIView):
     permission_classes = [CanManageSong]
 
     def post(self, request, draw_id: int):
+        draw = (
+            SongDraw.objects.filter(pk=draw_id)
+            .select_related("week__season", "grade", "klass", "submission")
+            .first()
+        )
+        if draw is None:
+            return Response({"detail": "抽取记录不存在"}, status=404)
+        blocked = _archived_guard(draw.week.season)
+        if blocked:
+            return blocked
         try:
             row = draw_mod.teacher_redraw(draw_id, request.user)
         except SongDraw.DoesNotExist:
@@ -591,7 +996,9 @@ class AdminStatsView(APIView):
     permission_classes = [CanManageSong]
 
     def get(self, request):
-        season = _season()
+        season, error = _selected_season(request)
+        if error:
+            return error
         if season is None:
             return Response({"season": None})
         submissions = SongSubmission.objects.filter(season=season)
@@ -610,9 +1017,416 @@ class AdminStatsView(APIView):
         })
 
 
-# ---------------------------------------------------------------------------
-# 广播室
-# ---------------------------------------------------------------------------
+
+class AdminWeekReportView(APIView):
+    """周报：一周结束后的「入选名单」（管理页清单 + CSV 导出的数据源）。"""
+
+    permission_classes = [CanManageSong]
+
+    def get(self, request):
+        season, error = _selected_season(request)
+        if error:
+            return error
+        if season is None:
+            return Response({"season": None, "report": None, "weeks": []})
+        if season.status != SongSeason.STATUS_ARCHIVED:
+            try:
+                report_mod.finalize_finished_weeks(season)
+            except Exception:  # noqa: BLE001 —— 周报补发失败不拦读取
+                pass
+
+        iso_year = request.query_params.get("iso_year")
+        iso_week = request.query_params.get("iso_week")
+        if iso_year and iso_week:
+            try:
+                report = report_mod.report_for(season, int(iso_year), int(iso_week))
+            except (TypeError, ValueError):
+                return Response({"detail": "周次参数不正确"}, status=400)
+        else:
+            report = report_mod.latest_report(season)
+
+        weeks = [
+            {
+                "iso_year": week.iso_year,
+                "iso_week": week.iso_week,
+                "label": report_mod.week_label(week.iso_year, week.iso_week),
+                "reported": week.report_sent_at is not None,
+            }
+            for week in SongWeek.objects.filter(season=season)
+            .order_by("-iso_year", "-iso_week")[:26]
+        ]
+        return Response({"report": report, "weeks": weeks})
+
+
+class AdminSeasonsView(APIView):
+    """学期一览：管理端顶部切换器 + 历史归档查看。"""
+
+    permission_classes = [CanManageSong]
+
+    def get(self, request):
+        active = _season()
+        seasons = SongSeason.objects.order_by("-start_date", "-id")
+        return Response({
+            "active_id": active.pk if active else None,
+            "seasons": [_season_summary(season) for season in seasons],
+        })
+
+
+class AdminAIConfigView(APIView):
+    """AI 审核配置（全局单例）：GET 只回掩码，PUT 写入；key 写后不可读。"""
+
+    permission_classes = [CanManageSong]
+
+    def get(self, request):
+        return Response(_ai_config_payload(SongAIConfig.load()))
+
+    def put(self, request):
+        serializer = AIConfigInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        cfg = SongAIConfig.load() or SongAIConfig()
+        for field in (
+            "enabled", "base_url", "model", "extra_headers",
+            "timeout_seconds", "temperature", "prompt_prefix",
+        ):
+            if field in data:
+                setattr(cfg, field, data[field])
+        # 留空 = 保持原值；只有明确带新 key 才覆盖。
+        if data.get("api_key"):
+            cfg.api_key = data["api_key"]
+        cfg.save()
+        lifecycle.audit(
+            _season(), request.user, "ai_config_update",
+            target_type="ai_config",
+            detail={
+                "enabled": cfg.enabled,
+                "base_url": cfg.base_url,
+                "model": cfg.model,
+                "temperature": float(cfg.temperature or 0),
+                "api_key_changed": bool(data.get("api_key")),
+            },
+        )
+        return Response(_ai_config_payload(cfg))
+
+
+class AdminAITestView(APIView):
+    """测试连接：已保存配置 + 本次草稿参数，发一次最小对话请求。"""
+
+    permission_classes = [CanManageSong]
+    throttle_classes = [SongAITestThrottle]
+
+    def post(self, request):
+        cfg, dry_run = _ai_probe_config(request)
+        if cfg is None or not str(cfg.base_url or "").strip() or not str(cfg.model or "").strip():
+            return Response({
+                "ok": False,
+                "error": "配置不完整：需要填写 Base URL 与模型 ID 后才能测试",
+            })
+        result = ai_openai.test_connection(cfg)
+        if not dry_run:
+            lifecycle.audit(
+                _season(), request.user, "ai_test", target_type="ai_config",
+                detail={
+                    "ok": bool(result.get("ok")),
+                    "latency_ms": result.get("latency_ms"),
+                },
+            )
+        return Response(result)
+
+
+class AdminAIModelsView(APIView):
+    """拉取服务商模型列表（管理端「模型选择」下拉的数据源，不内置清单）。"""
+
+    permission_classes = [CanManageSong]
+    throttle_classes = [SongAIModelsThrottle]
+
+    def post(self, request):
+        cfg, _ = _ai_probe_config(request)
+        if cfg is None or not str(getattr(cfg, "base_url", "") or "").strip():
+            return Response({"ok": False, "error": "请先填写 Base URL"})
+        try:
+            models = ai_openai.list_models(cfg)
+        except ai_openai.AIModelsError as exc:
+            return Response({"ok": False, "error": str(exc)})
+        return Response({"ok": True, "models": models})
+
+
+def _admin_submission_queryset(request, season):
+    """管理端投稿检索：状态 / 年级键 / 班级名 / 关键词（歌名、歌手、学生）。"""
+    qs = SongSubmission.objects.filter(season=season).select_related(
+        "student__grade", "student__klass", "student__user", "reviewed_by",
+    )
+    status_filter = request.query_params.get("status")
+    if status_filter and status_filter in dict(SongSubmission.STATUS_CHOICES):
+        qs = qs.filter(status=status_filter)
+    grade = (request.query_params.get("grade") or "").strip()
+    if grade:
+        qs = qs.filter(student__grade__key=grade)
+    klass = (request.query_params.get("klass") or "").strip()
+    if klass:
+        qs = qs.filter(student__klass__name=klass)
+    keyword = (request.query_params.get("q") or "").strip()
+    if keyword:
+        qs = qs.filter(
+            Q(title__icontains=keyword)
+            | Q(artist__icontains=keyword)
+            | Q(student__real_name__icontains=keyword)
+            | Q(student__user__username__icontains=keyword)
+        )
+    return qs.order_by("-created_at", "-id")
+
+
+def _page_params(request, *, default_size=30):
+    try:
+        page = max(1, int(request.query_params.get("page", 1)))
+    except (TypeError, ValueError):
+        page = 1
+    try:
+        size = int(request.query_params.get("page_size", default_size))
+    except (TypeError, ValueError):
+        size = default_size
+    return page, min(100, max(10, size))
+
+
+class AdminSubmissionListView(APIView):
+    permission_classes = [CanManageSong]
+
+    def get(self, request):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        rows = _admin_submission_queryset(request, season)
+        total = rows.count()
+        page, size = _page_params(request)
+        start = (page - 1) * size
+        payload = [
+            _submission_payload(row, teacher=True)
+            for row in rows[start:start + size]
+        ]
+        return Response({
+            "season": _season_payload(season),
+            "total": total,
+            "page": page,
+            "page_size": size,
+            "results": payload,
+        })
+
+
+_AUDIT_ACTION_LABELS = {
+    "ai_review": "AI 初审",
+    "ai_fallback": "AI 转人工",
+    "approve": "人工通过",
+    "reject": "人工驳回",
+    "appeal": "申请复核",
+    "withdraw": "学生撤回",
+    "played": "标记已播放",
+    "invalid": "标记链接失效",
+    "stop": "当日停跑",
+    "redraw": "重抽",
+    "season_activate": "启用学期",
+    "season_archive": "归档学期",
+    "season_config_update": "保存学期配置",
+    "ai_config_update": "保存 AI 配置",
+    "ai_test": "测试 AI 连接",
+    "export_submissions": "导出投稿 Excel",
+    "export_schedule": "导出排期 Excel",
+}
+
+
+class AdminAuditView(APIView):
+    permission_classes = [CanManageSong]
+
+    def get(self, request):
+        season, error = _selected_season(request)
+        if error:
+            return error
+        if season is None:
+            return Response({"season": None, "total": 0, "results": []})
+        qs = SongAuditLog.objects.filter(season=season).select_related("actor")
+        action = (request.query_params.get("action") or "").strip()
+        if action:
+            qs = qs.filter(action=action)
+        qs = qs.order_by("-created_at", "-id")
+        total = qs.count()
+        page, size = _page_params(request, default_size=50)
+        start = (page - 1) * size
+        rows = []
+        for row in qs[start:start + size]:
+            actor = row.actor
+            rows.append({
+                "id": row.pk,
+                "action": row.action,
+                "action_label": _AUDIT_ACTION_LABELS.get(row.action, row.action),
+                "actor": (actor.get_full_name() or actor.username) if actor else "系统",
+                "target_type": row.target_type,
+                "target_id": row.target_id,
+                "detail": row.detail,
+                "created_at": row.created_at.isoformat(),
+            })
+        return Response({
+            "season": _season_payload(season),
+            "total": total,
+            "page": page,
+            "page_size": size,
+            "results": rows,
+        })
+
+
+# —— Excel 导出 ——
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_XLSX_CONTENT_TYPE = (
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+)
+
+
+def _export_cell(value) -> str:
+    """公式注入防护：危险前缀前置单引号，Excel 强制按文本。"""
+    text = "" if value is None else str(value)
+    if text.startswith(_FORMULA_PREFIXES):
+        return "'" + text
+    return text
+
+
+def _xlsx_response(workbook, filename: str) -> HttpResponse:
+    buf = io.BytesIO()
+    workbook.save(buf)
+    response = HttpResponse(buf.getvalue(), content_type=_XLSX_CONTENT_TYPE)
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return response
+
+
+def _styled_sheet(workbook, title: str, columns: list[str], rows: list[list]):
+    sheet = workbook.active
+    sheet.title = title
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill("solid", fgColor="4472C4")
+    sheet.append(columns)
+    for cell in sheet[1]:
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal="center")
+    for row in rows:
+        sheet.append([_export_cell(value) for value in row])
+    for index, column in enumerate(columns, start=1):
+        width = max(10, min(42, len(column) * 2 + 6))
+        sheet.column_dimensions[get_column_letter(index)].width = width
+    sheet.freeze_panes = "A2"
+    return sheet
+
+
+class AdminExportSubmissionsView(APIView):
+    permission_classes = [CanManageSong]
+
+    def get(self, request):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        rows = _admin_submission_queryset(request, season)
+        columns = [
+            "提交时间", "年级", "班级", "学生", "歌名", "演唱者", "平台", "链接",
+            "状态", "AI 理由", "审核理由", "审核人", "审核时间", "播放时间",
+            "元数据核验",
+        ]
+        data = []
+        for sub in rows:
+            student = sub.student
+            data.append([
+                sub.created_at.strftime("%Y-%m-%d %H:%M") if sub.created_at else "",
+                student.grade.label if student.grade_id else "",
+                student.klass.name if student.klass_id else "",
+                student.real_name,
+                sub.title,
+                sub.artist,
+                sub.get_platform_display(),  # type: ignore[attr-defined]
+                sub.url,
+                sub.get_status_display(),  # type: ignore[attr-defined]
+                sub.ai_comment,
+                sub.review_note,
+                (sub.reviewed_by.get_full_name() or sub.reviewed_by.username)
+                if sub.reviewed_by_id else "",
+                sub.reviewed_at.strftime("%Y-%m-%d %H:%M") if sub.reviewed_at else "",
+                sub.played_at.strftime("%Y-%m-%d %H:%M") if sub.played_at else "",
+                "通过" if (sub.meta_snapshot or {}).get("status") == "matched" else "",
+            ])
+        workbook = Workbook()
+        _styled_sheet(workbook, "投稿", columns, data)
+        lifecycle.audit(
+            season, request.user, "export_submissions",
+            target_type="season", target_id=season.pk,
+            detail={"count": len(data), "status": request.query_params.get("status", "")},
+        )
+        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        return _xlsx_response(workbook, f"song-submissions-{stamp}.xlsx")
+
+
+class AdminExportScheduleView(APIView):
+    permission_classes = [CanManageSong]
+
+    def get(self, request):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        week = None
+        iso_year = request.query_params.get("iso_year")
+        iso_week = request.query_params.get("iso_week")
+        if iso_year and iso_week:
+            try:
+                week = SongWeek.objects.filter(
+                    season=season, iso_year=int(iso_year), iso_week=int(iso_week),
+                ).first()
+            except (TypeError, ValueError):
+                return Response({"detail": "周次参数不正确"}, status=400)
+            if week is None:
+                return Response({"detail": "该周没有排期"}, status=404)
+        else:
+            week = season.weeks.order_by("-iso_year", "-iso_week").first()
+        if week is None:
+            return Response({"detail": "该学期还没有排期"}, status=404)
+
+        draws = (
+            SongDraw.objects.filter(week=week)
+            .select_related("grade", "klass", "submission__student")
+            .order_by("slot_index")
+        )
+        columns = [
+            "周次", "排期日期", "年级", "班级", "歌曲", "演唱者", "平台", "链接",
+            "学生", "状态", "顺延自", "备注",
+        ]
+        data = []
+        for draw in draws:
+            sub = draw.submission
+            data.append([
+                report_mod.week_label(week.iso_year, week.iso_week),
+                draw.scheduled_date.isoformat() if draw.scheduled_date else "",
+                draw.grade.label,
+                draw.klass.name if draw.klass_id else "",
+                sub.title if sub else "",
+                sub.artist if sub else "",
+                sub.get_platform_display() if sub else "",  # type: ignore[attr-defined]
+                sub.url if sub else "",
+                sub.student.real_name if sub else "",
+                draw.get_status_display(),  # type: ignore[attr-defined]
+                draw.deferred_from.isoformat() if draw.deferred_from else "",
+                draw.note,
+            ])
+        workbook = Workbook()
+        _styled_sheet(
+            workbook, report_mod.week_label(week.iso_year, week.iso_week), columns, data,
+        )
+        lifecycle.audit(
+            season, request.user, "export_schedule",
+            target_type="week", target_id=week.pk,
+            detail={
+                "week": report_mod.week_label(week.iso_year, week.iso_week),
+                "count": len(data),
+            },
+        )
+        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        return _xlsx_response(
+            workbook,
+            f"song-schedule-{week.iso_year}-W{week.iso_week:02d}-{stamp}.xlsx",
+        )
+
 
 class BroadcastTodayView(APIView):
     permission_classes = [CanBroadcastSong]

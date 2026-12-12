@@ -16,8 +16,22 @@ from news.models import News
 from reviews.visibility import public_q
 from tutorials.models import Tutorial
 
-from .images import UNSUPPORTED_EXTS, fallback_url, needs_fallback, source_type
+from .images import (
+    CARD_MAX_WIDTH,
+    UNSUPPORTED_EXTS,
+    crop_url,
+    fallback_url,
+    intrinsic_size,
+    needs_fallback,
+    scaled_fallback,
+    scaled_url,
+    source_type,
+)
 
+# 页面里封面框的实际像素（由 legacy.css 定死）：列表 220×140、头条 480×240。
+# 生成时按 2 倍像素裁，高分屏不糊，也不至于二次放大。
+THUMB_CROP = (440, 280)
+FEATURE_CROP = (960, 480)
 # 保守分页：旧浏览器一次请求过多条目容易超时，也给数据库留余量。
 NEWS_PAGE_SIZE = 20
 ACTIVITY_PAGE_SIZE = 20
@@ -148,7 +162,7 @@ def image_box(field_file):
     不直接写死「WebP 一律不显示」：能显示 WebP 的浏览器（Chrome / Edge /
     Firefox / Safari 14+）不该被一起降级。
     """
-    url = _file_url(field_file)
+    url = _file_url(field_file, require_exists=True)
     if not url:
         return {"url": "", "fallback": "", "mime": "", "note": ""}
     if needs_fallback(url):
@@ -179,10 +193,42 @@ def cover_url(news):
     return cover_box(news)["url"]
 
 
-def news_card(news):
+def crop_for(news, size):
+    """封面按框的像素尺寸裁好；没有能裁的源图返回空串（模板退回 <picture>）。
+
+    缩略图优先用主站已经缩过的那张（快），头条优先用原图（清楚）。
+    """
+    order = ("cover_image", "cover_thumbnail") if size == FEATURE_CROP else ("cover_thumbnail", "cover_image")
+    for field in order:
+        image = getattr(news, field, None)
+        if not image:
+            continue
+        url = _file_url(image, require_exists=True)
+        if not url:
+            continue
+        cropped = crop_url(url, size[0], size[1])
+        if cropped:
+            return cropped
+    return ""
+
+
+def box_size(crop_url, crop_size, url):
+    """图框的像素尺寸：裁过的图直接就是框的尺寸，原图读文件头。
+
+    IE6 排图片时只认 <img> 上的 width/height 属性，没有就按错的比例算高度
+    （首帧被纵向拉伸，重排一次才回正）。模板把这两个值写成属性，现代浏览器
+    由 CSS 的 width:100%; height:auto 覆盖，不影响观感。
+    """
+    if crop_url:
+        return crop_size
+    return intrinsic_size(url) if url else None
+
+
+def news_card(news, feature=False):
     """模板用的轻量结构（避免模板里做逻辑，也让序列化口径集中在一处）。"""
     box = cover_box(news)
-    return {
+    thumb_crop = crop_for(news, THUMB_CROP)
+    card = {
         "id": news.pk,
         "title": news.title,
         "summary": news.summary,
@@ -194,7 +240,16 @@ def news_card(news):
         "thumb_note": box["note"],
         "author": author_name(news),
         "featured": news.featured,
+        "thumb_crop": thumb_crop,
+        "thumb_dim": box_size(thumb_crop, THUMB_CROP, box["url"] or box["fallback"]),
     }
+    # 头条大图只有列表页顶部那一张要，别让每张卡片都算一遍。
+    if feature:
+        feature_crop = crop_for(news, FEATURE_CROP)
+        card["feature_crop"] = feature_crop
+        # 没有可裁的源图时模板退回缩略图那张，尺寸也跟着缩略图走。
+        card["feature_dim"] = FEATURE_CROP if feature_crop else card["thumb_dim"]
+    return card
 
 # ==================== 活动（activities） ====================
 
@@ -281,6 +336,32 @@ def vote_options(activity):
     return rows
 
 
+def _display_cover(box, max_width=CARD_MAX_WIDTH):
+    """封面 → (img URL, (宽, 高), source URL)。
+
+    - img：给 <img src> 的站内图，旧浏览器（含 IE6/8）只吃 JPEG；
+    - source：只有原图是 WebP/AVIF 时才非空，给 <picture><source srcset> 指原图；
+    - 尺寸是 img 的显示尺寸，模板据此写 width/height。
+
+    WebP/AVIF 一律走 JPEG 兜底（即使原图没超卡宽），否则 IE6 拿到 .webp 就是空白；
+    普通图仍只限宽、不放大。缩不了时退回原 URL、不给尺寸。
+    """
+    url = box.get("url") or ""
+    if not url:
+        return "", None, ""
+    if box.get("fallback"):
+        # 从原图转 JPEG：box["fallback"] 已经是 /legacy/img/ 地址，
+        # 那个地址不在 MEDIA_ROOT 下，不能再拿来缩放。
+        scaled = scaled_fallback(url, max_width)
+        if scaled:
+            return scaled[0], (scaled[1], scaled[2]), url
+        return box["fallback"], None, url
+    scaled = scaled_url(url, max_width)
+    if scaled:
+        return scaled[0], (scaled[1], scaled[2]), ""
+    return url, None, ""
+
+
 def exhibit_cards(activity):
     """展示活动的展品 + 首张图片 + 票数。图片只取同源附件（外链一律不加载）。"""
     exhibits = list(activity.exhibits.all())
@@ -300,18 +381,22 @@ def exhibit_cards(activity):
         if object_id is None or object_id in covers:
             continue
         covers[object_id] = image_box(attachment.file)
-    return [
-        {
+    cards = []
+    for exhibit in exhibits:
+        box = covers.get(exhibit.pk, {})
+        cover_url, cover_dim, cover_src = _display_cover(box)
+        cards.append({
             "id": exhibit.pk,
             "title": exhibit.title or "（未命名展品）",
-            "cover": covers.get(exhibit.pk, {}).get("url", ""),
-            "cover_fallback": covers.get(exhibit.pk, {}).get("fallback", ""),
-            "cover_mime": covers.get(exhibit.pk, {}).get("mime", ""),
-            "cover_note": covers.get(exhibit.pk, {}).get("note", ""),
+            "cover": cover_url,
+            "cover_src": cover_src,
+            "cover_fallback": box.get("fallback", ""),
+            "cover_mime": box.get("mime", ""),
+            "cover_note": box.get("note", ""),
+            "cover_dim": cover_dim,
             "votes": exhibit.votes,
-        }
-        for exhibit in exhibits
-    ]
+        })
+    return cards
 
 
 def related_activities(activity, limit=4):
@@ -334,16 +419,23 @@ def public_tutorials():
 
 def tutorial_card(tutorial):
     box = image_box(tutorial.cover)
+    cover_url, cover_dim, cover_src = _display_cover(box)
+    # 列表行复用新闻的 220×140 框：服务端按 440×280 居中裁（2 倍像素）。
+    thumb_crop = crop_url(box["url"], THUMB_CROP[0], THUMB_CROP[1]) if box["url"] else ""
     return {
         "id": tutorial.pk,
         "title": tutorial.title,
         "desc": tutorial.description,
         "type": tutorial.get_file_type_display(),
         "type_key": tutorial.file_type,
-        "cover": box["url"],
+        "cover": cover_url,
+        "cover_src": cover_src,
         "cover_fallback": box["fallback"],
         "cover_mime": box["mime"],
         "cover_note": box["note"],
+        "cover_dim": cover_dim,
+        "thumb_crop": thumb_crop,
+        "thumb_dim": THUMB_CROP if thumb_crop else cover_dim,
         "views": tutorial.views,
         "favorites": tutorial.favorite_count,
         "uploader": display_name(tutorial.uploader),
@@ -356,6 +448,26 @@ def tutorial_card(tutorial):
 
 def tutorials_page(number=1):
     return Paginator(public_tutorials(), TUTORIAL_PAGE_SIZE).get_page(_page_number(number))
+
+
+def hot_tutorials(limit=5):
+    """热门教程：按播放量，与列表页同一套公开口径。"""
+    return list(public_tutorials().order_by("-views", "-created_at")[:limit])
+
+
+def tutorial_types():
+    """教程形式（视频 / 文档）计数，只算公开稿，给列表页侧栏用。"""
+    rows = (
+        Tutorial.objects.filter(public_q("tutorial"))
+        .order_by()
+        .values("file_type")
+        .annotate(cnt=Count("pk"))
+    )
+    counts = {row["file_type"]: row["cnt"] for row in rows}
+    return [
+        {"name": label, "cnt": counts.get(key, 0)}
+        for key, label in Tutorial.FILE_TYPE_CHOICES
+    ]
 
 
 def get_tutorial(pk):
@@ -374,13 +486,20 @@ def display_name(user):
     return nickname or user.get_username()
 
 
-def _file_url(field_file):
-    """FileField → 站内 URL；外链存储或缺失一律返回空串（CSP 只放行同源图片）。"""
+def _file_url(field_file, require_exists=False):
+    """FileField → 站内 URL；外链存储或缺失一律返回空串（CSP 只放行同源图片）。
+
+    require_exists 只给图片用：数据库里还留着路径、磁盘上的原图却被删了，
+    不能再把地址交给模板（否则永远是破图标）。视频/PDF 的下载链接保持旧行为——
+    文件不在时链接就算 404，也不该让整个教程详情消失。
+    """
     if not field_file:
         return ""
     try:
         url = field_file.url
-    except (ValueError, AttributeError):
+        if require_exists and not field_file.storage.exists(field_file.name):
+            return ""
+    except (ValueError, AttributeError, OSError):
         return ""
     return url if isinstance(url, str) and url.startswith("/") else ""
 

@@ -9,6 +9,10 @@ from __future__ import annotations
 
 import re
 
+#: 「更新日志」默认展示几次发版；上限与生成脚本共用，防止两边各写一个数。
+HISTORY_LIMIT_DEFAULT = 5
+HISTORY_LIMIT_MAX = 20
+
 #: 英文小标题 → 社员看得懂的中文
 SECTION_TITLES = {
     "Breaking": "不兼容变更",
@@ -34,6 +38,35 @@ SUMMARY_RE = re.compile(r"^>\s?(?P<text>.*)$")
 def clean_item(text: str) -> str:
     """去掉 Markdown 装饰，留下人话。"""
     return text.replace("**", "").replace("`", "").strip()
+
+
+def parse_entries(changelog: str, limit: int = 5) -> list[dict]:
+    """按文档顺序取最近 ``limit`` 个版本（CHANGELOG 新版本在上）。
+
+    「更新日志」入口要展示最近几次发版，而 ``parse_entry`` 只认一个版本号。
+    这里复用同一套小节解析，避免两处规则分叉；没有条目的版本（只写了标题、
+    或刚发版还没归类）直接跳过 —— 弹窗里出现一个空版本比少一版更糟。
+    """
+    limit = max(1, int(limit))
+    versions: list[str] = []
+    for line in changelog.split("\n"):
+        m = VERSION_RE.match(line.strip())
+        if not m:
+            continue
+        version = m.group("version").strip()
+        if version.lower() in {"unreleased", "未发布"}:
+            continue
+        if version not in versions:
+            versions.append(version)
+
+    entries: list[dict] = []
+    for version in versions:
+        entry = parse_entry(changelog, version)
+        if entry and entry["sections"]:
+            entries.append(entry)
+        if len(entries) >= limit:
+            break
+    return entries
 
 
 def parse_entry(changelog: str, version: str) -> dict | None:

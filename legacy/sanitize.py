@@ -10,7 +10,8 @@
 2. 跨域 → 换成「未自动加载」的文字占位（不代理、不泄露访客 IP）；
 3. 同源、格式旧浏览器解不了（WebP / AVIF）→ 包成 <picture>：能解 WebP 的
    浏览器看原图，解不了（IE 全系）的落到 JPEG 兜底（见 legacy/images.py）；
-4. 连兜底也做不了（SVG / HEIC）→ 换成文字说明，否则页面上是破图标。
+4. 连兜底也做不了（SVG / HEIC）→ 换成文字说明，否则页面上是破图标；
+5. 原图文件已被删（DB 里还有路径）→ 换成「原图已丢失」文字占位，不链 404。
 
 **图必须按属性解析，不能拿正则改字符串。** 早先的实现用 `<img\\b[^>]*>` 找
 标签、再用正则找「第一个 src=」改写，两处都错（2026-11 审计）：
@@ -35,7 +36,17 @@ from urllib.parse import urlsplit
 import bleach
 from django.core.cache import cache
 
-from .images import UNSUPPORTED_EXTS, fallback_url, source_type
+from .images import (
+    CACHE_TTL_SECONDS,
+    UNSUPPORTED_EXTS,
+    fallback_url,
+    intrinsic_size,
+    needs_fallback,
+    scaled_fallback,
+    scaled_url,
+    source_exists,
+    source_type,
+)
 
 ALLOWED_TAGS = [
     "p", "br", "hr", "strong", "b", "em", "i", "u", "s", "del", "sub", "sup",
@@ -67,9 +78,12 @@ MAX_HTML_CHARS = 256 * 1024
 # 而它是纯函数（正文 + 本站主机名 → HTML），结果按内容哈希复用。
 # 只缓存 4KB 以上的正文——小块内容重算比查缓存还便宜。
 CACHE_MIN_CHARS = 4096
-CACHE_SECONDS = 7 * 24 * 3600
+# 和图片缓存同一个寿命：HTML 里引用的 /legacy/img/ 文件也活这么久，
+# 两边漂移就会出现「页面还在、图已被清」的 404。
+CACHE_SECONDS = CACHE_TTL_SECONDS
 # 清洗逻辑一改就得让旧缓存失效，动逻辑时把这个 tag 一起改。
-CACHE_TAG = "legacy-render-1"
+# 3：兜底图 URL 改成带签名的可重转格式，旧缓存的裸 token URL 需要重新渲染。
+CACHE_TAG = "legacy-render-3"
 
 # 超限截断的占位说明：静态文字，不经过任何解析。
 _TRUNCATED_NOTE = '<p class="legacy-truncated">（正文过长，只显示前一部分）</p>'
@@ -250,6 +264,56 @@ def _external_placeholder(src):
     return '<div class="legacy-extimg">外链图片未自动加载：' + escape(host) + link + "</div>"
 
 
+def _display_image(attrs, path):
+    """把 <img> 变成「旧浏览器按像素排版」的版本。
+
+    旧浏览器（IE6 / IE8）拿到百分比宽度时算不出正确高度：图片会先按错误的
+    比例排版，解码完之后也不重排（首帧被纵向拉长，拖窗口才回正）。所以不用
+    浏览器缩放——服务端先把图等比缩到栏宽以内（CONTENT_MAX_WIDTH），再把
+    真实像素写成 width/height 属性；页面里这张图在旧浏览器中一个 CSS 尺寸
+    都没有，只能按属性的比例画，结果必然正确。
+
+    现代浏览器照旧由 CSS 的 max-width: 100%; height: auto 处理窄窗口，
+    另外用 srcset 指向原图，宽屏仍然拿原始分辨率（不会因为缩过而发糊）。
+    作者自己写了 width 和 height 的，尊重作者，一个值都不改。
+    """
+    names = {name for name, _value in attrs}
+    if "width" in names and "height" in names:
+        return attrs
+    scaled = scaled_url(path)
+    if scaled is None:
+        return attrs
+    url, width, height = scaled
+    out = [(name, url if name == "src" else value) for name, value in attrs]
+    if url != path:
+        size = intrinsic_size(path)
+        if size:
+            out.append(("srcset", "%s %dw" % (path, size[0])))
+            out.append(("sizes", "(min-width: 1250px) 864px, 70vw"))
+    if "width" not in names:
+        out.append(("width", str(width)))
+    if "height" not in names:
+        out.append(("height", str(height)))
+    return out
+
+
+def _with_intrinsic_size(attrs, path):
+    """兜底分支用：只补原始宽高，不做缩放（缩放在 scaled_fallback 里）。"""
+    names = {name for name, _value in attrs}
+    if "width" in names and "height" in names:
+        return attrs
+    size = intrinsic_size(path)
+    if not size:
+        return attrs
+    width, height = size
+    extra = []
+    if "width" not in names:
+        extra.append(("width", str(width)))
+    if "height" not in names:
+        extra.append(("height", str(height)))
+    return attrs + extra
+
+
 def _picture_with_fallback(path, attrs, fallback):
     """同源 WebP：原图放 <source>，JPEG 兜底放 <img>。
 
@@ -281,9 +345,17 @@ def _format_placeholder(path):
     )
 
 
+def _missing_placeholder():
+    """原图文件已不在 MEDIA_ROOT：给一句可读说明，不给破图标、也不链 404。"""
+    # 用 span 而不是 div：这段会被塞进 <p> 里（正文图通常独占一段），
+    # 块级 div 会提前闭合 <p>；span 由 CSS 的 display:block 负责观感。
+    return '<span class="legacy-extimg">这张图片的原图已丢失，无法显示。</span>'
+
+
 def _is_unsupported(path):
-    name = path.split("?", 1)[0].lower()
-    return name.endswith(UNSUPPORTED_IMAGE_EXTS)
+    # 按文件头判断实际格式：上传图常被改名（.jpg 里其实是 WebP），
+    # 只看扩展名会让 IE 拿到解不了的图。读不到文件时 needs_fallback 会退回扩展名。
+    return needs_fallback(path)
 
 
 class _ImageRewriter(HTMLParser):
@@ -351,16 +423,33 @@ class _ImageRewriter(HTMLParser):
         if path is None:
             self.external += 1
             return _external_placeholder(src)
+        # 先看文件在不在：缺文件时 scaled_url / fallback_url 都会返回空，
+        # 旧代码于是原样留下 <img>，读者看到的是破图标。占位要在格式判断之前，
+        # 否则「缺失的 SVG」会被误报成「格式不支持」。
+        if not source_exists(path):
+            return _missing_placeholder()
         if _is_unsupported(path):
+            scaled = scaled_fallback(path)
+            if scaled:
+                url, width, height = scaled
+                inner = [("src", url)] + [
+                    (name, value) for name, value in kept
+                    if name not in ("src", "width", "height")
+                ] + [("width", str(width)), ("height", str(height))]
+                return _picture_with_fallback(path, inner, url)
             fallback = fallback_url(path)
             if fallback:
-                return _picture_with_fallback(path, kept, fallback)
+                sized = _with_intrinsic_size(kept, path)
+                return _picture_with_fallback(path, sized, fallback)
             self.unsupported += 1
             return _format_placeholder(path)
-        if path == src:
-            return None
-        # 同源绝对地址 → 相对路径：少一次 DNS，也不会把主机名写进页面。
-        return _tag("img", [(name, path if name == "src" else value) for name, value in kept])
+        sized = _display_image(kept, path)
+        if sized == kept:
+            # 没缩放、也没补尺寸：只把同源绝对地址改成相对，少一次 DNS。
+            if path == src:
+                return None
+            return _tag("img", [(name, path if name == "src" else value) for name, value in kept])
+        return _tag("img", sized)
 
 
 def _rewrite_images(cleaned, hosts):

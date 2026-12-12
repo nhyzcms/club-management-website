@@ -12,7 +12,6 @@ import MascotHost from "./components/mascot/MascotHost";
 import { useEmbedMode } from "./embed";
 import { api } from "./api/client";
 import { fetchSitePolicy } from "./api/sitePolicy";
-import PostcardSimHost from "./postcardSim/SimHost";
 import TestEnvBanner from "./components/TestEnvBanner";
 import { useBuildInfo } from "./hooks/useBuildInfo";
 import { isAppShell, isMobileDevice } from "./utils/device";
@@ -151,7 +150,6 @@ export default function App() {
   return (
     <HashRouter>
       <TestEnvBannerHost />
-      <PostcardSimHost />
       <LoginModalProvider>
       <SessionGuard>
       <Suspense fallback={<Loading />}>
@@ -231,9 +229,13 @@ export default function App() {
           <Route path="/" element={<HomeRoute />} />
           <Route path="/m" element={<MobileHomePage />} />
           <Route path="/m/news" element={<MobileNewsPage />} />
+          <Route path="/m/news/new" element={<ProtectedRoute><NewsFormPage mobile /></ProtectedRoute>} />
           <Route path="/m/news/:id" element={<MobileNewsDetailPage />} />
+          <Route path="/m/news/:id/edit" element={<ProtectedRoute><NewsFormPage mobile /></ProtectedRoute>} />
           <Route path="/m/activity" element={<MobileActivityPage />} />
+          <Route path="/m/activity/new" element={<ProtectedRoute><ActivityFormPage mobile /></ProtectedRoute>} />
           <Route path="/m/activity/:id" element={<MobileActivityDetailPage />} />
+          <Route path="/m/activity/:id/edit" element={<ProtectedRoute><ActivityFormPage mobile /></ProtectedRoute>} />
           <Route path="/m/tutorials" element={<MobileTutorialsPage />} />
           <Route path="/m/tutorials/:id" element={<MobileTutorialDetailPage />} />
           <Route path="/m/join" element={<MobileJoinPage />} />

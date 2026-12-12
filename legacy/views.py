@@ -10,17 +10,21 @@
 
 import hashlib
 import re
-from functools import wraps
+from functools import lru_cache, wraps
+from io import BytesIO
 from pathlib import Path
 
 from django.conf import settings
 from django.core.exceptions import DisallowedHost
 from django.http import FileResponse, HttpResponse
 from django.template.loader import render_to_string
+from django.urls import reverse
 from django.views.decorators.http import require_http_methods
 
 from about.models import AboutBlock, AboutPage
+from common.changelog import changelog_entry
 from common.throttles import PublicReadThrottle
+from common.version import build_info
 
 from .queries import (
     _file_url,
@@ -34,6 +38,7 @@ from .queries import (
     get_news,
     get_tutorial,
     hot_news,
+    hot_tutorials,
     human_size,
     latest_activities,
     latest_news,
@@ -43,10 +48,17 @@ from .queries import (
     related_activities,
     related_news,
     tutorial_card,
+    tutorial_types,
     tutorials_page,
     vote_options,
 )
-from .images import fallback_file
+from .images import (
+    fallback_file,
+    regenerate_variant,
+    scaled_fallback,
+    scaled_url,
+    verify_variant,
+)
 from .sanitize import bare_host, sanitize_legacy_html
 
 
@@ -111,8 +123,81 @@ LEGACY_CSP = (
 )
 
 
-def _render(template_name, context, status=200):
+#: 主站与 test 环境的固定入口，与 ``frontend/src/constants.ts`` 里的
+#: ``PRODUCTION_URL`` / ``TEST_ENV_URL`` 是同一对地址。legacy 是服务端直出，
+#: 拿不到前端的常量，只能再写一份；``SiteEnvironmentTest`` 会读那个文件比对字面值，
+#: 只改一边会当场失败。
+PRODUCTION_URL = "https://8.153.145.175/"
+TEST_ENV_URL = "https://8.153.145.175:52603/"
+
+
+def _site_env():
+    """运行时环境名（``production`` / ``test``）。
+
+    settings 里已经小写化过一次，这里再兜一遍：手抄成 ``SITE_ENV=TEST``
+    不该让测试横幅消失——环境名的大小写不决定用户看到什么。
+    """
+    return (settings.SITE_ENV or "").strip().lower() or "production"
+
+
+def _version_label(info):
+    """页脚用的短版本号，规则与主站 ``formatVersion()`` 逐字一致。
+
+    开发版写 ``v1.4.0+3``（1.4.0 之后第 3 个提交），发布版写 ``v1.4.0``。
+    完整的 ``1.4.0-dev.3.g3e698c6`` 放在 title 里：那串把「基于哪个版本」和
+    「落后 tag 几个提交」挤在一起，直接贴到页脚会被读成「1.4.0 的测试版」。
+    """
+    if info.get("channel") == "dev" and info.get("base_version") and info.get("commits_since_tag"):
+        return "v%s+%s" % (info["base_version"], info["commits_since_tag"])
+    return "v%s" % info.get("version", "")
+
+
+def _version_title(info):
+    """悬停提示，等价于主站 ``versionTooltip()``：哪个提交、什么时候构建。"""
+    parts = ["发布版本" if info.get("channel") == "release" else "开发版本"]
+    if info.get("channel") == "dev":
+        if info.get("tag") and info.get("commits_since_tag"):
+            parts.append("%s 之后第 %s 个提交" % (info["tag"], info["commits_since_tag"]))
+        if info.get("version"):
+            parts.append("构建版本 %s" % info["version"])
+    if info.get("commit_short"):
+        parts.append("提交 %s" % info["commit_short"])
+    if info.get("built_at"):
+        parts.append("构建于 %s" % info["built_at"])
+    if info.get("source") != "build_info.json":
+        parts.append("版本来自本地源码")
+    return " · ".join(parts)
+
+
+def _site_meta(request=None):
+    """每页都要的站点元信息：环境、版本、两个入口。
+
+    ``build_info()`` 自带 lru_cache，这里不再包一层；一次调用就是取缓存 + 拼串。
+    HTTP 页面必须把页脚/横幅的入口切成明文地址，否则 IE6 点一下又回到 HTTPS。
+    """
+    info = build_info()
+    env = _site_env()
+    production_url = PRODUCTION_URL
+    test_env_url = TEST_ENV_URL
+    if request is not None and not request.is_secure():
+        production_url = settings.LEGACY_HTTP_PRODUCTION_URL or production_url
+        test_env_url = settings.LEGACY_HTTP_TEST_URL or test_env_url
+    return {
+        "site_env": env,
+        "is_test_env": env == "test",
+        "version_label": _version_label(info),
+        "version_title": _version_title(info),
+        "changelog_url": reverse("legacy:changelog"),
+        "production_url": production_url,
+        "test_env_url": test_env_url,
+    }
+
+
+def _render(template_name, context, status=200, request=None):
     context.setdefault("asset_version", LEGACY_ASSET_VERSION)
+    # 环境与版本逐页注入：横幅在 404 上也要出现（测试环境最容易撞见的就是 404）。
+    for key, value in _site_meta(request).items():
+        context.setdefault(key, value)
     body = render_to_string(template_name, context)
     response = HttpResponse(
         body, content_type="text/html; charset=utf-8", status=status,
@@ -151,7 +236,7 @@ def _too_many_requests(request):
     response = _render("legacy/notice.html", {
         "heading": "请求太频繁",
         "message": "这个页面被请求得太频繁，请等 %d 秒后再刷新。" % wait,
-    }, status=429)
+    }, status=429, request=request)
     response["Retry-After"] = str(wait)
     return response
 
@@ -194,6 +279,18 @@ def not_found(request, *args, **kwargs):
 
 @readonly
 @require_http_methods(["GET", "HEAD"])
+def changelog(request):
+    """当前这一版的发行说明。
+
+    数据源与主站 `/changelog/` 是同一个 ``common.changelog.changelog_entry()``：
+    不复制内容、不另开数据表。镜像里只有当前版本，历史版本不在这里展开。
+    没有内容时给空状态而不是 404——「这一版没写说明」不该看起来像页面挂了。
+    """
+    return _render("legacy/changelog.html", {"entry": changelog_entry()}, request=request)
+
+
+@readonly
+@require_http_methods(["GET", "HEAD"])
 def home(request):
     page = AboutPage.objects.first()
     intro_html, _, _ = sanitize_legacy_html(page.intro if page else "", _own_hosts(request))
@@ -202,7 +299,7 @@ def home(request):
         "intro_html": intro_html,
         "news": [news_card(n) for n in latest_news(limit=5)],
         "activities": [activity_card(a) for a in latest_activities(limit=3)],
-    })
+    }, request=request)
 
 
 def _about_document(block):
@@ -256,7 +353,7 @@ def about(request):
         "blocks": blocks,
         "external_total": external_total,
         "unsupported_total": unsupported_total,
-    })
+    }, request=request)
 
 
 @readonly
@@ -269,7 +366,7 @@ def news_list(request):
         return _render("legacy/notice.html", {
             "heading": "无法搜索",
             "message": "搜索词里含有无法处理的字符，请换一个关键词再试。",
-        }, status=400)
+        }, status=400, request=request)
     page = news_page(request.GET.get("page", 1), keyword=keyword)
     items = [news_card(n) for n in page.object_list]
     feature = None
@@ -277,7 +374,7 @@ def news_list(request):
     if page.number == 1 and not keyword.strip():
         top = featured_news()
         if top is not None:
-            feature = news_card(top)
+            feature = news_card(top, feature=True)
             items = [i for i in items if i["id"] != feature["id"]]
     return _render("legacy/news_list.html", {
         "keyword": keyword.strip()[:80],
@@ -286,7 +383,7 @@ def news_list(request):
         "feature": feature,
         "hot": [news_card(n) for n in hot_news(limit=5)],
         "tags": news_tags(limit=20),
-    })
+    }, request=request)
 
 
 @readonly
@@ -296,24 +393,78 @@ def news_detail(request, pk):
     if news is None:
         return _render("legacy/missing.html", {
             "what": "这篇新闻不存在，或尚未公开。",
-        }, status=404)
+        }, status=404, request=request)
     content_html, external_total, unsupported_total = sanitize_legacy_html(
         news.content, _own_hosts(request),
     )
     cover = cover_box(news)
+    # 头图同样交给服务端缩放：旧浏览器只认 <img> 的 width/height 属性，
+    # 图被缩到栏宽以内之后它不必再按百分比推算高度，首帧就不会被拉长。
+    cover_img, cover_size, cover_orig = cover["url"], None, ""
+    cover_fallback = cover["fallback"]
+    if cover["url"] and cover_fallback:
+        # WebP/AVIF 头图：<img> 走 JPEG 兜底（旧浏览器解不了 WebP），
+        # 尺寸按兜底图算。<source> 仍然指向原图，现代浏览器观感不变。
+        fb = scaled_fallback(cover["url"])
+        if fb:
+            cover_fallback = fb[0]
+            cover_size = (fb[1], fb[2])
+        else:
+            cover_fallback = ""
+    elif cover["url"]:
+        scaled = scaled_url(cover["url"])
+        if scaled:
+            cover_img = scaled[0]
+            cover_size = (scaled[1], scaled[2])
+            if cover_img != cover["url"]:
+                cover_orig = cover["url"]
     return _render("legacy/news_detail.html", {
         "news": news,
         "card": news_card(news),
         "author": author_name(news),
-        "cover": cover["url"],
-        "cover_fallback": cover["fallback"],
+        "cover": cover_img,
+        "cover_fallback": cover_fallback,
+        "cover_orig": cover_orig,
         "cover_mime": cover["mime"],
         "cover_note": cover["note"],
+        "cover_size": cover_size,
         "content_html": content_html,
         "external_total": external_total,
         "unsupported_total": unsupported_total,
         "related": [news_card(n) for n in related_news(news)],
-    })
+    }, request=request)
+
+
+@lru_cache(maxsize=1)
+def _throttled_image_bytes():
+    """图片额度用尽时的占位 JPEG（进程内只生成一次）。
+
+    不能回 429 + 空 body：<img> 拿到非 2xx 只会显示破图标，读者不知道
+    发生了什么；回一张固定的灰底占位图，页面至少是完整的。限流本身仍然
+    生效——昂贵的磁盘读/转码在 throttle.allow_request 处已经拦住了。
+    """
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return b""
+    image = Image.new("RGB", (320, 120), (238, 242, 247))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([0, 0, 319, 119], outline=(203, 213, 225))
+    draw.text((16, 52), "Too many image requests", fill=(107, 118, 134))
+    buffer = BytesIO()
+    image.save(buffer, "JPEG", quality=80)
+    return buffer.getvalue()
+
+
+def _image_throttled(throttle):
+    """限流兜底：200 + 占位图 + X-Legacy-Throttled，别让整页破图。"""
+    response = HttpResponse(_throttled_image_bytes(), content_type="image/jpeg", status=200)
+    response["Cache-Control"] = "no-store"
+    response["Retry-After"] = str(max(1, int(throttle.wait() or 60)))
+    response["X-Legacy-Throttled"] = "1"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["X-Robots-Tag"] = "noindex"
+    return response
 
 
 def _image_missing():
@@ -341,12 +492,20 @@ def image(request, token):
     """
     throttle = LegacyImageThrottle()
     if not throttle.allow_request(request, None):
-        response = HttpResponse(status=429)
-        response["Retry-After"] = str(max(1, int(throttle.wait() or 60)))
-        response["Cache-Control"] = "no-store"
-        response["X-Content-Type-Options"] = "nosniff"
-        return response
+        return _image_throttled(throttle)
     path = fallback_file(token)
+    if path is None:
+        # 缓存被清理后，签名 URL 自带源路径/尺寸，可以按需重转；
+        # 旧的无参数 URL 仍然只查缓存，miss 就是 404。
+        params = verify_variant(
+            token,
+            request.GET.get("src", ""),
+            request.GET.get("w", "0"),
+            request.GET.get("h", "0"),
+            request.GET.get("sig", ""),
+        )
+        if params is not None:
+            path = regenerate_variant(token, *params)
     if path is None:
         return _image_missing()
     headers = {
@@ -383,7 +542,7 @@ def activities_list(request):
             {"key": "exhibition", "label": "展示"},
             {"key": "survey", "label": "调研"},
         ],
-    })
+    }, request=request)
 
 
 @readonly
@@ -393,7 +552,7 @@ def activity_detail(request, pk):
     if activity is None:
         return _render("legacy/missing.html", {
             "what": "这个活动不存在，或没有对游客公开。",
-        }, status=404)
+        }, status=404, request=request)
     body_html, external_total, unsupported_total = sanitize_legacy_html(
         activity.body, _own_hosts(request),
     )
@@ -407,7 +566,7 @@ def activity_detail(request, pk):
         "options": options,
         "exhibits": exhibits,
         "related": [activity_card(a) for a in related_activities(activity)],
-    })
+    }, request=request)
 
 
 @readonly
@@ -417,7 +576,9 @@ def tutorials_list(request):
     return _render("legacy/tutorials_list.html", {
         "page": page,
         "items": [tutorial_card(t) for t in page.object_list],
-    })
+        "hot": [tutorial_card(t) for t in hot_tutorials(limit=5)],
+        "types": tutorial_types(),
+    }, request=request)
 
 
 @readonly
@@ -427,7 +588,7 @@ def tutorial_detail(request, pk):
     if tutorial is None:
         return _render("legacy/missing.html", {
             "what": "这个教程不存在，或尚未公开。",
-        }, status=404)
+        }, status=404, request=request)
     return _render("legacy/tutorial_detail.html", {
         "card": tutorial_card(tutorial),
-    })
+    }, request=request)

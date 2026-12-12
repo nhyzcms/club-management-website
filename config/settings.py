@@ -39,6 +39,13 @@ if TESTING:
     # （防御性：本地若在 .env 配了 EMAIL_HOST_USER，否则会被切到真实 SMTP smtp.163.com。）
     EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
 
+# 跑操点歌：投稿时抓取平台元数据做「学生填写 × 平台曲目页」交叉验证。
+# 测试默认关闭，避免测试套件依赖外网；生产可用 SONGREQUEST_METADATA_FETCH=0 紧急关闭
+# （关闭后投稿只按学生填写的信息校验，不拦投稿）。
+SONGREQUEST_METADATA_FETCH = os.environ.get(
+    "SONGREQUEST_METADATA_FETCH", "0" if TESTING else "1",
+) == "1"
+
 
 def _https_security(debug):
     """HSTS + Secure cookies: on in production, off for local HTTP."""
@@ -53,7 +60,7 @@ def _cookie_names(site_env):
     """test 环境的 Cookie 名加 ``test_`` 前缀，避免与同主机名下的生产互踩。
 
     根因（issue #415，2026-12 实测）：生产与 test 跑在同一主机名
-    ``8.153.145.175``（生产 https、test http:52603）。Cookie 不区分端口与协议，
+    ``8.153.145.175``（生产 https、test https:52603）。Cookie 不区分端口与协议，
     生产下发的 ``csrftoken`` / ``sessionid`` / ``device_token`` 带 ``Secure``；
     浏览器执行 RFC 6265bis「Leave Secure Cookies Alone」——非安全源不得创建/覆盖
     同名 cookie，test 环境的 Set-Cookie 被**静默丢弃**，于是登录/注册一律
@@ -121,6 +128,18 @@ DEBUG = _parse_debug(os.environ.get("DJANGO_DEBUG"))
 # 运行环境标识（production / test）：test 环境由前端显示醒目横幅，页脚给出
 # 返回生产的入口。由 test compose 显式设 SITE_ENV=test；未设置一律按生产。
 SITE_ENV = os.environ.get("SITE_ENV", "production").strip().lower() or "production"
+
+# 旧浏览器只读版的明文入口。HTTPS 页面继续用 legacy/views.py 里的固定 HTTPS
+# 地址；只有 request.is_secure() 为 False 时才换成这两个 HTTP 地址，避免 IE6
+# 从 HTTP 页面点“测试环境/返回生产”又跳回 TLS。
+LEGACY_HTTP_PRODUCTION_URL = (
+    os.environ.get("LEGACY_HTTP_PRODUCTION_URL", "").strip()
+    or "http://8.153.145.175/legacy/"
+)
+LEGACY_HTTP_TEST_URL = (
+    os.environ.get("LEGACY_HTTP_TEST_URL", "").strip()
+    or "http://8.153.145.175:52604/legacy/"
+)
 # 测试运行没有 .env 也要能起：仅测试期允许公开占位密钥（测试库每次清空）。
 SECRET_KEY = _secret_key(os.environ.get("SECRET_KEY"), debug=DEBUG or TESTING)
 
@@ -450,6 +469,11 @@ MEDIA_ROOT = DATA_DIR / "media"
 # 注意：DEBUG 下 config/urls.py 会用 static(MEDIA_URL) 公开服务整个 MEDIA_ROOT，
 # 故私有存储必须落在 MEDIA_ROOT 之外（见 #31 / ADR 0002）。
 PRIVATE_MEDIA_ROOT = DATA_DIR / "private_media"
+
+# 附件发文件（#437）：置 1 时 AttachmentFileView 只回 X-Accel-Redirect，字节由 nginx
+# 的 internal location 直接发（Range 也交给 nginx）；置 0 时退回 Django FileResponse，
+# 供没有 nginx 的开发环境使用。生产 .env 必须为 1。
+ATTACHMENT_X_ACCEL = os.environ.get("ATTACHMENT_X_ACCEL", "0").strip() == "1"
 
 # ---- Cloudflare Turnstile（人机校验，自助注册用）----
 # 两项都空 → 功能关闭。都配了才启用：sitekey 经 GET /site-policy/ 下发，secret 只留进程内。

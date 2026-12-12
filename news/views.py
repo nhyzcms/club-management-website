@@ -12,7 +12,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from accounts.models import MemberIdentity
-from accounts.utils import get_client_ip
+from accounts.utils import device_id_from_request, get_client_ip
 from messaging.services import thread_for
 from reviews.lifecycle import open_review, reopen_on_edit
 from reviews.visibility import public_q, visible_queryset
@@ -208,13 +208,17 @@ class NewsViewSet(viewsets.ModelViewSet):
 
     def retrieve(self, request, *args, **kwargs):
         instance = self.get_object()
-        # 去重阅读计数：登录用户按 user、匿名按 IP 的 sha256 去重；仅新读者才 +1。
+        # 去重阅读计数（2026-12 调整）：登录按 user、匿名按设备号。
+        # 登录读者额外登记一条 ``device:…``（幂等、不计数）：这样他退登后
+        # 用同一台设备再读不会 +1，而同设备的另一个账号仍是新读者、照常 +1。
+        device_id = device_id_from_request(request)
         if request.user.is_authenticated:
             reader_key = f"user:{request.user.pk}"
         else:
-            ip = get_client_ip(request) or ""
-            reader_key = "ip:" + hashlib.sha256(ip.encode()).hexdigest()
+            reader_key = f"device:{device_id}"
         _, created = NewsView.objects.get_or_create(news=instance, reader_key=reader_key)
+        if request.user.is_authenticated and device_id:
+            NewsView.objects.get_or_create(news=instance, reader_key=f"device:{device_id}")
         if created:
             News.objects.filter(pk=instance.pk).update(views=F("views") + 1)
             instance.refresh_from_db()

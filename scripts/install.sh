@@ -308,9 +308,27 @@ server {
     #
     # 注意：location 级 add_header 会覆盖 server 级继承——进 443 后必须把
     # HSTS / Alt-Svc 在本块内重复声明一遍，否则这批响应会丢那几个头。
+    # 统一附件（#437）：附件承载的是「非公开父对象」的证据与稿件，读取必须过
+    # Django 鉴权。本块设 internal，外部直链一律 404；只允许 AttachmentFileView
+    # 判定通过后经 X-Accel-Redirect 进来。字节仍由 nginx 发，Range 也走 nginx。
+    #
+    # 缓存必须 no-store：附件 URL 会流进浏览器历史与代理日志，公开缓存会在
+    # 撤权之后继续把内容吐给下一个人（#439）。
+    location /media/attachments/ {
+        internal;
+        alias $DIR/media/attachments/;
+        add_header Cache-Control "private, no-store" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options SAMEORIGIN always;
+        add_header Content-Security-Policy "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox" always;
+    }
+
     location /media/ {
         alias $DIR/media/;
         expires 7d;
+        # 封面/正文图是公开资源，缓存保持；但不能把 URL 通过 Referer 带给第三方（#439）。
+        add_header Referrer-Policy "no-referrer" always;
         add_header X-Content-Type-Options nosniff always;
         add_header X-Frame-Options SAMEORIGIN always;
         add_header Content-Security-Policy "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox" always;

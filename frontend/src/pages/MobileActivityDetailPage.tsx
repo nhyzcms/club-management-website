@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { useLocation, Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import { activityApi } from "../api/activities";
 import type { ActivityDetail } from "../types/activities";
 import { ACTIVITY_TYPE_META, activityPhase } from "../types/activities";
 import SurveyFill from "../components/SurveyFill";
+import { ICONS } from "../components/icons";
 import MobileTabBar from "../components/MobileTabBar";
 import { useLoginModal } from "../components/LoginModalProvider";
 import "../styles/mobile.css";
@@ -23,7 +24,7 @@ export default function MobileActivityDetailPage() {
   const location = useLocation();
   const { openLogin, authNonce } = useLoginModal();
   const [a, setA] = useState<ActivityDetail | null>(null);
-  const [user, setUser] = useState<{ id: number } | null | undefined>(undefined);
+  const [user, setUser] = useState<{ id: number; can_change_activity: boolean } | null | undefined>(undefined);
   const [loadError, setLoadError] = useState("");
   const [loadStatus, setLoadStatus] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -32,7 +33,10 @@ export default function MobileActivityDetailPage() {
 
   useEffect(() => {
     api.me()
-      .then((d) => setUser({ id: d.user.id }))
+      .then((d) => setUser({
+        id: d.user.id,
+        can_change_activity: !!d.user.permissions?.can_change_activity,
+      }))
       .catch(() => setUser(null));
   }, [authNonce]);
 
@@ -59,6 +63,13 @@ export default function MobileActivityDetailPage() {
     if (st && typeof st.idx === "number" && st.idx > 0) navigate(-1);
     else navigate("/m/activity");
   };
+
+  // 编辑入口与桌面 ActivityDetailShell 同条件：发起人 / 持 manage_activity、
+  // 仍在「待开始」（开放后锁定），且管理员本人没有待投 / 待交的债。
+  const canEdit = !!a && !!user &&
+    (a.creator?.id === user.id || user.can_change_activity) &&
+    a.status === "scheduled" &&
+    a.owed !== "vote" && a.owed !== "submit";
 
   const doVote = async () => {
     if (!a || selected.length < 1) return;
@@ -269,6 +280,12 @@ export default function MobileActivityDetailPage() {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6" /></svg>
           返回
         </button>
+        {canEdit && a && (
+          <Link className="m-topbar-action is-ghost" to={`/m/activity/${a.id}/edit`}>
+            {ICONS.edit}
+            编辑
+          </Link>
+        )}
       </header>
       {body}
       <MobileTabBar />

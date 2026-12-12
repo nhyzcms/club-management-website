@@ -4,12 +4,12 @@
    渐变、动画；布局退回 float（IE8 只认 float，不认 flex/grid）。
    只允许 CSS 2.1 + IE8 已实现的部分。
 
-    关于 IE6/7：不单独写样式表。线上只开 TLS 1.2/1.3，IE6/7 通常所在的 XP/2003
-    默认连握手都过不去，页面根本到不了浏览器 —— 为此维护一套表格布局补丁，
-    受益人数接近于零。这里只保证「万一连上了也不至于读不了」：不用「百分比宽度 +
-    百分比内边距」（老内核里两者都按父宽算，容易顶出容器），不用 max-height、
-    position:fixed，也不靠内边距撑 inline-block 的高度。布局在 IE6/7 上退化成
-    上下堆叠是可接受的降级。 */
+    关于 IE6/7：线上只开 TLS 1.2/1.3，IE6/7 通常所在的 XP/2003 默认连握手都过不去，
+    唯一能把页面送到它们手里的是测试环境的明文 http 通道。基础样式因此守住两条底线：
+    不用「百分比宽度 + 百分比内边距」（老内核里两者都按父宽算，容易顶出容器），
+    不用 max-height、position:fixed，也不靠内边距撑 inline-block 的高度。
+    IE6 专属的几处补丁集中在文件末尾「IE6 象征性兼容」一节，用 * html 隔开，
+    不污染 IE7+ 的规则。布局在 IE6/7 上退化成上下堆叠是可接受的降级。 */
 
 /* ---------- 基础 ---------- */
 html, body { margin: 0; padding: 0; }
@@ -112,7 +112,7 @@ p { margin: 0 0 14px; }
 .article p.meta { font-size: 13px; color: #6b7686; }
 
 /* ---------- 外链图片占位（sanitize.py 生成） ---------- */
-.legacy-extimg { margin: 0 0 16px; padding: 12px 14px; max-width: 520px; background: #f4f7fa; border: 1px dashed #cfd8e3; font-size: 13px; color: #6b7686; }
+.legacy-extimg { display: block; margin: 0 0 16px; padding: 12px 14px; max-width: 520px; background: #f4f7fa; border: 1px dashed #cfd8e3; font-size: 13px; color: #6b7686; }
 .legacy-extimg a { font-size: 13px; }
 .extnote { margin: 0 0 16px; padding: 10px 14px; background: #fff8e6; border: 1px solid #f0d9a8; font-size: 13px; color: #7a5a12; }
 /* 正文超过 sanitize.MAX_HTML_CHARS 时截断，末尾补这一行说明（IE8 也认的选择器） */
@@ -139,15 +139,18 @@ p { margin: 0 0 14px; }
 .news-main { float: left; width: 72%; }
 .news-side { float: right; width: 25%; }
 
-/* 头条：媒体 50% + 文字 50%（主站 1.1fr / 1fr 的两栏卡） */
+/* 头条：左边是定死 480×240 的媒体框，右边是普通块（margin-left 让开媒体框）。
+   框是定死的，里面的图由服务端按 960×480 裁好（见 legacy/images.py 的 crop_url），
+   所以 IE6 与现代浏览器看到的是同一张图、同一个构图，不需要 object-fit。
+   也刻意不再用「50% + 50% 两条浮动」：IE6 取整后会溢出，右栏会掉到图片下面。 */
 .feature { border: 1px solid #e2e8ef; background: #ffffff; margin: 0 0 28px; overflow: hidden; }
-.feature-media { float: left; width: 50%; height: 240px; overflow: hidden; background: #eef2f7; text-align: center; line-height: 240px; }
-/* 图片只按最大边界缩放，宽高都不定死：IE8 没有 object-fit，
-   写死 width+height 会把不合比例的图压扁（曾把 4:3 的封面压成 2:1）。 */
-.feature-media img { width: auto; height: auto; max-width: 100%; max-height: 240px; vertical-align: middle; }
-/* 文字列不再用「百分比宽度 + 百分比内边距」：老内核里两者都按父宽算，
-   44% + 3% + 3% 会顶到 50% 边界，IE6/7 常因此换行。改成 50% 无内边距 + 内层留白。 */
-.feature-body { float: right; width: 50%; min-height: 240px; position: relative; padding: 0; }
+.feature-media { float: left; width: 480px; height: 240px; overflow: hidden; background: #f8fafc; text-align: center; position: relative; }
+/* 裁好的图正好 2:1；万一服务端裁不了（SVG 之类）退回原图时，按框宽铺满、
+   多出来的高度由 overflow:hidden 从顶上裁掉——旧浏览器只能做到这一步。 */
+.feature-media img { display: block; width: 100%; height: auto; max-width: none; max-height: none; }
+/* 文字列不用浮动、也不用百分比宽度：老内核里百分比宽度 + 百分比内边距都按父宽算，
+   44% + 3% + 3% 会顶到 50% 边界，IE6/7 常因此换行。普通块 + 固定左外边距最稳。 */
+.feature-body { margin-left: 480px; min-height: 240px; position: relative; padding: 0; }
 /* 底部留 60px 给绝对定位的作者行，标题多两行也不会压到它 */
 .feature-inner { padding: 24px 26px 60px; }
 .feature-body h2 { margin: 10px 0 10px; font-size: 24px; line-height: 1.35; font-weight: 800; }
@@ -161,8 +164,10 @@ p { margin: 0 0 14px; }
 
 /* 列表项：缩略图 220px + 文字（主站 grid 220px 1fr） */
 .news-item { padding: 20px 0; border-top: 1px solid #e2e8ef; overflow: hidden; }
-.news-item .thumb { float: left; width: 220px; height: 140px; margin-right: 20px; overflow: hidden; background: #eef2f7; border: 1px solid #e2e8ef; text-align: center; line-height: 140px; }
-.news-item .thumb img { width: auto; height: auto; max-width: 100%; max-height: 140px; vertical-align: middle; }
+.news-item .thumb { float: left; position: relative; width: 220px; height: 140px; margin-right: 20px; overflow: hidden; background: #eef2f7; border: 1px solid #e2e8ef; text-align: center; }
+/* 同上：图由服务端按 440×280 裁好（2 倍像素），按框宽铺满正好 218×139。
+   裁不了的原图按框宽铺满、从顶上裁掉超出 140px 的部分。 */
+.news-item .thumb img { display: block; width: 100%; height: auto; max-width: none; max-height: none; }
 .news-item-body { margin-left: 240px; }
 .news-item h3 { margin: 0 0 8px; font-size: 18px; line-height: 1.45; font-weight: 700; }
 .news-item h3 a { color: #1f2a36; }
@@ -174,10 +179,18 @@ p { margin: 0 0 14px; }
 .news-empty { padding: 48px 0; text-align: center; color: #9aa4b2; }
 .filter-note { margin: 0 0 8px; font-size: 13px; color: #6b7686; }
 
-/* 图片占位（无封面时）：虚线灰块 + 说明文字 */
-.ph-img { display: block; height: 100%; padding-top: 56px; text-align: center; color: #9aa4b2; font-size: 12px; line-height: 1.6; letter-spacing: 1px; background: #f8fafc; }
-.ph-note { display: block; padding: 54px 16px 0; color: #9aa4b2; font-size: 12px; line-height: 1.6; text-align: center; }
-.feature-media .ph-img { padding-top: 104px; }
+/* 图片占位（无封面时）：一句说明文字。
+   位置只由父框决定，**不写死任何上内边距**：先贴到框高的 50%（top:50%，跟着
+   父框的实际高度走），再回退半个行盒（margin-top:-0.8em，行盒 1.6em = 19px），
+   文字中心就落在框的中线上。父框只要 position:relative + 一个确定的高度，
+   框以后改尺寸也不用重算数字（以前是三处硬编码：.ph-img 56px、
+   .news-item .thumb .ph-img 84px、.exhibit-media .ph-img 78px）。
+   宽度用 width:100% 而不是 left:0 + right:0 —— IE6 对「左右同时定位、宽度 auto」
+   的绝对定位块是收缩到内容宽再贴左边，文字会跑到框的左边缘。
+   CSS 2.1 没有真正的垂直居中；两行以上的长文案仍会略偏上，可接受。 */
+.ph-img { display: block; position: absolute; left: 0; width: 100%; top: 50%; height: 1.6em; margin-top: -0.8em; padding: 0; text-align: center; color: #9aa4b2; font-size: 12px; line-height: 1.6; letter-spacing: 1px; background: none; }
+/* 格式不支持时的说明文案（比占位长，可能折行）：上下对称留白，不假设框高。 */
+.ph-note { display: block; padding: 40px 16px; color: #9aa4b2; font-size: 12px; line-height: 1.6; text-align: center; }
 
 /* 分页 */
 .pager { margin: 28px 0 0; text-align: center; }
@@ -216,10 +229,11 @@ p { margin: 0 0 14px; }
 .btn-mini:hover { background: #ecf5fe; }
 
 /* ---------- 详情：正文 72%（内文限宽 760px）+ 侧栏 23% ---------- */
-.detail-layout { padding: 28px 0 8px; overflow: hidden; }
+.detail-layout { padding: 0 0 8px; overflow: hidden; }
 .article-col { float: left; width: 72%; }
 .detail-side { float: right; width: 23%; }
-.detail-crumb { margin: 0 0 16px; font-size: 13px; color: #6b7686; }
+
+.detail-crumb { margin: 28px 0 16px; font-size: 13px; color: #6b7686; }
 
 .detail-article {
   max-width: 760px; padding: 28px 32px; background: #ffffff;
@@ -232,7 +246,25 @@ p { margin: 0 0 14px; }
 .article-meta .date { font-family: Consolas, "Courier New", monospace; }
 
 .article-hero { margin: 0 0 24px; padding: 0; background: #f1f5f9; border: 1px solid #e2e8ef; text-align: center; }
-.article-hero img { display: block; max-width: 100%; margin: 0 auto; }
+/* 图片缩放只有一条通道：基础层的子选择器。
+   html>body 是 CSS 2.1 子选择器：IE7/8 与现代浏览器都认，IE6 不认、会把整条规则丢掉
+   （IE6 仍只按 <img> 的 width/height 属性排版，见文件末尾 IE6 一节）。
+   以前这四条藏在 @media only screen 里：IE7/8 既不认媒体查询、也不认 IE6 的 * html，
+   展品封面就按 520px 属性画进 300 多像素的卡里被 overflow 裁掉，正文图在 1024 窗下穿出栏框。 */
+html>body .article-hero img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+html>body .prose img { display: block; max-width: 100%; height: auto; margin: 16px 0; }
+html>body .exhibit-media img { width: auto; height: auto; max-width: 100%; max-height: 180px; vertical-align: middle; }
+html>body .media-box img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+
+/* IE8 的 width 补丁（@media \0screen 只有 IE8 会解析；IE6/7 不认媒体查询，IE9+ 也丢弃）：
+   IE8 会把 <img> 的 height 属性当成最终高度——max-width 把宽缩了、height:auto
+   却没重算比例，图被横向压扁（真机：800×600 的图排成 322×525）。补 width:auto
+   后它才按原图比例重算。展品封面本来就带 width:auto，无需重复。 */
+@media \0screen {
+  html>body .article-hero img,
+  html>body .prose img,
+  html>body .media-box img { width: auto; }
+}
 
 /* 正文（对齐主站 .prose：17px/1.85、h2 24、引用块浅蓝底） */
 .prose { font-size: 17px; line-height: 1.85; color: #1f2a36; }
@@ -244,7 +276,6 @@ p { margin: 0 0 14px; }
 .prose li { margin: 0 0 8px; }
 .prose blockquote { margin: 24px 0; padding: 14px 20px; background: #ecf5fe; border-left: 4px solid #3da5f3; color: #052b56; }
 .prose blockquote p:last-child { margin-bottom: 0; }
-.prose img { display: block; max-width: 100%; margin: 16px 0; }
 /* IE8 把 <figure>/<figcaption> 当未知元素（caniuse html5semantic：IE8 是 partial，
    缺的只是默认 display），不显式给块级，图注会挤到图片右边。现代浏览器本来就是块级。 */
 .prose figure { display: block; margin: 20px 0; }
@@ -274,19 +305,6 @@ p { margin: 0 0 14px; }
 .rel-item h5 a:hover { color: #0c63b4; text-decoration: none; }
 .rdate { font-size: 12px; color: #9aa4b2; font-family: Consolas, "Courier New", monospace; }
 
-/* 底部三栏推荐：31% × 3 + 3.5% × 2 = 100% */
-.related-block { padding: 8px 0 56px; }
-.related-grid { margin-top: 20px; overflow: hidden; }
-.rel-card { float: left; width: 31%; margin-right: 3.5%; background: #ffffff; border: 1px solid #e2e8ef; }
-.rel-card.last { margin-right: 0; }
-.rel-media { height: 150px; overflow: hidden; background: #eef2f7; text-align: center; line-height: 150px; }
-.rel-media img { width: auto; height: auto; max-width: 100%; max-height: 150px; vertical-align: middle; }
-.rel-body { padding: 14px 16px 18px; }
-.rel-body .date { font-size: 12px; color: #9aa4b2; font-family: Consolas, "Courier New", monospace; }
-.rel-body h3 { margin: 8px 0 0; font-size: 15px; line-height: 1.45; }
-.rel-body h3 a { color: #1f2a36; }
-.rel-body h3 a:hover { color: #0c63b4; text-decoration: none; }
-
 .article-plain { max-width: 760px; }
 
 /* ==================== PR3：活动 / 教程 ==================== */
@@ -313,8 +331,10 @@ p { margin: 0 0 14px; }
   font-size: 14px; color: #6b7686;
 }
 .type-tab:hover { color: #0c63b4; text-decoration: none; background: #f8fafc; }
-.type-tab.active { background: #0756a2; border-color: #0756a2; color: #ffffff; font-weight: 700; }
-.type-tab.active:hover { color: #ffffff; }
+/* IE6 把 :hover 的优先级算高了：选中项只写 .type-tab.active 时，鼠标划过仍会被上面那条
+   的浅底盖住，蓝底变白。把 :hover 一起写进这条（特异性 0,3,0）才压得住，
+   IE8 及现代浏览器结果不变。 */
+.type-tab.active, .type-tab.active:hover { background: #0756a2; border-color: #0756a2; color: #ffffff; font-weight: 700; }
 
 /* ---------- 活动卡片（主站 .prop-card：标题 + 一行徽章，整卡可点） ---------- */
 .prop-card { padding: 18px 20px; border: 1px solid #e2e8ef; border-top: 0; background: #ffffff; }
@@ -355,26 +375,17 @@ p { margin: 0 0 14px; }
 .exhibit-grid { margin-top: 4px; overflow: hidden; }
 .exhibit-card { float: left; width: 48.5%; margin: 0 3% 18px 0; background: #ffffff; border: 1px solid #e2e8ef; }
 .exhibit-card.last { margin-right: 0; }
-.exhibit-media { height: 180px; overflow: hidden; background: #eef2f7; border-bottom: 1px solid #e2e8ef; text-align: center; line-height: 180px; }
-.exhibit-media img { width: auto; height: auto; max-width: 100%; max-height: 180px; vertical-align: middle; }
-.exhibit-media .ph-img { padding-top: 78px; }
+.exhibit-media { position: relative; height: 180px; overflow: hidden; background: #eef2f7; border-bottom: 1px solid #e2e8ef; text-align: center; line-height: 180px; }
+/* 展品框里只有一张图时，行盒高度要有一个显式参照：只给 line-height 时，
+   部分内核不会为纯替换元素生成 180px 的 strut，小图会贴顶（真机截图）。
+   零宽 :before 当标尺；IE8+ 与现代浏览器都认，IE6/7 不认 :before
+   （IE6 本来就按图片高度撑框，不需要）。 */
+html>body .exhibit-media:before {
+  content: ""; display: inline-block; width: 0; height: 180px; vertical-align: middle;
+}
 .exhibit-body { padding: 12px 14px 14px; }
 .exhibit-body h4 { margin: 0 0 6px; font-size: 15px; line-height: 1.45; font-weight: 600; color: #1f2a36; }
 .exhibit-votes { font-size: 12px; color: #9aa4b2; font-family: Consolas, "Courier New", monospace; }
-
-/* ---------- 教程卡片网格：31.3% × 3 + 3% × 2 = 100% ---------- */
-.tgrid { margin: 0 -1.5%; overflow: hidden; }
-.tcard { float: left; width: 30.3%; margin: 0 1.5% 22px; background: #ffffff; border: 1px solid #e2e8ef; }
-.tcard-cover { height: 170px; overflow: hidden; background: #eef2f7; border-bottom: 1px solid #e2e8ef; text-align: center; line-height: 170px; }
-.tcard-cover img { width: auto; height: auto; max-width: 100%; max-height: 170px; vertical-align: middle; }
-.tcard-ph { display: block; padding-top: 62px; font-size: 34px; color: #9aa4b2; }
-.tcard-body { padding: 14px 16px 16px; }
-.tcard-body h3 { margin: 0 0 10px; font-size: 15px; line-height: 1.45; font-weight: 700; }
-.tcard-body h3 a { color: #1f2a36; }
-.tcard-body h3 a:hover { color: #0c63b4; text-decoration: none; }
-.tcard-foot { font-size: 12px; color: #9aa4b2; }
-.tcard-foot .badge { margin-right: 6px; }
-.tnum { font-family: Consolas, "Courier New", monospace; margin-right: 10px; }
 
 /* ---------- 教程详情：主栏 72% + 侧栏 23% ---------- */
 .tutorial-layout { overflow: hidden; }
@@ -384,7 +395,6 @@ p { margin: 0 0 14px; }
   padding: 0; background: #eef2f7; border: 1px solid #e2e8ef;
   text-align: center; overflow: hidden;
 }
-.media-box img { display: block; max-width: 100%; margin: 0 auto; }
 .media-ph { display: block; padding: 70px 0; font-size: 16px; color: #6b7686; }
 .media-note { margin: 12px 0 0; font-size: 13px; line-height: 1.7; color: #6b7686; }
 .media-actions { margin: 16px 0 0; }
@@ -458,8 +468,7 @@ p { margin: 0 0 14px; }
   /* ---------- 头条卡：图在上、字在下，作者行不再绝对定位 ---------- */
   .feature-media { float: none; width: 100%; height: auto; line-height: normal; }
   .feature-media img { width: 100%; height: auto; max-height: none; }
-  .feature-media .ph-img { padding-top: 40px; }
-  .feature-body { float: none; width: 100%; min-height: 0; }
+  .feature-body { margin-left: 0; min-height: 0; }
   .feature-inner { padding: 16px 16px 0; }
   .feature-body h2 { font-size: 19px; }
   .feature-meta { position: static; left: auto; right: auto; bottom: auto; margin: 0; padding: 0 16px 16px; }
@@ -469,10 +478,13 @@ p { margin: 0 0 14px; }
   .news-item .thumb img { width: 100%; height: auto; max-height: none; }
   .news-item-body { margin-left: 0; }
   .news-item h3 { font-size: 17px; }
-  .ph-img { padding-top: 34px; }
+  /* 窄屏里图片框不再定高（height:auto），绝对定位的占位文字会把父框压成 0 高，
+     所以回到普通流：上下留白代替「框高中线」。 */
+  .ph-img { position: static; height: auto; margin-top: 0; padding: 34px 0; }
 
   /* ---------- 详情正文 ---------- */
-  .detail-layout { padding: 20px 0 8px; }
+  .detail-layout { padding: 0 0 8px; }
+  .detail-crumb { margin: 16px 0 12px; }
   .detail-article { max-width: none; padding: 20px 16px; }
   .detail-article h1 { font-size: 24px; }
   .detail-h2 { font-size: 22px; }
@@ -483,26 +495,14 @@ p { margin: 0 0 14px; }
   /* 表格横向撑不下时允许单独滚动，别把整页顶宽 */
   .prose table, .article table, .opt-table { display: block; overflow-x: auto; }
 
-  /* ---------- 底部三栏推荐：竖排 ---------- */
-  .rel-card { float: none; width: 100%; margin: 0 0 16px; }
-  .rel-media { height: auto; line-height: normal; }
-  .rel-media img { width: 100%; height: auto; max-height: none; }
-
   /* ---------- 活动：类型切换与卡片 ---------- */
   .type-tab { padding: 8px 12px; font-size: 13px; }
   .prop-card { padding: 16px; }
   .pc-right { float: none; display: block; margin: 4px 0 0; }
   .exhibit-card { float: none; width: 100%; margin: 0 0 16px; }
   .exhibit-media { height: auto; line-height: normal; }
-  .exhibit-media img { width: 100%; max-height: none; }
-  .exhibit-media .ph-img { padding-top: 42px; }
+  html>body .exhibit-media img { width: 100%; height: auto; max-height: none; }
 
-  /* ---------- 教程：三栏网格改单列 ---------- */
-  .tgrid { margin: 0; }
-  .tcard { float: none; width: 100%; margin: 0 0 16px; }
-  .tcard-cover { height: auto; line-height: normal; }
-  .tcard-cover img { width: 100%; max-height: none; }
-  .tcard-ph { padding: 34px 0; }
   .media-ph { padding: 44px 0; }
 
   /* ---------- 其它 ---------- */
@@ -523,3 +523,110 @@ p { margin: 0 0 14px; }
   .type-tab { padding: 7px 9px; }
   .about-nav li { width: 100%; }
 }
+
+/* ==================== 测试环境标识（与主站 TestEnvBanner / AppShell 页脚对齐） ====================
+   CSP 是 style-src 'self'，横幅只能用 class，不能内联 style；
+   IE8 没有圆角，用实色底 + 1px 边框代替主站的圆角胶囊。 */
+.test-banner { padding: 7px 16px; background: #fdf0cf; border-bottom: 1px solid #e8c07a; font-size: 12px; line-height: 1.6; color: #4a3800; text-align: center; }
+.test-badge { display: inline-block; margin: 0 6px 0 0; padding: 1px 7px; background: #e8a33d; color: #2b1d00; font-size: 11px; font-weight: 700; letter-spacing: 1px; }
+.test-banner-link { margin: 0 0 0 8px; color: #7a4a00; }
+.test-banner-link:hover { color: #4a2c00; }
+
+.footer-meta { margin: 12px 0 0; padding: 0; font-size: 12px; color: #8fa8c0; }
+.footer-test-env { display: inline-block; margin: 0 8px 0 0; padding: 1px 8px; border: 1px dashed #4d7ea8; color: #b3d9fb; font-size: 11px; }
+.footer-test-env:hover { border-color: #86b6dd; text-decoration: none; }
+.footer-version { display: inline-block; margin: 0 8px 0 0; padding: 1px 8px; border: 1px solid #2f5c8a; color: #cfe4f5; font-family: Consolas, "Courier New", monospace; font-size: 11px; }
+.footer-changelog { font-size: 11px; color: #b3d9fb; }
+
+/* 更新日志页 */
+.plain-list { margin: 0 0 16px; padding: 0 0 0 22px; }
+.plain-list li { margin: 0 0 6px; line-height: 1.7; }
+
+/* ==================== IE6 象征性兼容 ====================
+   * html 是最经典的星号 hack：只有 IE6/IE5.5 认这条前缀，IE7 起整条忽略，
+   所以这一节可以放心追加，不会改动 IE7+ 的任何取值。
+   依据见 legacy/README.md 的「IE6/7」核对表（微软官方 CSS 兼容表 cc351024 的列值）：
+   IE6 缺 max/min-width/height（全 No，IE7 起才有）、overflow-x/y（Partial）、
+   display（inline-block 只对原生 inline 元素生效）、position:fixed；
+   而 word-wrap、float、clear、line-height、背景图从 IE5.5 起就是 Yes —— 能修的不需要 hack。
+
+   只补「不补就读不下去」的八处，不追求像素一致：
+   1. 长 URL / 无空格串把版心撑宽（正文、页脚、卡片说明都可能有）；
+   2. min-height 失效 → 首页头条右栏塌到内容高度，absolute 的作者行会压住正文；
+   3. float + margin-left 在 IE6 上翻倍 → 搜索框和按钮挤在一起；
+   4. 展品封面「定高图框 + max-height」失效 → 图片按原尺寸撑开、被
+      overflow:hidden 裁成左上角一块。封面改由服务端预缩到 520
+      （queries.CARD_MAX_WIDTH），展品卡在 IE6 里退成 520px 定宽单列（见下），
+      图只按属性画。
+   5. 头条 480×240 与列表缩略图 220×140 不能再靠 max-width/max-height 约束：
+      IE6 两个属性都不认。这两处的图改由服务端按框的像素裁好（cover：等比盖满后
+      从中心裁掉多余，见 legacy/images.py 的 crop_url），页面只把宽高定死，
+      于是现代浏览器和 IE6 拿到的是同一张图、同一个构图，页面侧不需要任何 hack。
+      服务端裁不了时（SVG 等）退回原图按框宽铺满、从顶上裁掉超出部分。
+   6. 正文与头图没有「最大宽度」可用：1600px 的截图会把整个版面撑出横向滚动条。
+      改由服务端预缩（CONTENT_MAX_WIDTH = 700）并写死 width/height 属性；
+      IE6 里这两处一条 CSS 尺寸都不给——给 width:100% 或 height:auto 都会纵向拉长。
+   7. overflow:hidden 在 IE6 上不是 hasLayout 触发条件（IE7 才加进触发清单），
+      所以全站靠它清浮动的容器在 IE6 里一条都没生效：float 直接逃出父框、在行内
+      横向累积——新闻列表会一条比一条右移成阶梯状，首页「社团概览」的键值行也会
+      塌成 0 高、把下面的「查看关于页全文」顶到行里。给这些容器补 height: 1%
+      （IE6 里 height 兼作 min-height，父高 auto 时按 auto 解析，不会压扁）。
+   8. 头条卡以前是「50% + 50% 两条浮动」：IE6 取整后超出 100%，右栏被挤到图片
+      下方，absolute 的作者行随之错位、压住摘要。现在媒体框是定死 480px 的浮动，
+      正文是普通块 + margin-left: 480px，不依赖百分比，两种内核结果一致。
+   维护底线：这一节只能用 CSS 2.1 + 上表 IE6 = Yes 的属性，LegacyCssCompatTest 会拦。 */
+body { word-wrap: break-word; }
+* html .feature-body { height: 240px; }
+* html .btn-mini { margin-left: 4px; font-family: "PingFang SC", "Microsoft YaHei", Arial, sans-serif; }
+/* 定框封面（第 5 条）：服务端已按 2 倍像素裁好（440×280 / 960×480），这里把宽高都写死，
+   不再留 height: auto —— IE6 在图片尺寸未知时先拿行高/容器高去摆，图片解码完又不重排，
+   表现就是「第一次进来是扁的、点进详情再回来才正常」。宽高与裁切比例一致，不会变形。 */
+* html .news-item .thumb img { width: 220px; height: 140px; }
+* html .feature-media img { width: 480px; height: 240px; }
+/* 正文图在 IE6 里没有 CSS 尺寸（见下），但内联图会跟着前面的文字占同一行：
+   图前后都有文字时，图片被挤到行尾，看起来「歪」到右边。display: block 让它
+   单独占一行，仍然一条尺寸都不给。 */
+* html .prose img { display: block; margin: 16px 0; }
+/*
+ * 正文图 / 头图在 IE6 里一条 CSS 尺寸都不给（旧规则是 width: 100%; height: auto，
+ * 会把图纵向拉长）：服务端已经把图缩到栏宽以内，并把真实像素写进 <img> 的
+ * width/height 属性，浏览器按属性比例画就是对的。
+ *//* 卡片封面同理：图已由服务端按卡片宽度预缩、真实像素写进属性，这里把卡片退成
+   定宽单列，图片一条尺寸都不给（百分比宽会让高度停在属性值上 = 纵向拉长）。 */
+* html .exhibit-card,
+* html .media-box { float: none; width: 520px; margin: 0 0 16px; }
+* html .exhibit-media { height: 1%; line-height: 1.6; }
+/* 占位文字（无封面时）：这几个框在 IE6 里已经是 auto 高，绝对定位的 50%/-0.8em
+   会算到 0 高度的框上、跑到卡框外面去。改成普通块 + 上下内边距，框高由它撑。
+   注意不能动 .feature-media / .news-item .thumb 的占位：那两个框高度是定死的。 */
+* html .exhibit-media .ph-img { position: static; display: block; width: auto; height: auto; margin: 0; padding: 44px 12px; }
+/* 封面 <img> 在这儿一条声明都不能有：现代与 IE7/8 的缩放规则挂在基础层
+   html>body 上（IE6 不认子选择器，整条丢弃），IE6 只剩下 width/height 属性，
+   按属性比例画就是对的；再补 width:auto / height:auto 反而会把图撑成自然尺寸、
+   把卡片挤变形。 */
+/* 清浮动的容器：overflow:hidden 在 IE6 里不触发 hasLayout，float 会逃出父框。
+   height: 1% 是 IE6 的 hasLayout 开关（父高 auto 时解析成 auto，元素仍按内容高）；
+   .topbar-inner 自己有 64px 定高、本来就有 hasLayout，别覆盖。 */
+* html .home-grid,
+* html .stat-row,
+* html .footer-inner,
+* html .news-layout,
+* html .feature,
+* html .news-item,
+* html .hot-list li,
+* html .tag-cloud,
+* html .search,
+* html .detail-layout,
+* html .meta-row,
+* html .type-tabs,
+* html .pc-meta,
+* html .when-row,
+* html .exhibit-grid,
+* html .tutorial-layout,
+* html .about-layout,
+* html .article pre,
+* html .prose pre,
+* html .media-box { height: 1%; }
+/* 头条卡（见第 8 条）：媒体框是定死 480px 的浮动，正文是普通块 + margin-left 跟进，
+   不依赖百分比，两种内核结果一致；框里的图由上面的两条规则钉死宽高。 */
+

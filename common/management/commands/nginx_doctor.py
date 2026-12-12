@@ -23,12 +23,18 @@ from common.policy import get_policy
 #: 严格大于策略值即合规；超出这么多倍提醒「兜底过宽」（可能是历史遗留 600M）。
 _OVERSHOOT_WARN_FACTOR = 4
 
-#: `/media/` 必须带的三个头（`always` 保证 4xx/5xx 也带上）。
+#: `/media/` 必须带的四个头（`always` 保证 4xx/5xx 也带上）。
+#: Referrer-Policy 是 #439 补的：不发 Referer，URL 就不会漏进第三方日志。
 _MEDIA_REQUIRED_HEADERS = (
     "X-Content-Type-Options",
     "X-Frame-Options",
     "Content-Security-Policy",
+    "Referrer-Policy",
 )
+
+#: `/media/attachments/` 块（存在时）必须满足的附件鉴权口径（#437 / #439）：
+#: internal 挡住外部直链，Cache-Control 必须 no-store 才能撤权即失效。
+_ATTACHMENT_BLOCK = "location /media/attachments/"
 
 _UNIT = {"": 1, "k": 1024, "m": 1024 ** 2, "g": 1024 ** 3}
 _SIZE_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*([kKmMgG]?)$")
@@ -87,6 +93,26 @@ def missing_media_headers(config_text: str) -> list[str]:
     ]
 
 
+def attachment_block_problems(config_text: str) -> list[str]:
+    """``/media/attachments/`` 块是否符合附件鉴权口径（#437 / #439）。
+
+    没有该块返回空——老配置还没升级时不该把部署判死，由升级流程负责。
+    有块但缺 ``internal`` / ``no-store`` 则报错：那等于漏洞仍然开着。
+    """
+    blocks = list(iter_blocks(config_text, _ATTACHMENT_BLOCK))
+    if not blocks:
+        return []
+    body = "\n".join(blocks)
+    problems = []
+    if not re.search(r"\binternal\s*;", body):
+        problems.append("缺 internal（外部仍可直链读取 /media/attachments/）")
+    if not re.search(r"Cache-Control\s+\"[^\"]*no-store", body):
+        problems.append("Cache-Control 缺 no-store（附件会被共享缓存留存，撤权后仍可读）")
+    if not re.search(r"add_header\s+Referrer-Policy\b", body):
+        problems.append("缺 Referrer-Policy（URL 会随 Referer 外泄）")
+    return problems
+
+
 def load_nginx_config(path: str | None) -> str:
     """读配置：给定文件就读文件，否则跑 ``nginx -T``（需 root 或免密 sudo）。"""
     if path:
@@ -142,6 +168,7 @@ class Command(BaseCommand):
         config = load_nginx_config(options["nginx_conf"])
         sizes = body_size_directives(config)
         missing = missing_media_headers(config)
+        attachment_problems = attachment_block_problems(config)
 
         problems: list[str] = []
         warnings: list[str] = []
@@ -171,6 +198,10 @@ class Command(BaseCommand):
                 "/media/ 的 location 缺安全头：" + "、".join(missing)
                 + "（直出的上传文件因此可被嗅探类型 / 被第三方页面内嵌）"
             )
+        if attachment_problems:
+            problems.append(
+                "/media/attachments/ 的附件鉴权口径不完整：" + "；".join(attachment_problems)
+            )
 
         payload = {
             "ok": not problems,
@@ -178,6 +209,7 @@ class Command(BaseCommand):
             "required_source": source,
             "client_max_body_sizes": sizes,
             "missing_media_headers": missing,
+            "attachment_block_problems": attachment_problems,
             "problems": problems,
             "warnings": warnings,
         }

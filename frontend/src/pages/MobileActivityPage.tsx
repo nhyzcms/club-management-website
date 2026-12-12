@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { api } from "../api/client";
 import { activityApi } from "../api/activities";
 import type { ActivityListItem } from "../types/activities";
 import { ACTIVITY_TYPE_META, ACTIVITY_STATUS_LABELS } from "../types/activities";
+import { ICONS } from "../components/icons";
 import MobileTabBar from "../components/MobileTabBar";
 import "../styles/mobile.css";
 
@@ -15,9 +17,15 @@ function fmtDate(iso: string | null): string {
 export default function MobileActivityPage() {
   const [items, setItems] = useState<ActivityListItem[]>([]);
   const [loaded, setLoaded] = useState(false);
+  // 发起活动：登录后即可见（与桌面 /#/activity 一致）；账号是否已认证由后端
+  // create 的 IsVerified 把关，未认证提交会收到明确的 403 文案。
+  const [canCreate, setCanCreate] = useState(false);
 
   useEffect(() => {
     document.title = "活动 · 南汇一中传媒社";
+    api.me()
+      .then(() => setCanCreate(true))
+      .catch(() => {});
     activityApi
       .list()
       .then((d) => setItems(d.results))
@@ -29,6 +37,12 @@ export default function MobileActivityPage() {
     <div className="m-app">
       <header className="m-topbar">
         <div className="m-brand">活动</div>
+        {canCreate && (
+          <Link className="m-topbar-action" to="/m/activity/new">
+            {ICONS.plus}
+            发起活动
+          </Link>
+        )}
       </header>
 
       <div className="m-cards" style={{ marginTop: 14 }}>

@@ -1,22 +1,27 @@
 """跑操点歌 · 定向测试（配额 / 去重 / 轮换 / 广播 / AI 策略 / 权限）。"""
 from __future__ import annotations
 
+import io
 from datetime import timedelta
 from unittest import mock
 
 from django.contrib.auth.models import Permission, User
 from django.db import IntegrityError, transaction
-from django.test import TestCase
+from django.test import Client, TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.models import Verification
 from accounts.test_helpers import grant_verification
 from accounts.testing import make_profile
+from messaging.models import Notification
 
-from . import ai, draw, lifecycle, services
+from . import ai, draw, lifecycle, report, services
 from .links import LinkError, normalize_artist, normalize_title, parse_song_url
+from .metadata import MetadataResult, TrackMetadata
 from .models import (
+    SongAIConfig,
+    SongAuditLog,
     SongClass,
     SongDraw,
     SongGrade,
@@ -24,6 +29,7 @@ from .models import (
     SongSeason,
     SongStudent,
     SongSubmission,
+    SongWeek,
 )
 
 
@@ -429,3 +435,440 @@ class PermissionTests(SongFixture):
         self.client.force_authenticate(user=self.broadcaster)
         resp = self.client.get("/events/song/broadcast/today/")
         self.assertEqual(resp.status_code, 200)
+
+    def test_portal_marks_teacher_for_admin_entry(self):
+        self.client.force_authenticate(user=self.teacher)
+        resp = self.client.get("/events/song/portal/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.data["is_admin"])
+        self.assertTrue(resp.data["can_broadcast"])
+
+    def test_portal_marks_broadcaster(self):
+        self.client.force_authenticate(user=self.broadcaster)
+        resp = self.client.get("/events/song/portal/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.data["is_admin"])
+        self.assertTrue(resp.data["can_broadcast"])
+
+    def test_portal_hides_admin_entry_from_students_and_guests(self):
+        self.client.force_authenticate(user=self.student_user)
+        resp = self.client.get("/events/song/portal/")
+        self.assertFalse(resp.data["is_admin"])
+        self.assertFalse(resp.data["can_broadcast"])
+
+        guest = APIClient()
+        resp = guest.get("/events/song/portal/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.data["is_admin"])
+        self.assertFalse(resp.data["can_broadcast"])
+
+
+class MetadataCrossCheckTests(SongFixture):
+    """平台元数据 × 学生填写：交叉验证只在成功抓到元数据时生效。"""
+
+    def setUp(self):
+        super().setUp()
+        services.set_profile(
+            self.season, self.student_user,
+            real_name="张三", grade_key="g6", class_name="1班",
+        )
+
+    @mock.patch("events.modules.songrequest.ai.queue_review", return_value="")
+    @mock.patch("events.modules.songrequest.services.metadata_module.fetch_metadata")
+    def test_matching_metadata_creates_submission(self, fetch, _queue):
+        fetch.return_value = MetadataResult(
+            TrackMetadata(
+                platform="netease", title="晴天 (Live)", artist="周杰伦",
+                album="叶惠美", duration_ms=269000,
+            ),
+            "",
+        )
+        submission = services.create_submission(
+            self.season, self.student_user,
+            title="晴天", artist="周杰伦",
+            url="https://music.163.com/song?id=186016",
+        )
+        # 平台从链接识别，前端不再传 platform。
+        self.assertEqual(submission.platform, "netease")
+        self.assertEqual(submission.meta_snapshot["status"], "matched")
+        self.assertEqual(submission.meta_snapshot["album"], "叶惠美")
+        self.assertEqual(submission.meta_snapshot["artist"], "周杰伦")
+
+    @mock.patch("events.modules.songrequest.ai.queue_review", return_value="")
+    @mock.patch("events.modules.songrequest.services.metadata_module.fetch_metadata")
+    def test_mismatched_metadata_blocks_and_returns_fetched(self, fetch, _queue):
+        fetch.return_value = MetadataResult(
+            TrackMetadata(platform="netease", title="晴天", artist="周杰伦"), "",
+        )
+        with self.assertRaises(services.MetadataMismatch) as ctx:
+            services.create_submission(
+                self.season, self.student_user,
+                title="七里香", artist="周杰伦",
+                url="https://music.163.com/song?id=186016",
+            )
+        self.assertEqual(ctx.exception.fetched, {"title": "晴天", "artist": "周杰伦"})
+        self.assertIn("晴天", str(ctx.exception))
+        self.assertEqual(SongSubmission.objects.filter(season=self.season).count(), 0)
+        student = SongStudent.objects.get(season=self.season, user=self.student_user)
+        self.assertEqual(student.submit_count, 0)
+
+    @mock.patch("events.modules.songrequest.ai.queue_review", return_value="")
+    @mock.patch("events.modules.songrequest.services.metadata_module.fetch_metadata")
+    def test_unavailable_metadata_does_not_block(self, fetch, _queue):
+        fetch.return_value = MetadataResult(None, "酷狗单曲接口需要登录态，暂时只能按你填写的信息校验")
+        submission = services.create_submission(
+            self.season, self.student_user,
+            title="晴天", artist="周杰伦",
+            url="https://www.kugou.com/mixsong/abcdef1234567890.html",
+        )
+        self.assertEqual(submission.platform, "kugou")
+        self.assertEqual(submission.meta_snapshot["status"], "unavailable")
+        self.assertIn("酷狗", submission.meta_snapshot["reason"])
+
+    @mock.patch("events.modules.songrequest.ai.queue_review", return_value="")
+    def test_dedupe_uses_normalized_metadata_across_platforms(self, _queue):
+        other = self.make_student("李四", self.grades[0], self.grades[0].classes.first())
+        self.make_submission(
+            other, title="晴天 (Live)", artist="周杰伦 / 方文山",
+            status=SongSubmission.STATUS_APPROVED,
+        )
+        with self.assertRaises(services.SubmissionError) as ctx:
+            services.create_submission(
+                self.season, self.student_user,
+                title="晴天", artist="方文山、周杰伦",
+                url="https://y.qq.com/n/ryqq/songDetail/003abcDEF",
+            )
+        self.assertIn("待播池", str(ctx.exception))
+
+
+class MetadataAPITests(SongFixture):
+    """链接预览 / 已知曲目索引端点。"""
+
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.student_user)
+        services.set_profile(
+            self.season, self.student_user,
+            real_name="张三", grade_key="g6", class_name="1班",
+        )
+
+    @mock.patch("events.modules.songrequest.views.metadata_mod.fetch_metadata")
+    def test_preview_returns_platform_and_metadata(self, fetch):
+        fetch.return_value = MetadataResult(
+            TrackMetadata(platform="netease", title="晴天", artist="周杰伦", album="叶惠美"), "",
+        )
+        resp = self.client.post(
+            "/events/song/metadata/",
+            {"url": "https://music.163.com/song?id=186016"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["platform"], "netease")
+        self.assertEqual(resp.data["metadata"]["title"], "晴天")
+        self.assertEqual(resp.data["canonical_url"], "https://music.163.com/song?id=186016")
+
+    def test_preview_rejects_playlist_link(self):
+        resp = self.client.post(
+            "/events/song/metadata/",
+            {"url": "https://music.163.com/playlist?id=123"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    @mock.patch("events.modules.songrequest.views.metadata_mod.fetch_metadata")
+    def test_submit_mismatch_returns_fetched_metadata(self, fetch):
+        fetch.return_value = MetadataResult(
+            TrackMetadata(platform="netease", title="晴天", artist="周杰伦"), "",
+        )
+        resp = self.client.post(
+            "/events/song/submissions/",
+            {
+                "title": "七里香", "artist": "周杰伦",
+                "url": "https://music.163.com/song?id=186016",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.data["code"], "metadata_mismatch")
+        self.assertEqual(resp.data["fetched"]["title"], "晴天")
+        self.assertFalse(SongSubmission.objects.filter(season=self.season).exists())
+
+    @mock.patch("events.modules.songrequest.ai.queue_review", return_value="")
+    def test_track_index_lists_active_and_recent_only(self, _queue):
+        grade = self.grades[0]
+        klass = grade.classes.first()
+        active_student = self.make_student("活跃", grade, klass)
+        self.make_submission(active_student, title="晴天", artist="周杰伦")
+        recent_student = self.make_student("近期", grade, klass)
+        self.make_submission(
+            recent_student, title="七里香", artist="周杰伦",
+            status=SongSubmission.STATUS_PLAYED,
+            played_at=timezone.now() - timedelta(days=10),
+        )
+        old_student = self.make_student("久远", grade, klass)
+        self.make_submission(
+            old_student, title="夜曲", artist="周杰伦",
+            status=SongSubmission.STATUS_PLAYED,
+            played_at=timezone.now() - timedelta(days=45),
+        )
+        rejected_student = self.make_student("拒绝", grade, klass)
+        self.make_submission(
+            rejected_student, title="退后", artist="周杰伦",
+            status=SongSubmission.STATUS_REJECTED,
+        )
+
+        resp = self.client.get("/events/song/tracks/")
+        self.assertEqual(resp.status_code, 200)
+        titles = {row["title"] for row in resp.data["results"]}
+        self.assertEqual(titles, {"晴天", "七里香"})
+
+
+class WeekReportTests(SongFixture):
+    """一周结束后的入选名单：通知管理员 + 幂等 + 管理端读取。"""
+
+    def setUp(self):
+        super().setUp()
+        self.grade = self.grades[0]
+        self.klass = self.grade.classes.order_by("sort").first()
+        self.student = self.make_student("甲", self.grade, self.klass)
+        self.sub = self.make_submission(self.student, title="晴天", artist="周杰伦")
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.teacher)
+
+    def _finished_week(self) -> SongWeek:
+        week = draw.ensure_week(self.season, self.today - timedelta(days=7))
+        row = SongDraw.objects.get(week=week, grade=self.grade)
+        row.submission = self.sub
+        row.status = SongDraw.STATUS_SCHEDULED
+        row.scheduled_date = self.today - timedelta(days=7)
+        row.save(update_fields=["submission", "status", "scheduled_date"])
+        return week
+
+    def test_finalize_sends_once_and_is_idempotent(self):
+        week = self._finished_week()
+        sent = report.finalize_finished_weeks(self.season, today=self.today)
+        self.assertEqual(len(sent), 1)
+        week.refresh_from_db()
+        self.assertIsNotNone(week.report_sent_at)
+        self.assertEqual(sent[0]["counts"]["selected"], 1)
+        self.assertEqual(sent[0]["rows"][0]["title"], "晴天")
+
+        notifications = Notification.objects.filter(
+            recipient=self.teacher, category="songrequest", event="week_report",
+        )
+        self.assertEqual(notifications.count(), 1)
+
+        # 再跑一次：不发通知、不重复发名单。
+        again = report.finalize_finished_weeks(self.season, today=self.today)
+        self.assertEqual(again, [])
+        self.assertEqual(notifications.count(), 1)
+
+    def test_current_week_is_not_reported(self):
+        draw.ensure_week(self.season, self.today)
+        sent = report.finalize_finished_weeks(self.season, today=self.today)
+        self.assertEqual(sent, [])
+
+    def test_admin_report_endpoint_returns_latest(self):
+        self._finished_week()
+        resp = self.client.get("/events/song/admin/report/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["report"]["counts"]["selected"], 1)
+        self.assertEqual(resp.data["report"]["rows"][0]["student_name"], "甲")
+        self.assertTrue(resp.data["weeks"][0]["reported"])
+
+
+class AdminConsoleTests(SongFixture):
+    """管理台（前端 /#/song/manage）依赖的接口：AI / 学期 / 检索 / 审计 / 导出。"""
+
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.teacher)
+        self.klass = self.grades[0].classes.order_by("sort").first()
+        self.student = self.make_student("小明", self.grades[0], self.klass)
+        self.submission = self.make_submission(
+            self.student, status=SongSubmission.STATUS_MANUAL_PENDING,
+        )
+
+    def test_ai_config_never_returns_api_key(self):
+        SongAIConfig.objects.create(
+            base_url="https://example.test/v1", model="demo", api_key="sk-secret", enabled=True,
+        )
+        resp = self.client.get("/events/song/admin/ai/")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertNotIn("sk-secret", body)
+        self.assertTrue(resp.data["api_key_set"])
+        self.assertTrue(resp.data["ready"])
+
+    def test_ai_config_blank_key_keeps_saved_key(self):
+        cfg = SongAIConfig.objects.create(
+            base_url="https://example.test/v1", model="old", api_key="old-key", enabled=False,
+        )
+        resp = self.client.put(
+            "/events/song/admin/ai/",
+            {"model": "new-model", "api_key": "", "enabled": True},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        cfg.refresh_from_db()
+        self.assertEqual(cfg.api_key, "old-key")
+        self.assertEqual(cfg.model, "new-model")
+        self.assertTrue(cfg.enabled)
+
+    def test_ai_test_uses_draft_parameters(self):
+        with mock.patch(
+            "events.modules.songrequest.views.ai_openai.test_connection",
+            return_value={"ok": True, "latency_ms": 12, "reply": "正常"},
+        ) as probe:
+            resp = self.client.post(
+                "/events/song/admin/ai/test/",
+                {"base_url": "https://draft.test/v1", "model": "draft-model", "api_key": "sk-x"},
+                format="json",
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.data["ok"])
+        cfg = probe.call_args[0][0]
+        self.assertEqual(cfg.base_url, "https://draft.test/v1")
+        self.assertEqual(cfg.model, "draft-model")
+        # 草稿只用于试跑，不落库。
+        self.assertFalse(SongAIConfig.objects.exists())
+
+    def test_ai_models_returns_provider_list(self):
+        with mock.patch(
+            "events.modules.songrequest.views.ai_openai.list_models",
+            return_value=["m1", "m2"],
+        ):
+            resp = self.client.post(
+                "/events/song/admin/ai/models/",
+                {"base_url": "https://draft.test/v1"},
+                format="json",
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["models"], ["m1", "m2"])
+
+    def test_ai_config_requires_manage_permission(self):
+        self.client.force_authenticate(user=self.student_user)
+        self.assertEqual(self.client.get("/events/song/admin/ai/").status_code, 403)
+        self.assertEqual(self.client.post("/events/song/admin/ai/models/").status_code, 403)
+
+    def test_seasons_list_and_historical_read(self):
+        old = SongSeason.objects.create(
+            name="2025-2026 第一学期",
+            start_date=self.today - timedelta(days=400),
+            end_date=self.today - timedelta(days=300),
+            status=SongSeason.STATUS_ARCHIVED,
+        )
+        resp = self.client.get("/events/song/admin/seasons/")
+        self.assertEqual(resp.status_code, 200)
+        names = [row["name"] for row in resp.data["seasons"]]
+        self.assertIn(old.name, names)
+        self.assertEqual(resp.data["active_id"], self.season.pk)
+        # 历史学期可读。
+        detail = self.client.get(f"/events/song/admin/config/?season={old.pk}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.data["season"]["id"], old.pk)
+        self.assertFalse(detail.data["writable"])
+
+    def test_archived_season_is_read_only(self):
+        self.season.status = SongSeason.STATUS_ARCHIVED
+        self.season.save(update_fields=["status"])
+        resp = self.client.put(
+            "/events/song/admin/config/",
+            {
+                "season": {
+                    "id": self.season.pk, "name": self.season.name,
+                    "start_date": self.season.start_date.isoformat(),
+                    "end_date": self.season.end_date.isoformat(),
+                    "run_weekdays": [1, 2, 3],
+                },
+                "grades": [{"key": "g6", "label": "六年级", "classes": ["1班"]}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        review = self.client.post(
+            f"/events/song/admin/review/{self.submission.pk}/",
+            {"action": "approve", "note": ""}, format="json",
+        )
+        self.assertEqual(review.status_code, 400)
+
+    def test_submission_search_filters(self):
+        other_grade = self.grades[1]
+        other_student = self.make_student("小红", other_grade, other_grade.classes.first())
+        self.make_submission(
+            other_student, title="稻香", artist="周杰伦",
+            status=SongSubmission.STATUS_PLAYED,
+        )
+        by_grade = self.client.get(f"/events/song/admin/submissions/?grade={other_grade.key}")
+        self.assertEqual(by_grade.status_code, 200)
+        self.assertEqual(by_grade.data["total"], 1)
+        self.assertEqual(by_grade.data["results"][0]["student"]["grade"], other_grade.label)
+        by_status = self.client.get("/events/song/admin/submissions/?status=manual_pending")
+        self.assertEqual(by_status.data["total"], 1)
+        by_q = self.client.get("/events/song/admin/submissions/?q=小明")
+        self.assertEqual(by_q.data["total"], 1)
+
+    def test_audit_list_has_human_labels(self):
+        SongAuditLog.objects.create(
+            season=self.season, actor=self.teacher, action="approve",
+            target_type="submission", target_id=self.submission.pk,
+        )
+        resp = self.client.get("/events/song/admin/audit/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["total"], 1)
+        self.assertEqual(resp.data["results"][0]["action_label"], "人工通过")
+        self.assertEqual(resp.data["results"][0]["actor"], self.teacher.username)
+
+    def test_export_submissions_xlsx_blocks_formula_injection(self):
+        self.submission.title = "=1+1"
+        self.submission.save(update_fields=["title"])
+        resp = self.client.get("/events/song/admin/export/submissions.xlsx")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("spreadsheetml", resp["Content-Type"])
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(io.BytesIO(resp.content))
+        sheet = workbook.active
+        titles = [row[4] for row in sheet.iter_rows(min_row=2, values_only=True)]
+        self.assertIn("'=1+1", titles)
+
+    def test_export_schedule_xlsx(self):
+        draw.ensure_week(self.season, self.today)
+        resp = self.client.get("/events/song/admin/export/schedule.xlsx")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("spreadsheetml", resp["Content-Type"])
+
+
+class SongAdminSiteTests(SongFixture):
+    """Django 后台只剩只读一览 + 删除整学期；删除必须走二次确认。"""
+
+    def setUp(self):
+        super().setUp()
+        self.client = Client()
+        self.root = User.objects.create_superuser("root", "root@example.test", "p")
+        self.client.force_login(self.root)
+
+    def test_season_changelist_is_read_only(self):
+        resp = self.client.get("/admin/events/songseason/")
+        self.assertEqual(resp.status_code, 200)
+        # 没有「增加」入口。
+        self.assertNotContains(resp, "songseason/add/")
+
+    def test_delete_season_requires_confirmation_then_deletes(self):
+        url = "/admin/events/songseason/"
+        payload = {
+            "action": "delete_season",
+            "index": 0,
+            "_selected_action": [str(self.season.pk)],
+            "select_across": "0",
+        }
+        first = self.client.post(url, payload)
+        self.assertEqual(first.status_code, 200)
+        self.assertContains(first, "确认删除")
+        self.assertTrue(SongSeason.objects.filter(pk=self.season.pk).exists())
+
+        second = self.client.post(url, {**payload, "post": "yes"})
+        self.assertEqual(second.status_code, 302)
+        self.assertFalse(SongSeason.objects.filter(pk=self.season.pk).exists())

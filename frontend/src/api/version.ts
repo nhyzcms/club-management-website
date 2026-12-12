@@ -37,7 +37,15 @@ export interface ChangelogEntry {
   sections: ChangelogSection[];
 }
 
+export interface ChangelogHistory {
+  /** 最近几次发版，新的在前；空数组表示这一版没写任何发行说明。 */
+  entries: ChangelogEntry[];
+}
+
 export const versionApi = {
   get: () => request("/version/") as Promise<BuildInfo>,
   changelog: () => request("/changelog/") as Promise<ChangelogEntry>,
+  /** 页脚「更新日志」：最近 limit 次发版（后端上限 20）。 */
+  changelogHistory: (limit = 5) =>
+    request(`/changelog/history/?limit=${limit}`) as Promise<ChangelogHistory>,
 };

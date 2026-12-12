@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  isPostcardAdminSim,
   postcardAdminApi,
   type AIConfig,
   type AIProbeInput,
@@ -139,7 +138,6 @@ export default function AITab() {
           extra_headers: draft.extra_headers,
           timeout_seconds: draft.timeout_seconds,
           ...(draft.api_key ? { api_key: draft.api_key } : {}),
-          dry_run: true,
         });
         if (d.ok) {
           setModelOptions(d.models ?? []);
@@ -291,12 +289,7 @@ export default function AITab() {
         prompt_prefix: promptPrefix,
       });
       setApiKey("");
-      // 模拟环境的「保存」只写浏览器内存（不落库）：说明白，免得以为正式环境也配好了。
-      setNotice(
-        isPostcardAdminSim()
-          ? "AI 配置已保存到模拟环境：只对本次模拟有效，不会改动正式配置。"
-          : "AI 配置已保存。",
-      );
+      setNotice("AI 配置已保存。");
       await load();
     } catch (e) {
       setError(errMessage(e));
