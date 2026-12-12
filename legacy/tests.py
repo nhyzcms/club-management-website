@@ -1345,8 +1345,8 @@ class SiteEnvironmentTest(TestCase):
     test 页脚若没有「测试环境」，投稿人会把测试数据当成真的录进来。
     """
 
-    def _body(self, path="/legacy/"):
-        response = self.client.get(path)
+    def _body(self, path="/legacy/", secure=True):
+        response = self.client.get(path, secure=secure)
         self.assertEqual(response.status_code, 200)
         return response.content.decode("utf-8")
 
@@ -1355,6 +1355,17 @@ class SiteEnvironmentTest(TestCase):
         self.assertNotIn('class="test-banner"', body)
         self.assertIn('class="footer-test-env"', body)
         self.assertIn(TEST_ENV_URL, body)
+
+    def test_http_page_uses_http_test_entry(self):
+        body = self._body(secure=False)
+        self.assertIn(settings.LEGACY_HTTP_TEST_URL, body)
+        self.assertNotIn(TEST_ENV_URL, body)
+
+    @override_settings(SITE_ENV="test")
+    def test_test_http_page_uses_http_production_entry(self):
+        body = self._body(secure=False)
+        self.assertIn(settings.LEGACY_HTTP_PRODUCTION_URL, body)
+        self.assertNotIn(PRODUCTION_URL, body)
 
     @override_settings(SITE_ENV="test")
     def test_test_env_shows_banner_and_hides_entry(self):
