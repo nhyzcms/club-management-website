@@ -22,6 +22,7 @@ from django.urls import reverse
 from django.views.decorators.http import require_http_methods
 
 from about.models import AboutBlock, AboutPage
+from accounts.models import MemberIdentity
 from common.changelog import changelog_history
 from common.throttles import PublicReadThrottle
 from common.version import build_info
@@ -300,6 +301,9 @@ def home(request):
     return _render("legacy/home.html", {
         "page": page,
         "intro_html": intro_html,
+        # 成员数口径与主站 /news/news/overview/ 相同：社员名册行数（ADR-0025），
+        # 一个人一个编号，与是否注册账号无关。名册是公开数字，读取不碰任何账号状态。
+        "members": MemberIdentity.objects.count(),
         "news": [news_card(n) for n in latest_news(limit=5)],
         "activities": [activity_card(a) for a in latest_activities(limit=3)],
     }, request=request)
