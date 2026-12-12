@@ -394,8 +394,27 @@ class PortalView(APIView):
     def get(self, request):
         season = _season()
         today = timezone.localdate()
+        is_authenticated = bool(request.user and request.user.is_authenticated)
+        is_admin = bool(
+            is_authenticated
+            and (
+                request.user.is_superuser
+                or request.user.has_perm("events.manage_songrequest")
+                or request.user.has_perm("events.review_songrequest")
+            )
+        )
+        can_broadcast = bool(
+            is_authenticated
+            and (
+                request.user.is_superuser
+                or request.user.has_perm("events.broadcast_songrequest")
+                or request.user.has_perm("events.manage_songrequest")
+            )
+        )
         payload = {
-            "authenticated": bool(request.user and request.user.is_authenticated),
+            "authenticated": is_authenticated,
+            "is_admin": is_admin,
+            "can_broadcast": can_broadcast,
             "season": _season_payload(season),
             "grades": _grades_payload(season),
             "rule": _rule_payload(season),

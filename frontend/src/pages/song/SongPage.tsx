@@ -248,10 +248,26 @@ function SongContent() {
       {error && <div className="song-alert song-alert-error">{error}</div>}
       {notice && <div className="song-alert song-alert-ok">{notice}</div>}
 
+      {/* 管理入口：照明信片互寄的管理员条，避免只能手输 /#/song/manage。 */}
+      {portal?.season && portal.is_admin && (
+        <div className="song-admin-bar">
+          <span>管理员可见</span>
+          <a href="#/song/manage">管理端</a>
+          {portal.can_broadcast && <a href="#/song/broadcast">广播台</a>}
+        </div>
+      )}
+
       {!portal?.season && (
         <div className="card card-pad song-empty">
           <h2>本学期点歌还没开始</h2>
           <p className="muted">等老师在管理端开启学期后，这里会出现点歌入口。</p>
+          {portal?.is_admin && (
+            <p className="song-admin-hint">
+              管理员可见：当前还没有进行中的学期，可以先去
+              <a href="#/song/manage">管理端</a>
+              新建学期、配置年级班级与审核规则。
+            </p>
+          )}
         </div>
       )}
 
