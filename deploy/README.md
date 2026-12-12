@@ -128,6 +128,16 @@ sudo -u clubdeploy /opt/club-test/scripts/deploy.sh logs
 > 「谁能看」；传输层由 nginx 的 TLS 保护（与生产同一张 IP 证书），但页面里仍是测试数据，
 > 别放真实敏感数据。
 
+## legacy 明文入口
+
+legacy 保留 HTTPS，同时为 IE6/7 增加 HTTP 入口：
+
+- 生产：`https://8.153.145.175/legacy/` + `http://8.153.145.175/legacy/`
+- 测试：`https://8.153.145.175:52603/legacy/` + `http://8.153.145.175:52604/legacy/`
+
+52604 需要安全组/防火墙放行；生产 80 要放行 `/legacy/`、`/static/legacy/`、`/media/`，
+其余路径仍 301 到 HTTPS。完整 nginx、HSTS 和自检见 [legacy-http.md](legacy-http.md)。
+
 ## 回滚
 
 ```bash
