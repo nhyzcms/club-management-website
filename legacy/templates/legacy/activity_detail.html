@@ -57,7 +57,7 @@
           {% for e in exhibits %}
           <div class="exhibit-card{% if forloop.counter|divisibleby:2 %} last{% endif %}">
             <div class="exhibit-media">
-              {% if e.cover_fallback %}<picture><source type="{{ e.cover_mime }}" srcset="{{ e.cover }}"><img src="{{ e.cover_fallback }}" alt="{{ e.title }}"{% if e.cover_dim %} width="{{ e.cover_dim.0 }}" height="{{ e.cover_dim.1 }}"{% endif %}></picture>
+              {% if e.cover_src %}<picture><source type="{{ e.cover_mime }}" srcset="{{ e.cover_src }}"><img src="{{ e.cover }}" alt="{{ e.title }}"{% if e.cover_dim %} width="{{ e.cover_dim.0 }}" height="{{ e.cover_dim.1 }}"{% endif %}></picture>
               {% elif e.cover %}<img src="{{ e.cover }}" alt="{{ e.title }}"{% if e.cover_dim %} width="{{ e.cover_dim.0 }}" height="{{ e.cover_dim.1 }}"{% endif %}>
               {% else %}<span class="ph-img">{{ e.cover_note|default:"暂无配图" }}</span>{% endif %}
             </div>

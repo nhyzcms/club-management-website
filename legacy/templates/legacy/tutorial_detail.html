@@ -11,8 +11,8 @@
   <div class="tutorial-layout">
     <div class="tutorial-main">
       <div class="media-box">
-        {% if card.cover_fallback %}
-        <picture><source type="{{ card.cover_mime }}" srcset="{{ card.cover }}"><img src="{{ card.cover_fallback }}" alt="{{ card.title }}"{% if card.cover_dim %} width="{{ card.cover_dim.0 }}" height="{{ card.cover_dim.1 }}"{% endif %}></picture>
+        {% if card.cover_src %}
+        <picture><source type="{{ card.cover_mime }}" srcset="{{ card.cover_src }}"><img src="{{ card.cover }}" alt="{{ card.title }}"{% if card.cover_dim %} width="{{ card.cover_dim.0 }}" height="{{ card.cover_dim.1 }}"{% endif %}></picture>
         {% elif card.cover %}
         <img src="{{ card.cover }}" alt="{{ card.title }}"{% if card.cover_dim %} width="{{ card.cover_dim.0 }}" height="{{ card.cover_dim.1 }}"{% endif %}>
         {% elif card.cover_note %}

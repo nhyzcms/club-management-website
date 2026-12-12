@@ -112,7 +112,7 @@ p { margin: 0 0 14px; }
 .article p.meta { font-size: 13px; color: #6b7686; }
 
 /* ---------- 外链图片占位（sanitize.py 生成） ---------- */
-.legacy-extimg { margin: 0 0 16px; padding: 12px 14px; max-width: 520px; background: #f4f7fa; border: 1px dashed #cfd8e3; font-size: 13px; color: #6b7686; }
+.legacy-extimg { display: block; margin: 0 0 16px; padding: 12px 14px; max-width: 520px; background: #f4f7fa; border: 1px dashed #cfd8e3; font-size: 13px; color: #6b7686; }
 .legacy-extimg a { font-size: 13px; }
 .extnote { margin: 0 0 16px; padding: 10px 14px; background: #fff8e6; border: 1px solid #f0d9a8; font-size: 13px; color: #7a5a12; }
 /* 正文超过 sanitize.MAX_HTML_CHARS 时截断，末尾补这一行说明（IE8 也认的选择器） */
@@ -229,10 +229,11 @@ p { margin: 0 0 14px; }
 .btn-mini:hover { background: #ecf5fe; }
 
 /* ---------- 详情：正文 72%（内文限宽 760px）+ 侧栏 23% ---------- */
-.detail-layout { padding: 28px 0 8px; overflow: hidden; }
+.detail-layout { padding: 0 0 8px; overflow: hidden; }
 .article-col { float: left; width: 72%; }
 .detail-side { float: right; width: 23%; }
-.detail-crumb { margin: 0 0 16px; font-size: 13px; color: #6b7686; }
+
+.detail-crumb { margin: 28px 0 16px; font-size: 13px; color: #6b7686; }
 
 .detail-article {
   max-width: 760px; padding: 28px 32px; background: #ffffff;
@@ -245,17 +246,24 @@ p { margin: 0 0 14px; }
 .article-meta .date { font-family: Consolas, "Courier New", monospace; }
 
 .article-hero { margin: 0 0 24px; padding: 0; background: #f1f5f9; border: 1px solid #e2e8ef; text-align: center; }
-/* 正文图 / 头图的缩放只给认得媒体查询的浏览器（IE9 起）。
-   IE6–8 不认 @media，整块跳过，只按 <img> 上的 width/height 属性画：
-   服务端已经把图缩到栏宽以内（legacy/images.py 的 CONTENT_MAX_WIDTH），
-   不再需要浏览器缩放，也就绕开了「CSS 改宽、高度不跟」导致的纵向拉长。 */
-@media only screen {
-  .article-hero img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
-  .prose img { display: block; max-width: 100%; height: auto; margin: 16px 0; }
-  .rel-media img { display: block; width: 100%; height: auto; max-width: none; max-height: none; }
-  .tcard-cover img { width: auto; height: auto; max-width: 100%; max-height: 170px; vertical-align: middle; }
-  .exhibit-media img { width: auto; height: auto; max-width: 100%; max-height: 180px; vertical-align: middle; }
-  .media-box img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+/* 图片缩放只有一条通道：基础层的子选择器。
+   html>body 是 CSS 2.1 子选择器：IE7/8 与现代浏览器都认，IE6 不认、会把整条规则丢掉
+   （IE6 仍只按 <img> 的 width/height 属性排版，见文件末尾 IE6 一节）。
+   以前这四条藏在 @media only screen 里：IE7/8 既不认媒体查询、也不认 IE6 的 * html，
+   展品封面就按 520px 属性画进 300 多像素的卡里被 overflow 裁掉，正文图在 1024 窗下穿出栏框。 */
+html>body .article-hero img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+html>body .prose img { display: block; max-width: 100%; height: auto; margin: 16px 0; }
+html>body .exhibit-media img { width: auto; height: auto; max-width: 100%; max-height: 180px; vertical-align: middle; }
+html>body .media-box img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+
+/* IE8 的 width 补丁（@media \0screen 只有 IE8 会解析；IE6/7 不认媒体查询，IE9+ 也丢弃）：
+   IE8 会把 <img> 的 height 属性当成最终高度——max-width 把宽缩了、height:auto
+   却没重算比例，图被横向压扁（真机：800×600 的图排成 322×525）。补 width:auto
+   后它才按原图比例重算。展品封面本来就带 width:auto，无需重复。 */
+@media \0screen {
+  html>body .article-hero img,
+  html>body .prose img,
+  html>body .media-box img { width: auto; }
 }
 
 /* 正文（对齐主站 .prose：17px/1.85、h2 24、引用块浅蓝底） */
@@ -296,25 +304,6 @@ p { margin: 0 0 14px; }
 .rel-item h5 a { color: #1f2a36; }
 .rel-item h5 a:hover { color: #0c63b4; text-decoration: none; }
 .rdate { font-size: 12px; color: #9aa4b2; font-family: Consolas, "Courier New", monospace; }
-
-/* 底部三栏推荐：31% × 3 + 3.5% × 2 = 100% */
-.related-block { padding: 8px 0 56px; }
-.related-grid { margin-top: 20px; overflow: hidden; }
-.rel-card { float: left; width: 31%; margin-right: 3.5%; background: #ffffff; border: 1px solid #e2e8ef; }
-.rel-card.last { margin-right: 0; }
-.rel-media { overflow: hidden; background: #eef2f7; text-align: center; position: relative; }
-/* 同列表缩略图：图由服务端按 520×300 裁好（queries.REL_CROP）。
-   框高刻意不写死：按 520:300 的比例随卡宽自然长出来，任何栏宽下都不裁不压。
-   （以前是 height:150px 定高，卡片一宽、图就被底部裁掉一截，跟主站 cover 的观感不一样。） */
-/* 没有封面时才需要自己撑出高度（有图时框高由图片决定）。padding 的百分比在 CSS 2.1
-   里按**宽度**算，padding-bottom: 57.6923% 恰好就是 REL_CROP 的 300/520 ——
-   空框与有图的卡片等高，跟着卡宽缩放，不写死像素。文字复用 .ph-img 的绝对居中。 */
-.rel-media-empty { padding-bottom: 57.6923%; }
-.rel-body { padding: 14px 16px 18px; }
-.rel-body .date { font-size: 12px; color: #9aa4b2; font-family: Consolas, "Courier New", monospace; }
-.rel-body h3 { margin: 8px 0 0; font-size: 15px; line-height: 1.45; }
-.rel-body h3 a { color: #1f2a36; }
-.rel-body h3 a:hover { color: #0c63b4; text-decoration: none; }
 
 .article-plain { max-width: 760px; }
 
@@ -387,25 +376,16 @@ p { margin: 0 0 14px; }
 .exhibit-card { float: left; width: 48.5%; margin: 0 3% 18px 0; background: #ffffff; border: 1px solid #e2e8ef; }
 .exhibit-card.last { margin-right: 0; }
 .exhibit-media { position: relative; height: 180px; overflow: hidden; background: #eef2f7; border-bottom: 1px solid #e2e8ef; text-align: center; line-height: 180px; }
+/* 展品框里只有一张图时，行盒高度要有一个显式参照：只给 line-height 时，
+   部分内核不会为纯替换元素生成 180px 的 strut，小图会贴顶（真机截图）。
+   零宽 :before 当标尺；IE8+ 与现代浏览器都认，IE6/7 不认 :before
+   （IE6 本来就按图片高度撑框，不需要）。 */
+html>body .exhibit-media:before {
+  content: ""; display: inline-block; width: 0; height: 180px; vertical-align: middle;
+}
 .exhibit-body { padding: 12px 14px 14px; }
 .exhibit-body h4 { margin: 0 0 6px; font-size: 15px; line-height: 1.45; font-weight: 600; color: #1f2a36; }
 .exhibit-votes { font-size: 12px; color: #9aa4b2; font-family: Consolas, "Courier New", monospace; }
-
-/* ---------- 教程卡片网格：31.3% × 3 + 3% × 2 = 100% ---------- */
-.tgrid { margin: 0 -1.5%; overflow: hidden; }
-.tcard { float: left; width: 30.3%; margin: 0 1.5% 22px; background: #ffffff; border: 1px solid #e2e8ef; }
-.tcard-cover { height: 170px; overflow: hidden; background: #eef2f7; border-bottom: 1px solid #e2e8ef; text-align: center; line-height: 170px; position: relative; }
-/* 教程卡没有封面时放类型字样（以前是 ▶ / ▤ 两个字符，XP 的宋体没有字形，
-   显示成豆腐块）。位置同样不写死上内边距：top:50% 取 170px 框高，
-   再回退半个行盒，框高以后改了也不用重算。 */
-.tcard-ph { position: absolute; left: 0; width: 100%; top: 50%; height: 1.6em; margin-top: -0.8em; padding: 0; font-size: 20px; line-height: 1.6; letter-spacing: 4px; color: #9aa4b2; }
-.tcard-body { padding: 14px 16px 16px; }
-.tcard-body h3 { margin: 0 0 10px; font-size: 15px; line-height: 1.45; font-weight: 700; }
-.tcard-body h3 a { color: #1f2a36; }
-.tcard-body h3 a:hover { color: #0c63b4; text-decoration: none; }
-.tcard-foot { font-size: 12px; color: #9aa4b2; }
-.tcard-foot .badge { margin-right: 6px; }
-.tnum { font-family: Consolas, "Courier New", monospace; margin-right: 10px; }
 
 /* ---------- 教程详情：主栏 72% + 侧栏 23% ---------- */
 .tutorial-layout { overflow: hidden; }
@@ -501,10 +481,10 @@ p { margin: 0 0 14px; }
   /* 窄屏里图片框不再定高（height:auto），绝对定位的占位文字会把父框压成 0 高，
      所以回到普通流：上下留白代替「框高中线」。 */
   .ph-img { position: static; height: auto; margin-top: 0; padding: 34px 0; }
-  .rel-media-empty { padding-bottom: 0; }
 
   /* ---------- 详情正文 ---------- */
-  .detail-layout { padding: 20px 0 8px; }
+  .detail-layout { padding: 0 0 8px; }
+  .detail-crumb { margin: 16px 0 12px; }
   .detail-article { max-width: none; padding: 20px 16px; }
   .detail-article h1 { font-size: 24px; }
   .detail-h2 { font-size: 22px; }
@@ -515,25 +495,14 @@ p { margin: 0 0 14px; }
   /* 表格横向撑不下时允许单独滚动，别把整页顶宽 */
   .prose table, .article table, .opt-table { display: block; overflow-x: auto; }
 
-  /* ---------- 底部三栏推荐：竖排 ---------- */
-  .rel-card { float: none; width: 100%; margin: 0 0 16px; }
-  .rel-media { height: auto; line-height: normal; }
-  .rel-media img { width: 100%; height: auto; max-height: none; }
-
   /* ---------- 活动：类型切换与卡片 ---------- */
   .type-tab { padding: 8px 12px; font-size: 13px; }
   .prop-card { padding: 16px; }
   .pc-right { float: none; display: block; margin: 4px 0 0; }
   .exhibit-card { float: none; width: 100%; margin: 0 0 16px; }
   .exhibit-media { height: auto; line-height: normal; }
-  .exhibit-media img { width: 100%; max-height: none; }
+  html>body .exhibit-media img { width: 100%; height: auto; max-height: none; }
 
-  /* ---------- 教程：三栏网格改单列 ---------- */
-  .tgrid { margin: 0; }
-  .tcard { float: none; width: 100%; margin: 0 0 16px; }
-  .tcard-cover { height: auto; line-height: normal; }
-  .tcard-cover img { width: 100%; max-height: none; }
-  .tcard-ph { position: static; height: auto; margin-top: 0; padding: 34px 0; }
   .media-ph { padding: 44px 0; }
 
   /* ---------- 其它 ---------- */
@@ -585,16 +554,18 @@ p { margin: 0 0 14px; }
    1. 长 URL / 无空格串把版心撑宽（正文、页脚、卡片说明都可能有）；
    2. min-height 失效 → 首页头条右栏塌到内容高度，absolute 的作者行会压住正文；
    3. float + margin-left 在 IE6 上翻倍 → 搜索框和按钮挤在一起；
-   4. 教程封面「定高图框 + max-height」失效 → 图片按原尺寸撑开、被 overflow:hidden
-      裁成左上角一块（教程封面 170px、图集 180px）。这两处改成定宽（width: 100%），
-      代价是小图会被放大。
+   4. 展品封面「定高图框 + max-height」失效 → 图片按原尺寸撑开、被
+      overflow:hidden 裁成左上角一块。封面改由服务端预缩到 520
+      （queries.CARD_MAX_WIDTH），展品卡在 IE6 里退成 520px 定宽单列（见下），
+      图只按属性画。
    5. 头条 480×240 与列表缩略图 220×140 不能再靠 max-width/max-height 约束：
       IE6 两个属性都不认。这两处的图改由服务端按框的像素裁好（cover：等比盖满后
       从中心裁掉多余，见 legacy/images.py 的 crop_url），页面只把宽高定死，
       于是现代浏览器和 IE6 拿到的是同一张图、同一个构图，页面侧不需要任何 hack。
       服务端裁不了时（SVG 等）退回原图按框宽铺满、从顶上裁掉超出部分。
    6. 正文与头图没有「最大宽度」可用：1600px 的截图会把整个版面撑出横向滚动条。
-      这里按栏宽满铺（width: 100%），代价是小图会被放大——但横向滚动的文章更难读。
+      改由服务端预缩（CONTENT_MAX_WIDTH = 700）并写死 width/height 属性；
+      IE6 里这两处一条 CSS 尺寸都不给——给 width:100% 或 height:auto 都会纵向拉长。
    7. overflow:hidden 在 IE6 上不是 hasLayout 触发条件（IE7 才加进触发清单），
       所以全站靠它清浮动的容器在 IE6 里一条都没生效：float 直接逃出父框、在行内
       横向累积——新闻列表会一条比一条右移成阶梯状，首页「社团概览」的键值行也会
@@ -603,8 +574,6 @@ p { margin: 0 0 14px; }
    8. 头条卡以前是「50% + 50% 两条浮动」：IE6 取整后超出 100%，右栏被挤到图片
       下方，absolute 的作者行随之错位、压住摘要。现在媒体框是定死 480px 的浮动，
       正文是普通块 + margin-left: 480px，不依赖百分比，两种内核结果一致。
-   9. 浮动元素的水平 margin 在 IE6 上会翻倍：.tcard 的 1.5% 左边距变成 3%，第一列比
-      标题栏右移一截。display: inline 是官方给的解，布局本身不变。
    维护底线：这一节只能用 CSS 2.1 + 上表 IE6 = Yes 的属性，LegacyCssCompatTest 会拦。 */
 body { word-wrap: break-word; }
 * html .feature-body { height: 240px; }
@@ -623,24 +592,18 @@ body { word-wrap: break-word; }
  * 会把图纵向拉长）：服务端已经把图缩到栏宽以内，并把真实像素写进 <img> 的
  * width/height 属性，浏览器按属性比例画就是对的。
  *//* 卡片封面同理：图已由服务端按卡片宽度预缩、真实像素写进属性，这里把卡片退成
-   定宽单列，图片一条尺寸都不给（百分比宽会让高度停在属性值上 = 纵向拉长）。
-   继续阅读的图有确定比例（queries.REL_CROP 520×300），宽高都写死最稳。 */
-* html .rel-card,
-* html .tcard,
+   定宽单列，图片一条尺寸都不给（百分比宽会让高度停在属性值上 = 纵向拉长）。 */
 * html .exhibit-card,
 * html .media-box { float: none; width: 520px; margin: 0 0 16px; }
-* html .rel-media img { width: 520px; height: 300px; }
-* html .tcard-cover,
 * html .exhibit-media { height: 1%; line-height: 1.6; }
 /* 占位文字（无封面时）：这几个框在 IE6 里已经是 auto 高，绝对定位的 50%/-0.8em
    会算到 0 高度的框上、跑到卡框外面去。改成普通块 + 上下内边距，框高由它撑。
    注意不能动 .feature-media / .news-item .thumb 的占位：那两个框高度是定死的。 */
-* html .tcard-ph,
-* html .tcard-cover .ph-note,
 * html .exhibit-media .ph-img { position: static; display: block; width: auto; height: auto; margin: 0; padding: 44px 12px; }
-/* 封面 <img> 在这儿一条声明都不能有：现代段那几条（max-height 等）已经藏进
-   @media only screen，IE6 只剩下 width/height 属性，按属性比例画就是对的；
-   再补一个 width:auto / height:auto 反而会把图撑成自然尺寸、把卡片挤变形。 */
+/* 封面 <img> 在这儿一条声明都不能有：现代与 IE7/8 的缩放规则挂在基础层
+   html>body 上（IE6 不认子选择器，整条丢弃），IE6 只剩下 width/height 属性，
+   按属性比例画就是对的；再补 width:auto / height:auto 反而会把图撑成自然尺寸、
+   把卡片挤变形。 */
 /* 清浮动的容器：overflow:hidden 在 IE6 里不触发 hasLayout，float 会逃出父框。
    height: 1% 是 IE6 的 hasLayout 开关（父高 auto 时解析成 auto，元素仍按内容高）；
    .topbar-inner 自己有 64px 定高、本来就有 hasLayout，别覆盖。 */
@@ -655,13 +618,10 @@ body { word-wrap: break-word; }
 * html .search,
 * html .detail-layout,
 * html .meta-row,
-* html .related-grid,
-* html .rel-media,
 * html .type-tabs,
 * html .pc-meta,
 * html .when-row,
 * html .exhibit-grid,
-* html .tgrid,
 * html .tutorial-layout,
 * html .about-layout,
 * html .article pre,
@@ -669,6 +629,4 @@ body { word-wrap: break-word; }
 * html .media-box { height: 1%; }
 /* 头条卡（见第 8 条）：媒体框是定死 480px 的浮动，正文是普通块 + margin-left 跟进，
    不依赖百分比，两种内核结果一致；框里的图由上面的两条规则钉死宽高。 */
-/* 教程卡原来有一条 * html .tcard { display: inline }（抵消浮动双倍 margin）。
-   卡片现在在 IE6 里不再浮动、改成 520px 定宽块，这条必须去掉：
-   display:inline 会让 IE6 忽略 width，卡片框比图宽一截、图贴左。 */
+

@@ -5,8 +5,10 @@ Playwright 没有 IE 引擎，旧浏览器只能用「给定 UA → 断言 HTML 
 """
 
 import io
+import os
 import re
 import shutil
+import time
 from datetime import timedelta
 from html.parser import HTMLParser
 from pathlib import Path
@@ -197,6 +199,11 @@ class SanitizeTest(TestCase):
             advisor="信息组",
             intro="<p>简介正文</p>",
         )
+        # 这个类测的是 HTML 清洗，不碰磁盘：默认把「原图存在」打开，
+        # 缺图分支单独用 test_missing_original_becomes_placeholder 覆盖。
+        self._exists = mock.patch("legacy.sanitize.source_exists", return_value=True)
+        self._exists.start()
+        self.addCleanup(self._exists.stop)
 
     def _about(self, content):
         AboutBlock.objects.update_or_create(
@@ -303,6 +310,14 @@ class SanitizeTest(TestCase):
         self.assertNotIn('src="/media/news/cover.webp"', body)
         self.assertIn("WEBP 格式", body)
         self.assertIn("旧版浏览器无法直接显示", body)
+
+    def test_missing_original_becomes_placeholder(self):
+        # 磁盘上的原图被删了：不要再输出 <img src>（那是破图标），换成文字说明。
+        with mock.patch("legacy.sanitize.source_exists", return_value=False):
+            body = self._about('<p><img src="/media/news/gone.jpg" alt="缺"></p>')
+        self.assertNotIn("<img", body)
+        self.assertNotIn("/media/news/gone.jpg", body)
+        self.assertIn("原图已丢失", body)
 
     def test_empty_content_still_renders(self):
         body = self._about("")
@@ -414,9 +429,17 @@ class SanitizeTest(TestCase):
 class ImageBoxTest(TestCase):
     """封面 / 展品 / 教程封面共用同一套「旧浏览器能不能显示」的判断。"""
 
+    class _FakeStorage:
+        def __init__(self, exists):
+            self._exists = exists
+
+        def exists(self, name):
+            return self._exists
+
     class _FakeImage:
-        def __init__(self, name):
+        def __init__(self, name, exists=True):
             self.name = name
+            self.storage = ImageBoxTest._FakeStorage(exists)
 
         @property
         def url(self):
@@ -437,6 +460,215 @@ class ImageBoxTest(TestCase):
         self.assertEqual(
             image_box(None), {"url": "", "fallback": "", "mime": "", "note": ""},
         )
+
+    def test_deleted_source_file_is_not_given_to_the_template(self):
+        # 数据库里还留着路径、磁盘上的图却被删了：模板不能再拿到 URL。
+        box = image_box(self._FakeImage("news/gone.jpg", exists=False))
+        self.assertEqual(box["url"], "")
+        self.assertEqual(box["fallback"], "")
+        self.assertEqual(box["note"], "")
+
+
+class ImageFormatSniffTest(TestCase):
+    """格式判断看文件头，不看扩展名：上传图常被改名。"""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = Path(settings.BASE_DIR) / ".tmp-legacy-sniff"
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.media = self.tmp / "media"
+        (self.media / "news").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.overridden = override_settings(MEDIA_ROOT=self.media, DATA_DIR=self.tmp)
+        self.overridden.enable()
+        self.addCleanup(self.overridden.disable)
+
+    def test_webp_bytes_with_jpg_extension_need_fallback(self):
+        from .images import needs_fallback, source_type
+
+        (self.media / "news" / "actually-webp.jpg").write_bytes(
+            b"RIFF\x00\x00\x00\x00WEBP" + b"\x00" * 16)
+        self.assertTrue(needs_fallback("/media/news/actually-webp.jpg"))
+        self.assertEqual(source_type("/media/news/actually-webp.jpg"), "image/webp")
+
+    def test_jpeg_bytes_with_webp_extension_do_not_need_fallback(self):
+        from .images import needs_fallback, source_type
+
+        (self.media / "news" / "actually-jpeg.webp").write_bytes(
+            b"\xff\xd8\xff\xe0" + b"\x00" * 16)
+        self.assertFalse(needs_fallback("/media/news/actually-jpeg.webp"))
+        self.assertEqual(source_type("/media/news/actually-jpeg.webp"), "image/jpeg")
+
+    def test_svg_is_detected_without_a_helpful_extension(self):
+        from .images import needs_fallback, source_type
+
+        (self.media / "news" / "drawing.bin").write_bytes(
+            b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"></svg>')
+        self.assertTrue(needs_fallback("/media/news/drawing.bin"))
+        self.assertEqual(source_type("/media/news/drawing.bin"), "image/svg+xml")
+
+    def test_missing_file_still_uses_the_extension(self):
+        from .images import needs_fallback, source_type
+
+        self.assertTrue(needs_fallback("/media/news/missing.webp"))
+        self.assertEqual(source_type("/media/news/missing.webp"), "image/webp")
+
+
+class ImageOrientationTest(TestCase):
+    """服务端转码前先按 EXIF Orientation 摆正，否则手机竖拍图会躺倒。"""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = Path(settings.BASE_DIR) / ".tmp-legacy-exif"
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.media = self.tmp / "media"
+        (self.media / "news").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.overridden = override_settings(MEDIA_ROOT=self.media, DATA_DIR=self.tmp)
+        self.overridden.enable()
+        self.addCleanup(self.overridden.disable)
+        photo = Image.new("RGB", (1600, 800), (10, 80, 160))
+        exif = Image.Exif()
+        exif[274] = 6  # Orientation: rotate 90° CW
+        photo.save(self.media / "news" / "rotated.jpg", "JPEG", exif=exif)
+
+    def test_exif_orientation_is_applied_before_scaling(self):
+        from .images import scaled_url
+
+        got = scaled_url("/media/news/rotated.jpg", 700)
+        self.assertIsNotNone(got, "图片应该能读出来")
+        # 摆正后是 800×1600，再限宽到 700 → 700×1400；不摆正会得到 700×350。
+        self.assertEqual((got[1], got[2]), (700, 1400))
+
+
+class ImageCacheLifetimeTest(TestCase):
+    """图片缓存的寿命必须 ≥ 引用它的 HTML 的寿命。
+
+    旧实现按张数（CACHE_KEEP=400）淘汰，会把「7 天后仍被页面引用」的图删掉，
+    读者看到的就是 404 破图。这里把「按年龄淘汰 + 命中续命 + 升级过渡」钉住。
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = Path(settings.BASE_DIR) / ".tmp-legacy-cache-age"
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.media = self.tmp / "media"
+        (self.media / "news").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.overridden = override_settings(MEDIA_ROOT=self.media, DATA_DIR=self.tmp)
+        self.overridden.enable()
+        self.addCleanup(self.overridden.disable)
+        from .images import _intrinsic_size_cached
+
+        _intrinsic_size_cached.cache_clear()
+        self.cache = self.tmp / "legacy-cache"
+
+    def _cache_file(self, name, age_seconds):
+        path = self.cache / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"jpeg")
+        stamp = time.time() - age_seconds
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def _mark_policy_start(self, age_seconds):
+        from .images import PRUNE_MARKER
+
+        self.cache.mkdir(parents=True, exist_ok=True)
+        (self.cache / PRUNE_MARKER).write_text(
+            str(int(time.time() - age_seconds)), encoding="utf-8",
+        )
+
+    def test_prune_removes_only_files_older_than_window(self):
+        from . import images
+
+        self._mark_policy_start(images.CACHE_TTL_SECONDS + 60)
+        fresh = self._cache_file("fresh.jpg", 10)
+        week_old = self._cache_file("week-old.jpg", 7 * 24 * 3600)
+        expired = self._cache_file("expired.jpg", 8 * 24 * 3600 + 60)
+        images._prune()
+        self.assertTrue(fresh.exists())
+        self.assertTrue(week_old.exists(), "7 天内的文件可能仍被 HTML 引用")
+        self.assertFalse(expired.exists(), "超过 TTL + 余量的文件才该删")
+
+    def test_first_prune_after_upgrade_keeps_cache_and_marker(self):
+        from . import images
+
+        expired = self._cache_file("legacy.jpg", 30 * 24 * 3600)
+        images._prune()
+        self.assertTrue(expired.exists(), "升级后的第一轮不能删旧缓存")
+        self.assertTrue((self.cache / images.PRUNE_MARKER).is_file())
+        # 过渡期结束后，同一批旧文件才允许按年龄清理。
+        self._mark_policy_start(images.CACHE_TTL_SECONDS + 60)
+        images._prune()
+        self.assertFalse(expired.exists())
+
+    def test_cache_hit_touches_file(self):
+        from .images import scaled_url
+
+        Image.new("RGB", (900, 600), (10, 80, 160)).save(
+            self.media / "news" / "big.jpg", "JPEG")
+        self.assertIsNotNone(scaled_url("/media/news/big.jpg", 700))
+        cached = list(self.cache.glob("*.jpg"))
+        self.assertEqual(len(cached), 1)
+        old = time.time() - 9 * 24 * 3600
+        os.utime(cached[0], (old, old))
+        self.assertIsNotNone(scaled_url("/media/news/big.jpg", 700))
+        self.assertGreater(cached[0].stat().st_mtime, old + 3600,
+                          "页面再渲染一次就该给缓存文件续命")
+
+    def test_image_proxy_hit_touches_file(self):
+        from .images import fallback_file
+
+        token = "a" * 40
+        path = self._cache_file(token + ".jpg", 9 * 24 * 3600)
+        old = path.stat().st_mtime
+        self.assertEqual(fallback_file(token), path)
+        self.assertGreater(path.stat().st_mtime, old + 3600,
+                          "浏览器直接读图也要续命")
+
+    def test_html_and_image_cache_share_ttl(self):
+        from . import images, sanitize
+
+        self.assertEqual(sanitize.CACHE_SECONDS, images.CACHE_TTL_SECONDS)
+        self.assertEqual(images.CACHE_TTL_SECONDS, 7 * 24 * 3600)
+
+
+class CoverWebpSourceTest(TestCase):
+    """WebP 封面：<source> 指原图，<img> 是缩到卡宽的 JPEG，尺寸按 JPEG 写。"""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = Path(settings.BASE_DIR) / ".tmp-legacy-coverwebp"
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.media = self.tmp / "media"
+        (self.media / "tutorial_covers").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.overridden = override_settings(MEDIA_ROOT=self.media, DATA_DIR=self.tmp)
+        self.overridden.enable()
+        self.addCleanup(self.overridden.disable)
+        Image.new("RGB", (900, 600), (10, 80, 160)).save(
+            self.media / "tutorial_covers" / "cover.webp", "WEBP")
+
+    def test_webp_cover_source_is_original_and_img_is_jpeg(self):
+        from .queries import _display_cover, image_box
+
+        class _FakeImage:
+            name = "tutorial_covers/cover.webp"
+            storage = ImageBoxTest._FakeStorage(True)
+
+            @property
+            def url(self):
+                return "/media/" + self.name
+
+        box = image_box(_FakeImage())
+        self.assertEqual(box["url"], "/media/tutorial_covers/cover.webp")
+        img, dim, src = _display_cover(box, 520)
+        self.assertEqual(src, "/media/tutorial_covers/cover.webp")
+        self.assertTrue(img.startswith("/legacy/img/"), img)
+        self.assertIn("sig=", img)
+        self.assertEqual(dim, (520, 347))
+
 
 class NewsListTest(LegacyTestCase):
     def test_list_shows_only_public_items(self):
@@ -538,6 +770,32 @@ class NewsListTest(LegacyTestCase):
 
 
 class NewsDetailTest(LegacyTestCase):
+    def setUp(self):
+        super().setUp()
+        # 正文站内图、WebP 封面都要真的在磁盘上：_file_url 会查 storage.exists。
+        self.tmp = Path(settings.BASE_DIR) / ".tmp-legacy-newsdetail"
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.media = self.tmp / "media"
+        (self.media / "news").mkdir(parents=True)
+        (self.media / "news_covers" / "thumbs").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.overridden = override_settings(MEDIA_ROOT=self.media, DATA_DIR=self.tmp)
+        self.overridden.enable()
+        self.addCleanup(self.overridden.disable)
+        Image.new("RGB", (240, 160), (200, 20, 20)).save(
+            self.media / "news" / "local.jpg", "JPEG")
+        Image.new("RGB", (240, 160), (20, 120, 60)).save(
+            self.media / "news_covers" / "thumbs" / "1000013849.webp", "WEBP")
+
+    def test_crumb_sits_above_both_columns(self):
+        """面包屑必须在两栏之上：留在正文栏里时，侧栏会比正文卡片高一行。"""
+        body = self.client.get("/legacy/news/%d/" % self.approved.pk).content.decode()
+        self.assertLess(body.index('class="crumb detail-crumb"'),
+                        body.index('class="detail-layout"'))
+        col = body.index('class="article-col"')
+        art = body.index('class="detail-article"')
+        self.assertNotIn("detail-crumb", body[col:art],
+                         "面包屑要在 article-col 外面，否则两栏顶端不齐")
     def test_detail_renders_content(self):
         self.approved.content = "<p>正文第一段</p><h2>小标题</h2><p>第二段</p>"
         self.approved.save(update_fields=["content"])
@@ -576,13 +834,17 @@ class NewsDetailTest(LegacyTestCase):
         self.assertIn("外链图片未自动加载", body)
         self.assertIn('src="/media/news/local.jpg"', body)
 
-    def test_webp_cover_hidden_with_note(self):
-        # 线上确有 WebP 缩略图（旧编辑器上传），IE8 打开是破图标。
+    def test_webp_cover_uses_jpeg_fallback(self):
+        # 线上确有 WebP 封面（旧编辑器上传）：现代浏览器拿原图，旧浏览器拿 JPEG 兜底，
+        # <img src> 绝不能直接指 WebP，否则 IE8 是破图标。
         self.approved.cover_image.name = "news_covers/thumbs/1000013849.webp"
         self.approved.save(update_fields=["cover_image"])
         body = self.client.get("/legacy/news/%d/" % self.approved.pk).content.decode()
-        self.assertNotIn("1000013849.webp", body)
-        self.assertIn("WEBP 格式", body)
+        self.assertIn("<picture>", body)
+        self.assertIn('type="image/webp"', body)
+        self.assertIn('srcset="/media/news_covers/thumbs/1000013849.webp"', body)
+        self.assertIn("/legacy/img/", body)
+        self.assertNotIn('<img src="/media/news_covers/thumbs/1000013849.webp"', body)
         listed = self.client.get("/legacy/news/").content.decode()
         self.assertNotIn("1000013849.webp", listed)
 
@@ -652,6 +914,17 @@ class _ReviewFixtureMixin:
 class ActivitiesTest(_ReviewFixtureMixin, LegacyTestCase):
     def setUp(self):
         super().setUp()
+        # 展品封面现在要过 storage.exists：给这个类一份临时 MEDIA_ROOT 和一张真图。
+        self.tmp = Path(settings.BASE_DIR) / ".tmp-legacy-activities"
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.media = self.tmp / "media"
+        (self.media / "attachments").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.overridden = override_settings(MEDIA_ROOT=self.media, DATA_DIR=self.tmp)
+        self.overridden.enable()
+        self.addCleanup(self.overridden.disable)
+        Image.new("RGB", (240, 160), (10, 80, 160)).save(
+            self.media / "attachments" / "demo.jpg", "JPEG")
         from activities.models import Activity
         from reviews.lifecycle import open_review
 
@@ -866,6 +1139,21 @@ class TutorialsTest(_ReviewFixtureMixin, LegacyTestCase):
         self.assertIn("文档教程标题", body)
         self.assertNotIn("待审教程标题", body)
 
+    def test_list_reuses_news_row_layout(self):
+        """列表直接复用新闻栏：主栏行 + 侧栏，不再是三栏卡片网格。"""
+        body = self.client.get("/legacy/tutorials/").content.decode()
+        self.assertIn('class="news-layout"', body)
+        self.assertIn('class="news-main"', body)
+        self.assertIn('class="news-side"', body)
+        self.assertIn('class="news-item"', body)
+        self.assertIn('class="thumb"', body)
+        self.assertIn("热门教程", body)
+        self.assertIn("教程形式", body)
+        self.assertIn("播放", body)
+        self.assertIn("收藏", body)
+        self.assertNotIn("tgrid", body)
+        self.assertNotIn("tcard", body)
+
     def test_list_ids_match_main_site_api(self):
         from .queries import public_tutorials
 
@@ -1031,7 +1319,11 @@ class RateLimitTest(TestCase):
             self.assertEqual(self.client.get(url).status_code, 404)
             self.assertEqual(self.client.get(url).status_code, 404)
             resp = self.client.get(url)
-        self.assertEqual(resp.status_code, 429)
+        # 额度用尽不返回空白 429：给一张固定的占位 JPEG，页面最多是占位图，不是破图标。
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp["Content-Type"], "image/jpeg")
+        self.assertTrue(resp.content.startswith(b"\xff\xd8"), "应当是 JPEG 字节")
+        self.assertEqual(resp["X-Legacy-Throttled"], "1")
         self.assertEqual(resp["Cache-Control"], "no-store")
         self.assertGreaterEqual(int(resp["Retry-After"]), 1)
 
@@ -1068,8 +1360,11 @@ class MobileLayoutTest(TestCase):
         queries = re.findall(r"@media[^{]*", css)
         self.assertGreaterEqual(len(queries), 2, "手机适配的媒体查询不见了")
         for query in queries:
+            head = query.replace("@media", "").strip()
+            # \0screen 是 IE8 专用：IE6/7 根本没有媒体查询，IE9+ 也解析不了；
+            # 其余查询必须带 only，让老浏览器整块丢弃。
             self.assertTrue(
-                query.replace("@media", "").strip().startswith("only screen"),
+                head.startswith("only screen") or head == "\\0screen",
                 query,
             )
         self.assertIn("@media only screen and (max-width: 720px)", css)
@@ -1103,6 +1398,14 @@ class WebpFallbackTest(LegacyTestCase):
     def _fallback_urls(self, body):
         return sorted(set(re.findall(r"/legacy/img/[0-9a-f]{40}\.jpg", body)))
 
+    def _signed_urls(self, body):
+        from html import unescape
+
+        return sorted(set(
+            unescape(url)
+            for url in re.findall(r'/legacy/img/[0-9a-f]{40}\.jpg\?[^"]+', body)
+        ))
+
     def test_detail_wraps_webp_in_picture(self):
         body = self._detail()
         self.assertIn("<picture>", body)
@@ -1126,7 +1429,7 @@ class WebpFallbackTest(LegacyTestCase):
         self.assertIn('srcset="/media/news_covers/thumbs/small.webp"', body)
         self.assertRegex(
             body,
-            r'<img src="/legacy/img/[0-9a-f]{40}\.jpg" alt="[^"]*" width="420" height="560">',
+            r'<img src="/legacy/img/[0-9a-f]{40}\.jpg\?[^"]*" alt="[^"]*" width="420" height="560">',
             "WebP 头图的 <img> 必须指向 JPEG 兜底并带上真实像素")
 
     def test_fallback_url_serves_jpeg(self):
@@ -1140,6 +1443,43 @@ class WebpFallbackTest(LegacyTestCase):
         self.assertIn("max-age=604800", response["Cache-Control"])
         self.assertEqual(response["X-Content-Type-Options"], "nosniff")
         self.assertEqual(list(response.cookies.keys()), [])
+
+    def test_signed_url_rebuilds_deleted_cache(self):
+        from .images import _cache_file
+
+        url = self._signed_urls(self._detail())[0]
+        token = url.split("/legacy/img/", 1)[1].split(".jpg", 1)[0]
+        target = _cache_file(token)
+        self.assertTrue(target.is_file(), "先渲染一次，应有缓存文件")
+        target.unlink()
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "image/jpeg")
+        self.assertTrue(b"".join(response.streaming_content).startswith(b"\xff\xd8"))
+        self.assertTrue(target.is_file(), "签名 URL 应重新生成缓存")
+
+    def test_tampered_signed_url_is_404(self):
+        from .images import _cache_file
+
+        url = self._signed_urls(self._detail())[0]
+        token = url.split("/legacy/img/", 1)[1].split(".jpg", 1)[0]
+        _cache_file(token).unlink()
+        bad = re.sub(r"sig=[^&]+", "sig=AAAAAAAA", url)
+        response = self.client.get(bad)
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response["Cache-Control"], "no-store")
+
+    def test_regeneration_rejects_path_traversal(self):
+        from .images import regenerate_variant
+
+        self.assertIsNone(regenerate_variant("a" * 40, "../manage.py"))
+        self.assertIsNone(regenerate_variant("a" * 40, "news/../manage.py"))
+
+    def test_malformed_signed_url_is_404_not_500(self):
+        url = "/legacy/img/" + "a" * 40 + ".jpg?src=!!!&w=0&h=0&sig=AAAA"
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response["Cache-Control"], "no-store")
 
     def test_fallback_head_has_no_body(self):
         url = self._fallback_urls(self._detail())[0]
@@ -1290,21 +1630,12 @@ class CoverCropTest(LegacyTestCase):
         self.assertTrue(url.startswith("/legacy/img/"), url)
         self.assertEqual(self._size(url), (960, 480))
 
-    def test_related_cover_is_cropped_to_the_box(self):
-        # 「继续阅读」的框是 31% 宽 × 150 高，按 2 倍像素裁成 520×300。
-        body = self._body("/legacy/news/%d/" % self.approved.pk)
-        url = self._src_in(body, "rel-media")
-        self.assertTrue(url.startswith("/legacy/img/"), url)
-        self.assertEqual(self._size(url), (520, 300))
-
     def test_cropped_images_carry_their_pixel_size(self):
         # IE6 只认 <img> 上的 width/height：缺了它，图片首帧会按错的比例拉高，
         # 要等一次重排（改窗口大小 / 重新进页面）才回正。
         body = self._body()
         self.assertIn('width="440" height="280"', body)
         self.assertIn('width="960" height="480"', body)
-        detail = self._body("/legacy/news/%d/" % self.approved.pk)
-        self.assertIn('width="520" height="300"', detail)
 
     def test_sizes_get_separate_cache_files(self):
         body = self._body()
@@ -1496,7 +1827,7 @@ class LegacyCssCompatTest(TestCase):
 
     def test_no_css3_in_ie6_block(self):
         # 先去掉空白再比对，这样「display: grid」「display:grid」两种写法都拦得住；
-        # 不能直接查 "grid"/"flex" —— 清浮动的选择器名里就有 .home-grid / .related-grid。
+        # 不能直接查 "grid"/"flex" —— 清浮动的选择器名里就有 .home-grid。
         flat = re.sub(r"\s+", "", self.code)
         for token in ("rgba(", "border-radius", "box-shadow", "text-shadow", "transform",
                       "display:flex", "display:grid", "grid-template", "flex:", "rem",
@@ -1549,7 +1880,8 @@ class LegacyCssCompatTest(TestCase):
 
         旧规则是 width: 100%; height: auto —— IE6 会自己算高度，算错的方向是纵向
         拉长（用户真机回归）。服务端已把图缩到栏宽以内、把真实像素写进属性，
-        浏览器按属性比例画就是对的，所以这里守的是「没有 IE6 尺寸」+「现代段还在」。
+        浏览器按属性比例画就是对的。现代与 IE7/8 的缩放挂在基础层的 html>body
+        子选择器上；IE6 不认子选择器，整条丢弃，所以这里守的是「IE6 没有尺寸规则」。
         """
         self.assertNotIn("* html .article-hero img", self.code,
                          "头图在 IE6 里只靠属性，不该有 CSS 规则")
@@ -1561,13 +1893,61 @@ class LegacyCssCompatTest(TestCase):
             self.assertNotIn(prop + ":", decl,
                              "IE6 不能给正文图 %s（旧浏览器会算错比例）" % prop)
         base = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
-        self.assertIn(".article-hero img { display: block; max-width: 100%; height: auto;", base)
-        self.assertIn(".prose img { display: block; max-width: 100%; height: auto;", base)
-        # 这两条必须整条待在 @media 里：IE6–8 不认媒体查询，跳过之后只按属性画。
+        self.assertIn(
+            "html>body .article-hero img { display: block; max-width: 100%; height: auto;",
+            base)
+        self.assertIn(
+            "html>body .prose img { display: block; max-width: 100%; height: auto;",
+            base)
+        # 基础层不能再有无前缀的 .prose img / .article-hero img：IE6 拿不到 html>body
+        # 前缀，但会认无前缀选择器，一旦漏出去就又开始算高度、纵向拉长。
         flat = re.sub(r"@media[^{]*\{(?:[^{}]*\{[^{}]*\}[^{}]*)*\}", "", base)
         flat = re.sub(r"\* html \.prose img \{[^}]*\}", "", flat)
-        self.assertNotIn(".prose img", flat, "正文图的缩放漏到媒体查询外面了，IE6 会纵向拉长")
-        self.assertNotIn(".article-hero img", flat)
+        selectors = [sel.strip() for sel, _ in re.findall(r"([^{}]+)\{([^{}]*)\}", flat)]
+        self.assertNotIn(".prose img", selectors, "正文图缩放漏成了 IE6 也认的选择器")
+        self.assertNotIn(".article-hero img", selectors)
+
+    def test_ie7_8_scale_rules_live_in_base_layer(self):
+        """IE7/8 落在两条通道之间：@media 从 IE9 起才认，* html 只有 IE6 认。
+
+        它们认 CSS 2.1 子选择器，所以缩放规则挂在基础层的 html>body 上；IE6 不认
+        子选择器，整条丢弃，仍按 <img> 属性排版。这条测试同时守住「规则不在媒体
+        查询里」和「IE6 补丁区里没有子选择器」。
+        """
+        base = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        outside_media = re.sub(
+            r"@media[^{]*\{(?:[^{}]*\{[^{}]*\}[^{}]*)*\}", "", base)
+        for selector in ("html>body .article-hero img", "html>body .prose img",
+                         "html>body .exhibit-media img", "html>body .media-box img"):
+            self.assertIn(selector, outside_media,
+                          "IE7/8 认不了媒体查询，缩放规则要留在基础层：%s" % selector)
+        exhibit = re.search(r"html>body \.exhibit-media img \{[^}]*\}", base)
+        self.assertIsNotNone(exhibit)
+        self.assertIn("max-width: 100%", exhibit.group(0))
+        self.assertIn("max-height: 180px", exhibit.group(0))
+        self.assertNotIn("html>body", self.code,
+                         "IE6 补丁区里不能写子选择器：IE6 会丢掉整条规则")
+
+    def test_ie8_width_auto_and_modern_strut(self):
+        """IE8 的 height 属性怪癖走 \0screen；居中标尺必须放在基础层，现代也要。"""
+        self.assertIn("@media \\0screen {", self.css)
+        self.assertIn("html>body .prose img,", self.css)
+        self.assertIn("html>body .media-box img { width: auto; }", self.css)
+        outside = re.sub(r"@media[^{]*\{(?:[^{}]*\{[^{}]*\}[^{}]*)*\}", "", self.css)
+        self.assertIn("html>body .exhibit-media:before", outside,
+                      "居中标尺不能只写在 IE8 媒体块里，现代浏览器同样需要")
+        self.assertIn("height: 180px; vertical-align: middle;", self.css)
+
+    def test_narrow_exhibit_override_matches_base_specificity(self):
+        """窄屏覆盖必须带同样的 html>body 前缀，否则压不过基础规则。
+
+        基础规则是 html>body .exhibit-media img（0,1,2），窄屏里若只写
+        .exhibit-media img（0,1,1），width:100% / max-height:none 会被基础规则盖掉，
+        手机上的展品封面就退回 180px 定高的小图。
+        """
+        self.assertIn(
+            "html>body .exhibit-media img { width: 100%; height: auto; max-height: none; }",
+            self.css)
 
     def test_cover_boxes_are_fixed_size(self):
         # 封面框的像素尺寸是服务端裁切的依据（queries.THUMB_CROP / FEATURE_CROP
@@ -1579,9 +1959,6 @@ class LegacyCssCompatTest(TestCase):
         self.assertIn(".news-item .thumb img { display: block; width: 100%; height: auto;", base)
         self.assertIn(".feature-media { float: left; width: 480px; height: 240px;", base)
         self.assertIn(".feature-body { margin-left: 480px;", base)
-        # 「继续阅读」的框高跟着图走（520:300），写死高低会把图裁掉一截。
-        self.assertNotIn(".rel-media { height: 150px", base)
-        self.assertIn(".rel-media img { display: block; width: 100%; height: auto;", base)
 
     def test_feature_body_does_not_float(self):
         # 两条 50% 浮动在 IE6 上取整后溢出，右栏会掉到图片下面、作者行错位。
@@ -1623,19 +2000,6 @@ class LegacyCssCompatTest(TestCase):
             if "ph-img" in selector:
                 self.assertNotIn("padding-top", body,
                                  "%s 又写死了上内边距，框一改尺寸就会偏" % selector.strip())
-        # 「继续阅读」的空框用 padding-bottom 按 300/520 的比例撑高，和有图的卡片等高。
-        self.assertIn(".rel-media-empty { padding-bottom: 57.6923%", head,
-                      "空框要按 REL_CROP 的比例撑高，否则和有图的卡片差一截")
-        self.assertNotIn("padding: 25% 0", head, "空框高度按 300/520 算，别再用「宽度一半」凑")
-
-    def test_empty_related_card_gets_the_ratio_class(self):
-        """空框靠 rel-media-empty 撑出 300/520；模板必须只在没有封面时才挂这个类。"""
-        path = Path(settings.BASE_DIR) / "legacy" / "templates" / "legacy" / "news_detail.html"
-        text = path.read_text(encoding="utf-8")
-        self.assertIn(
-            "{% if not r.rel_crop and not r.thumb_fallback and not r.thumb %} rel-media-empty{% endif %}",
-            text,
-            "有封面时挂 rel-media-empty 会让卡片多出一截空白")
 
     def test_active_tab_survives_hover(self):
         """IE6 把 :hover 的优先级算高了：选中项只写 .type-tab.active 时，
@@ -1647,22 +2011,13 @@ class LegacyCssCompatTest(TestCase):
         self.assertNotIn(".type-tab.active { background: #0756a2;", base,
                          "选中态要同时覆盖 :hover，否则 IE6 里会变白")
 
-    def test_tutorial_placeholder_is_centered_and_glyph_free(self):
-        """教程卡占位同样是「跟框走」；另外那两个符号在 XP 的宋体里没有字形。
+    def test_placeholders_avoid_glyphs_missing_on_xp(self):
+        """▶（U+25B6）与 ▤（U+25A4）在 Windows XP 的宋体里缺字形，IE6 直接画成
+        豆腐块。占位区一律写类型文字，跨系统都不会缺字。
 
-        ▶（U+25B6）与 ▤（U+25A4）在 Windows XP 的宋体里缺字形，IE6 直接画成
-        豆腐块。占位区改成写类型文字，跨系统都不会缺字。
+        占位文字本身由父框定位（`.ph-img`，见上一条）；教程列表改用新闻行后，
+        `.tcard-ph` 已经不存在，这里只守住「模板里不许再出现那两个符号」。
         """
-        base = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
-        match = re.search(r"\.tcard-ph\s*\{([^}]*)\}", base)
-        self.assertIsNotNone(match, "找不到 .tcard-ph")
-        decl = match.group(1)
-        self.assertIn("position: absolute", decl)
-        self.assertIn("top: 50%", decl)
-        self.assertIn("margin-top: -0.8em", decl)
-        self.assertIn("width: 100%", decl)
-        self.assertNotIn("right:", decl, "IE6 会把 left+right 拉伸收缩成内容宽，文字贴左")
-        self.assertNotIn("padding-top", decl, "占位文字不该再靠写死的上内边距定位")
         tpl_dir = Path(settings.BASE_DIR) / "legacy" / "templates" / "legacy"
         for path in sorted(tpl_dir.glob("*.html")):
             text = path.read_text(encoding="utf-8")
@@ -1673,29 +2028,36 @@ class LegacyCssCompatTest(TestCase):
         # IE6 会把浮动元素的水平 margin 翻倍；卡片现在直接不浮动、退成 520px 定宽块，
         # 双倍 margin 的问题随之消失。反过来 display:inline 会让 IE6 忽略 width，
         # 卡片框比图宽一截、图贴左（真机回归过），所以两个方向都要钉住。
-        for selector in (".rel-card", ".tcard", ".exhibit-card", ".media-box"):
+        for selector in (".exhibit-card", ".media-box"):
             self.assertNotIn("* html " + selector + " { display: inline", self.code,
                              "IE6 里 %s 不能退回 display:inline" % selector)
-        self.assertIn("* html .tcard", self.code)
+        self.assertIn("* html .exhibit-card", self.code)
         self.assertIn("float: none; width: 520px", self.code)
 
     def test_card_covers_become_fixed_width_on_ie6(self):
         """卡片封面在 IE6 里退成定宽单列，图片一条 CSS 尺寸都不给。
 
         图由服务端按 CARD_MAX_WIDTH 预缩、真实像素写进属性；IE6 一旦拿到百分比宽度，
-        高度就停在属性值上 = 纵向拉长（用户真机回归）。继续阅读的比例是固定的
-        REL_CROP（520×300），宽高都写死最稳。
+        高度就停在属性值上 = 纵向拉长（用户真机回归）。
         """
-        for selector in (".rel-card", ".tcard", ".exhibit-card", ".media-box"):
+        for selector in (".exhibit-card", ".media-box"):
             self.assertIn("* html " + selector, self.code,
                           "IE6 里 %s 要退成定宽单列" % selector)
-        self.assertIn("* html .rel-media img { width: 520px; height: 300px; }", self.code)
-        for selector in (".rel-media img", ".tcard-cover img", ".exhibit-media img",
-                         ".media-box img"):
+        for selector in (".exhibit-media img", ".media-box img"):
             self.assertNotIn("* html " + selector + " { width: 100%", self.code,
                              "IE6 里 %s 不能再按百分比改宽" % selector)
         # 正文图/头图同样不能有尺寸声明：见 test_content_images_have_no_ie6_sizing。
         self.assertNotIn("* html .article-hero img", self.code)
+
+    def test_crumb_owns_the_gap_above_cards(self):
+        """上留白归面包屑：.detail-layout 不再有上内边距，两栏才从同一条线开始。"""
+        base = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+        match = re.search(r"\.detail-layout\s*\{([^}]*)\}", base)
+        self.assertIsNotNone(match)
+        self.assertIn("padding: 0 0 8px", match.group(1))
+        match = re.search(r"\.detail-crumb\s*\{([^}]*)\}", base)
+        self.assertIsNotNone(match)
+        self.assertIn("margin: 28px 0 16px", match.group(1))
 
 class IntrinsicSizeTest(TestCase):
     """正文图片必须带原始像素宽高。
@@ -1737,10 +2099,11 @@ class IntrinsicSizeTest(TestCase):
         self.assertIn('height="80"', body)
         self.assertNotIn('width="240"', body)
 
-    def test_missing_file_renders_without_size(self):
+    def test_missing_file_becomes_placeholder(self):
         body = self._render('<p><img src="/media/news/none.jpg" alt="缺"></p>')
-        self.assertIn('src="/media/news/none.jpg"', body)
-        self.assertNotIn("width=", body)
+        self.assertNotIn("<img", body)
+        self.assertNotIn("/media/news/none.jpg", body)
+        self.assertIn("原图已丢失", body)
 
     def test_external_image_is_still_a_placeholder(self):
         body = self._render('<p><img src="https://cdn.example.com/a.png"></p>')
@@ -1764,7 +2127,7 @@ class IntrinsicSizeTest(TestCase):
         body = self._render('<p><img src="/media/news/wide.jpg" alt="宽图"></p>')
         self.assertIn('width="700"', body)
         self.assertIn('height="228"', body)
-        self.assertRegex(body, r'src="/legacy/img/[0-9a-f]{40}\.jpg"')
+        self.assertRegex(body, r'src="/legacy/img/[0-9a-f]{40}\.jpg\?[^"]*"')
         # 现代浏览器宽屏仍能取到原图（srcset 指回原路径 + 原始宽）。
         self.assertIn('srcset="/media/news/wide.jpg 1600w"', body)
 

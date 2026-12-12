@@ -10,7 +10,8 @@
 
 import hashlib
 import re
-from functools import wraps
+from functools import lru_cache, wraps
+from io import BytesIO
 from pathlib import Path
 
 from django.conf import settings
@@ -37,6 +38,7 @@ from .queries import (
     get_news,
     get_tutorial,
     hot_news,
+    hot_tutorials,
     human_size,
     latest_activities,
     latest_news,
@@ -46,10 +48,17 @@ from .queries import (
     related_activities,
     related_news,
     tutorial_card,
+    tutorial_types,
     tutorials_page,
     vote_options,
 )
-from .images import fallback_file, scaled_fallback, scaled_url
+from .images import (
+    fallback_file,
+    regenerate_variant,
+    scaled_fallback,
+    scaled_url,
+    verify_variant,
+)
 from .sanitize import bare_host, sanitize_legacy_html
 
 
@@ -265,7 +274,7 @@ def not_found(request, *args, **kwargs):
     """
     return _render("legacy/missing.html", {
         "what": "这个页面不存在，可能是地址写错了，或内容已经下线。",
-    }, status=404, request=request)
+    }, status=404)
 
 
 @readonly
@@ -422,8 +431,40 @@ def news_detail(request, pk):
         "content_html": content_html,
         "external_total": external_total,
         "unsupported_total": unsupported_total,
-        "related": [news_card(n, related=True) for n in related_news(news)],
+        "related": [news_card(n) for n in related_news(news)],
     }, request=request)
+
+
+@lru_cache(maxsize=1)
+def _throttled_image_bytes():
+    """图片额度用尽时的占位 JPEG（进程内只生成一次）。
+
+    不能回 429 + 空 body：<img> 拿到非 2xx 只会显示破图标，读者不知道
+    发生了什么；回一张固定的灰底占位图，页面至少是完整的。限流本身仍然
+    生效——昂贵的磁盘读/转码在 throttle.allow_request 处已经拦住了。
+    """
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return b""
+    image = Image.new("RGB", (320, 120), (238, 242, 247))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([0, 0, 319, 119], outline=(203, 213, 225))
+    draw.text((16, 52), "Too many image requests", fill=(107, 118, 134))
+    buffer = BytesIO()
+    image.save(buffer, "JPEG", quality=80)
+    return buffer.getvalue()
+
+
+def _image_throttled(throttle):
+    """限流兜底：200 + 占位图 + X-Legacy-Throttled，别让整页破图。"""
+    response = HttpResponse(_throttled_image_bytes(), content_type="image/jpeg", status=200)
+    response["Cache-Control"] = "no-store"
+    response["Retry-After"] = str(max(1, int(throttle.wait() or 60)))
+    response["X-Legacy-Throttled"] = "1"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["X-Robots-Tag"] = "noindex"
+    return response
 
 
 def _image_missing():
@@ -451,12 +492,20 @@ def image(request, token):
     """
     throttle = LegacyImageThrottle()
     if not throttle.allow_request(request, None):
-        response = HttpResponse(status=429)
-        response["Retry-After"] = str(max(1, int(throttle.wait() or 60)))
-        response["Cache-Control"] = "no-store"
-        response["X-Content-Type-Options"] = "nosniff"
-        return response
+        return _image_throttled(throttle)
     path = fallback_file(token)
+    if path is None:
+        # 缓存被清理后，签名 URL 自带源路径/尺寸，可以按需重转；
+        # 旧的无参数 URL 仍然只查缓存，miss 就是 404。
+        params = verify_variant(
+            token,
+            request.GET.get("src", ""),
+            request.GET.get("w", "0"),
+            request.GET.get("h", "0"),
+            request.GET.get("sig", ""),
+        )
+        if params is not None:
+            path = regenerate_variant(token, *params)
     if path is None:
         return _image_missing()
     headers = {
@@ -527,6 +576,8 @@ def tutorials_list(request):
     return _render("legacy/tutorials_list.html", {
         "page": page,
         "items": [tutorial_card(t) for t in page.object_list],
+        "hot": [tutorial_card(t) for t in hot_tutorials(limit=5)],
+        "types": tutorial_types(),
     }, request=request)
 
 
