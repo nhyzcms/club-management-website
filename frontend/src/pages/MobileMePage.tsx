@@ -3,6 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { useLoginModal } from "../components/LoginModalProvider";
 import MobileTabBar from "../components/MobileTabBar";
+import { TEST_ENV_URL } from "../constants";
+import { useBuildInfo } from "../hooks/useBuildInfo";
 import { formatUnreadCount, useUnreadCounts } from "../api/unreadBadges";
 import { THEME_OPTIONS, useTheme } from "../theme";
 import type { RoleVariant } from "../types/profile";
@@ -36,6 +38,8 @@ interface Entry {
   label: string;
   badge?: "dm" | "notif";
   hint?: string;
+  /** 站外链接（预演环境）：渲染成真正的 <a>，新标签页打开，语言与页脚入口一致。 */
+  external?: boolean;
 }
 
 /**
@@ -54,6 +58,8 @@ export default function MobileMePage() {
   const navigate = useNavigate();
   const counts = useUnreadCounts();
   const { pref: themePref, setPref: setThemePref } = useTheme();
+  // 环境标识由 /version/ 运行时下发（同一个镜像跑生产与预演），与页脚「测试环境」入口同一判据
+  const buildInfo = useBuildInfo();
 
   useEffect(() => {
     document.title = "我的 · 南汇一中传媒社";
@@ -113,6 +119,17 @@ export default function MobileMePage() {
     ...(isAppShell()
       ? [{ to: "/m/about-app", label: "关于 APP", hint: "版本、开源协议与官网" }]
       : []),
+    // 预演环境：与桌面页脚同一个判据——只在正式站出现，预演站里不再自己链自己
+    ...(buildInfo?.environment === "production"
+      ? [
+          {
+            to: TEST_ENV_URL,
+            label: "测试环境",
+            hint: "内部预演环境，需登录，数据与生产隔离",
+            external: true,
+          },
+        ]
+      : []),
   ];
 
   const badgeOf = (kind?: "dm" | "notif") => {
@@ -134,6 +151,30 @@ export default function MobileMePage() {
         <div className="m-list">
           {entries.map((e) => {
             const badge = badgeOf(e.badge);
+            const content = (
+              <>
+                <span className="m-list-label">
+                  {e.label}
+                  {e.hint && <span className="m-list-hint">{e.hint}</span>}
+                </span>
+                {badge > 0 && <span className="m-count-badge tnum">{formatUnreadCount(badge)}</span>}
+              </>
+            );
+            // 站外入口（预演环境）用真实链接：新标签页打开，保留长按复制 / 中键新开，
+            // rel=noopener 防止预演站通过 window.opener 反向操作正式页。
+            if (e.external) {
+              return (
+                <a
+                  key={e.to}
+                  className="m-list-item"
+                  href={e.to}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {content}
+                </a>
+              );
+            }
             return (
               <div
                 key={e.to}
@@ -145,11 +186,7 @@ export default function MobileMePage() {
                   if (ev.key === "Enter") open(e.to);
                 }}
               >
-                <span className="m-list-label">
-                  {e.label}
-                  {e.hint && <span className="m-list-hint">{e.hint}</span>}
-                </span>
-                {badge > 0 && <span className="m-count-badge tnum">{formatUnreadCount(badge)}</span>}
+                {content}
               </div>
             );
           })}

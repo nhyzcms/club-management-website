@@ -153,6 +153,8 @@
 }
 .m-list-item:last-child { border-bottom: none; }
 .m-list-item:active { background: var(--bg-soft); }
+/* 站外入口用真实 <a> 渲染：去掉链接的默认下划线，其余外观与普通条目一致 */
+a.m-list-item { text-decoration: none; }
 /* 右侧箭头：CSS 伪元素（border 旋转法） */
 .m-list-item::after {
   content: "";
