@@ -131,17 +131,20 @@ legacy 因此要在页面上把「你在哪」说清楚，否则读者分不清�
 - **test 环境**（`SITE_ENV` 大小写不敏感，见 `views._site_env()`）在页面最顶部挂
   `.test-banner`：`TEST` 徽标 +「测试环境 · 数据与生产隔离 · 请勿录入真实数据」+
   「返回生产 →」。404 页也挂——测试环境里最容易撞见的就是 404。
-- **生产**页脚给一个 `.footer-test-env` 链接，指向 test 环境的 `/legacy/`；test 环境不显示它。
+- **生产**页脚给一个 `.footer-test-env` 链接，指向 test 环境的 `/legacy/`（`TEST_ENV_URL`，
+  HTTPS `52603`）；test 环境不显示它。
 - 页脚每个环境都有版本 chip（发布版 `v1.4.1`，开发版 `v1.4.1+3`，规则与主站
-  `formatVersion()` 一致）和「更新日志」入口，链到 `/legacy/changelog/`：当前这一版的
-  发行说明，数据源与主站是同一个 `common.changelog.changelog_entry()`；没有内容时给空状态
-  而不是 404（「这一版没写说明」不该看起来像页面挂了）。
+  `formatVersion()` 一致）和「更新日志」入口，链到 `/legacy/changelog/`：**最近 5 次发版**
+  （`common.changelog.changelog_history()`，与主站「更新日志」同一个数据源）；老镜像里
+  还没有 `changelog_history.json` 时自动退回当前一版。没有内容时给空状态而不是 404
+  （「这一版没写说明」不该看起来像页面挂了）。
 
 两个 HTTPS 地址写在 `views.py` 顶部（`PRODUCTION_URL` / `TEST_ENV_URL`），与
 `frontend/src/constants.ts` 是同一对值；`SiteEnvironmentTest` 会读那个文件比对字面值，
-改一边忘了另一边会当场失败。HTTP 页面不重写这两个常量，而是在 `_site_meta(request)` 里
-按 `request.is_secure()` 改用 `settings.LEGACY_HTTP_PRODUCTION_URL` /
-`settings.LEGACY_HTTP_TEST_URL`，否则 IE6 的页脚/横幅一点又跳回 HTTPS。
+改一边忘了另一边会当场失败。HTTP 页面**只**在 `_site_meta(request)` 里把「返回生产」换成
+`settings.LEGACY_HTTP_PRODUCTION_URL`（明文 80），否则 IE6 一点又跳回 HTTPS。
+**测试入口不跟明文走**：测试环境自 2026-12 起只有 HTTPS，而生产 IP 带 HSTS，
+`http://…:52604/` 会被浏览器升级成 `https://…:52604/`，那个 vhost 只监听明文 → 400。
 横幅只能用 class——CSP 是 `style-src 'self'`，内联样式会被拦。
 
 ## 2026-11 安全审计后的约定
@@ -221,9 +224,24 @@ legacy 同时保留 HTTPS 和 HTTP 两条入口：
 | 生产 | `https://8.153.145.175/legacy/` | `http://8.153.145.175/legacy/` |
 | 测试 | `https://8.153.145.175:52603/legacy/` | `http://8.153.145.175:52604/legacy/` |
 
+**页脚只链接 HTTPS 那两列。** 生产 IP 带 HSTS，页面上的明文测试入口会被浏览器先升级成
+`https://…:52604/`，而 52604 只监听明文 vhost → 400（2026-12 线上实测；PR #460 把
+`TEST_ENV_URL` 改成 HTTPS 了，明文页的覆盖分支还留着）。测试的 HTTP 入口因此降级为
+**手工/IE6 直连入口**——IE6 不认 HSTS，照常能开。
+
 HTTP 只给 legacy 只读页，不是整站明文；测试的 `/legacy/` 仍走 Basic（页面、
 legacy CSS、图片都要求同一组测试账号），只是传输换成明文。nginx、防火墙和
 HSTS 注意事项见 [`deploy/legacy-http.md`](../deploy/legacy-http.md)。
+
+**80 上按 UA 分流（2026-12）**：IE6/7 连 TLS 1.2 都开不了（443 实测只收 TLS 1.2+，XP 最高
+TLS 1.0），所以「在 HTTPS 页面里给旧浏览器提示再跳 legacy」对它们等于不存在——
+`frontend/template.html` 里那段 `#legacy-notice` 只服务 IE9–11 / 老 Firefox。IE6 能到的只有
+明文 80，因此 80 上：老 UA（`MSIE [2-8]`、`Trident/[4-7]`、`Opera/[89]`、`Firefox/3`）
+`302 /old-browser/`，落地页 `static/legacy/old-browser.html`（HTML 4.01、样式内联、零外部
+请求）给说明和「进入精简版」按钮；其余 UA 保持 301 到 HTTPS；`/legacy/` 与
+`/static/legacy/` 用 `^~` 先命中，老浏览器不会在去 legacy 的路上被拦回来。分流响应带
+`Vary: User-Agent`，否则 301 会被缓存给所有 UA。nginx 片段见
+[`deploy/legacy-http.md`](../deploy/legacy-http.md)。
 
 本节下面的 XP/IE6 截图和 CSS 结论仍是验收依据：图片比例、两栏起点、封面裁切都按
 IE6 的结果定 API（服务端预缩/裁切、`<img>` 写死像素）。IE7/8 认基础层的
