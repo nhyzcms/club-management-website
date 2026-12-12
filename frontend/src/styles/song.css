@@ -277,3 +277,32 @@
 }
 
 .song-audit-filter { min-width: 170px; }
+
+/* —— 学生台的管理入口（对照明信片 pc-admin-bar / pc-admin-hint）—— */
+
+.song-admin-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-3);
+  font-size: 13px;
+  color: var(--muted);
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  padding: var(--s-2) var(--s-4);
+}
+.song-admin-bar a { color: var(--accent); font-weight: 600; text-decoration: none; }
+.song-admin-bar a:hover { text-decoration: underline; }
+
+.song-admin-hint {
+  margin: var(--s-4) auto 0;
+  font-size: 13px;
+  color: var(--muted);
+  background: var(--bg-soft);
+  border: 1px dashed var(--line-2);
+  border-radius: var(--r-md);
+  padding: var(--s-3) var(--s-4);
+  max-width: 480px;
+}
+.song-admin-hint a { color: var(--accent); font-weight: 600; margin-inline: 2px; }
