@@ -19,8 +19,10 @@ export interface SongSeasonInfo {
 }
 
 export interface SongClassOption {
+  id?: number;
   name: string;
   sort: number;
+  active?: boolean;
 }
 
 export interface SongGradeOption {
@@ -30,6 +32,7 @@ export interface SongGradeOption {
   label: string;
   sort: number;
   round_no: number;
+  active?: boolean;
   classes: SongClassOption[];
 }
 
@@ -157,6 +160,7 @@ export interface SongConfig {
     custom_prompt: string;
   } | null;
   ai: { configured: boolean; enabled: boolean; model: string };
+  inherited_from?: { id: number; name: string } | null;
 }
 
 export interface SongStats {
@@ -372,9 +376,11 @@ export const songApi = {
   adminSeasons: (): Promise<SongSeasonsResponse> => request("/admin/seasons/"),
   adminConfig: (seasonId?: number | null): Promise<SongConfig> =>
     request(withQuery("/admin/config/", { season: seasonId })),
+  adminConfigTemplate: (): Promise<SongConfig> =>
+    request("/admin/config/?template=1"),
   saveConfig: (data: unknown): Promise<SongConfig> =>
     request("/admin/config/", { method: "PUT", body: JSON.stringify(data) }),
-  adminSeason: (action: "activate" | "archive", seasonId?: number) =>
+  adminSeason: (action: "activate" | "archive" | "unarchive", seasonId?: number) =>
     request("/admin/season/", {
       method: "POST",
       body: JSON.stringify({ action, season_id: seasonId }),

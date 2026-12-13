@@ -18,6 +18,7 @@ const ACTIONS = [
   ["redraw", "重抽"],
   ["season_activate", "启用学期"],
   ["season_archive", "归档学期"],
+  ["season_unarchive", "取消归档"],
   ["season_config_update", "保存学期配置"],
   ["ai_config_update", "保存 AI 配置"],
   ["ai_test", "测试 AI 连接"],

@@ -68,12 +68,12 @@ def set_profile(season, user, *, real_name: str, grade_key: str, class_name: str
         )
         if student is not None and student.class_locked_at is not None:
             raise SubmissionError("班级已在首次登记时锁定，下学期才会自动解锁")
-        grade = SongGrade.objects.filter(season=season, key=grade_key).first()
+        grade = SongGrade.objects.filter(season=season, key=grade_key, active=True).first()
         if grade is None:
-            raise SubmissionError("年级不存在，请刷新页面后重选")
-        klass = SongClass.objects.filter(grade=grade, name=class_name).first()
+            raise SubmissionError("年级不存在或已停用，请刷新页面后重选")
+        klass = SongClass.objects.filter(grade=grade, name=class_name, active=True).first()
         if klass is None:
-            raise SubmissionError("班级不存在，请刷新页面后重选")
+            raise SubmissionError("班级不存在或已停用，请刷新页面后重选")
         if student is None:
             student = SongStudent.objects.create(
                 season=season, user=user, real_name=real_name, grade=grade, klass=klass,
@@ -184,6 +184,10 @@ def create_submission(
         )
         if student is None or student.klass_id is None:
             raise SubmissionError("请先登记点歌人姓名、年级和班级")
+        if (student.grade_id and not student.grade.active) or (
+            student.klass_id and not student.klass.active
+        ):
+            raise SubmissionError("你的年级 / 班级已停用，请联系老师更正后再提交")
         if student.success_count >= SUCCESS_LIMIT:
             raise SubmissionError("你本学期已经有一首歌被播放过了，名额让给其他同学吧")
         if student.submit_count >= SUBMIT_LIMIT:
@@ -248,14 +252,21 @@ def quotas(season, user) -> dict:
         student=student, status__in=SongSubmission.ACTIVE_STATUSES,
     ).first()
     remaining = max(0, SUBMIT_LIMIT - student.submit_count)
+    inactive = bool(
+        (student.grade_id and not student.grade.active)
+        or (student.klass_id and not student.klass.active)
+    )
     can = (
-        student.success_count < SUCCESS_LIMIT
+        not inactive
+        and student.success_count < SUCCESS_LIMIT
         and remaining > 0
         and day_used < DAILY_LIMIT
         and active is None
     )
     reason = ""
-    if student.success_count >= SUCCESS_LIMIT:
+    if inactive:
+        reason = "你的年级 / 班级已停用，请联系老师更正"
+    elif student.success_count >= SUCCESS_LIMIT:
         reason = "本学期名额已用"
     elif remaining <= 0:
         reason = "本学期提交次数已用完"

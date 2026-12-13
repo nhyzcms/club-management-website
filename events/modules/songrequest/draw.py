@@ -18,7 +18,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from . import lifecycle
-from .models import SongDayStop, SongDraw, SongGrade, SongSubmission, SongWeek
+from .models import SongClass, SongDayStop, SongDraw, SongGrade, SongSubmission, SongWeek
 
 
 def _iso(day) -> tuple[int, int]:
@@ -38,10 +38,10 @@ def ensure_week(season, day) -> SongWeek:
         week = SongWeek.objects.get(season=season, iso_year=iso_year, iso_week=iso_week)
         created = False
 
-    grades = list(SongGrade.objects.filter(season=season).order_by("sort", "id"))
+    grades = list(SongGrade.objects.filter(season=season, active=True).order_by("sort", "id"))
     by_id = {grade.pk: grade for grade in grades}
     order = [by_id[pk] for pk in (week.grade_order or []) if pk in by_id]
-    if len(order) != len(grades):
+    if {grade.pk for grade in order} != {grade.pk for grade in grades}:
         if grades:
             shift = (iso_week - 1) % len(grades)
             order = grades[shift:] + grades[:shift]
@@ -91,6 +91,7 @@ def ensure_day(season, day) -> list[SongDraw]:
             SongDraw.objects.select_for_update(skip_locked=True)
             .filter(
                 week__season=season,
+                grade__active=True,
                 scheduled_date__isnull=True,
                 status__in=[SongDraw.STATUS_PENDING, SongDraw.STATUS_DEFERRED],
             )
@@ -135,7 +136,9 @@ def pick_class(season, grade) -> object | None:
     """
     with transaction.atomic():
         grade = SongGrade.objects.select_for_update().get(pk=grade.pk)
-        classes = list(grade.classes.order_by("sort", "id"))
+        if not grade.active:
+            return None
+        classes = list(grade.classes.filter(active=True).order_by("sort", "id"))
         if not classes:
             return None
         n = len(classes)
@@ -179,6 +182,8 @@ def pick_class(season, grade) -> object | None:
 
 def _assign_song(draw: SongDraw, klass, season, *, exclude_ids=None) -> bool:
     """从指定班级的 approved 池随机抽一首，写回 draw。返回是否抽到。"""
+    if klass is None or not SongClass.objects.filter(pk=klass.pk, active=True).exists():
+        return False
     exclude = set(exclude_ids or [])
     qs = SongSubmission.objects.filter(
         season=season,
@@ -218,6 +223,20 @@ def _assign_song(draw: SongDraw, klass, season, *, exclude_ids=None) -> bool:
 
 def populate_draw(draw: SongDraw, season) -> SongDraw:
     """给一个已排期的 draw 选班级 + 选歌；没有候选则 vacant。"""
+    # 班级被停用：把已排的歌曲放回待播池，重新从启用班级里选。
+    if draw.klass_id and not SongClass.objects.filter(
+        pk=draw.klass_id, active=True,
+    ).exists():
+        if draw.submission_id:
+            current = draw.submission
+            if current is not None and current.status == SongSubmission.STATUS_SCHEDULED:
+                current.status = SongSubmission.STATUS_APPROVED
+                current.save(update_fields=["status", "updated_at"])
+        draw.klass = None
+        draw.submission = None
+        draw.pool_snapshot = []
+        draw.save(update_fields=["klass", "submission", "pool_snapshot"])
+
     # 停跑顺延的 draw 可能已经带着班级 / 歌曲；歌曲仍有效就保留。
     if draw.submission_id:
         current = SongSubmission.objects.filter(pk=draw.submission_id).first()
@@ -258,8 +277,12 @@ def refill_draw(draw_id: int, *, actor=None, reason: str = "") -> SongDraw:
         season = draw.week.season
         old_id = draw.submission_id
 
-        # 同班下一首（排除刚作废 / 撤回的那首）。
-        if draw.klass_id and _assign_song(
+        # 同班下一首（排除刚作废 / 撤回的那首）；停用班级不再补位。
+        same_class_active = bool(
+            draw.klass_id
+            and SongClass.objects.filter(pk=draw.klass_id, active=True).exists()
+        )
+        if draw.klass_id and same_class_active and _assign_song(
             draw, draw.klass, season, exclude_ids=[old_id] if old_id else None
         ):
             lifecycle.audit(
