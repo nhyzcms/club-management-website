@@ -98,6 +98,7 @@ export interface SongSubmission {
   ai_verdict?: Record<string, unknown>;
   ai_confidence?: number | null;
   ai_retryable?: boolean;
+  can_undo_review?: boolean;
   appeal_requested?: boolean;
 }
 
@@ -112,6 +113,9 @@ export interface SongDraw {
   status_label: string;
   deferred_from: string | null;
   note: string;
+  /** 最近一次可撤销动作：invalid / redraw；空串表示没有。 */
+  undo_action?: string;
+  can_undo_played?: boolean;
   song: {
     id: number;
     title: string;
@@ -465,6 +469,14 @@ export const songApi = {
   }> => request("/broadcast/today/"),
   broadcastAction: (drawId: number, action: "played" | "invalid", note = "") =>
     request(`/broadcast/draws/${drawId}/`, { method: "POST", body: JSON.stringify({ action, note }) }),
+  undoPlayed: (drawId: number) =>
+    request(`/broadcast/draws/${drawId}/undo/played/`, { method: "POST" }),
+  undoInvalid: (drawId: number) =>
+    request(`/broadcast/draws/${drawId}/undo/invalid/`, { method: "POST" }),
+  undoRedraw: (drawId: number) =>
+    request(`/admin/week/${drawId}/undo-redraw/`, { method: "POST" }),
+  undoReview: (id: number) =>
+    request(`/admin/review/${id}/undo/`, { method: "POST" }),
   broadcastStop: (): Promise<{ count: number; stopped: boolean }> =>
     request("/broadcast/stop/", { method: "POST" }),
   broadcastResume: (): Promise<{ count: number; stopped: boolean }> =>
