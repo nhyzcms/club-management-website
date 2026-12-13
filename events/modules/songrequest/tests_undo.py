@@ -174,3 +174,32 @@ class UndoReviewTests(SongFixture):
         SongSeason.objects.filter(pk=self.season.pk).update(status=SongSeason.STATUS_ARCHIVED)
         resp = self.client.post(f"/events/song/admin/review/{self.sub.pk}/undo/")
         self.assertEqual(resp.status_code, 400)
+
+
+class RedrawFallbackRegressionTests(SongFixture):
+    def test_teacher_redraw_tries_next_class_when_current_class_only_has_excluded_song(self):
+        for grade in self.grades[1:]:
+            grade.delete()
+        self.grades = [self.grades[0]]
+        grade = self.grades[0]
+        class_a, class_b = list(grade.classes.order_by("sort", "id"))
+        student_a = self.make_student("甲", grade, class_a)
+        student_b = self.make_student("乙", grade, class_b)
+        self.make_submission(student_a, title="A", artist="A")
+        self.make_submission(student_b, title="B", artist="B")
+
+        draw.ensure_week(self.season, self.today)
+        row = draw.ensure_day(self.season, self.today)[0]
+        self.assertEqual(row.klass_id, class_a.pk)
+        grade.refresh_from_db()
+        grade.round_no = 2
+        grade.cursor = 0
+        grade.save(update_fields=["round_no", "cursor"])
+        row.status = SongDraw.STATUS_DEFERRED
+        row.scheduled_date = None
+        row.save(update_fields=["status", "scheduled_date"])
+
+        draw.teacher_redraw(row.pk, self.teacher)
+        row.refresh_from_db()
+        self.assertEqual(row.klass_id, class_b.pk)
+        self.assertIsNotNone(row.submission_id)

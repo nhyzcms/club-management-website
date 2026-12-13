@@ -211,10 +211,12 @@ def withdraw_submission(submission: SongSubmission, user) -> SongSubmission:
             )
             if draw is not None:
                 draw_pk = draw.pk
-    if draw_pk:
-        from .draw import refill_draw
+        if draw_pk:
+            from .draw import refill_draw
 
-        refill_draw(draw_pk, actor=user, reason="withdraw")
+            # 补位和撤回放同一事务：补位失败时整体回滚，不留下“已撤回但仍
+            # 指向旧歌”的半截状态。
+            refill_draw(draw_pk, actor=user, reason="withdraw")
     return submission
 
 
@@ -488,24 +490,25 @@ def mark_invalid(draw_id: int, actor, note: str = "") -> SongDraw:
             target_type="draw", target_id=draw.pk,
             detail={"submission": submission.pk if submission else None},
         )
-    # 作废后补位：同班下一首 → 同年级下一班 → 空缺。
-    from .draw import refill_draw
+        # 作废后补位：同班下一首 → 同年级下一班 → 空缺。和“标记失效”放同一
+        # 事务：补位失败时整体回滚，不留下无法重试的 invalid 半截状态。
+        from .draw import refill_draw
 
-    refill_draw(draw.pk, actor=actor, reason="invalid")
-    refreshed = SongDraw.objects.get(pk=draw.pk)
-    state = dict(refreshed.undo_state or {})
-    state.update({
-        "refill_submission": refreshed.submission_id,
-        "refill_klass": refreshed.klass_id,
-        "refill_status": refreshed.status,
-    })
-    refreshed.undo_state = state
-    refreshed.note = (
-        "原曲链接失效，已补位" if refreshed.submission_id
-        else "原曲链接失效，暂无候选"
-    )
-    refreshed.save(update_fields=["undo_state", "note"])
-    return refreshed
+        refill_draw(draw.pk, actor=actor, reason="invalid")
+        refreshed = SongDraw.objects.get(pk=draw.pk)
+        state = dict(refreshed.undo_state or {})
+        state.update({
+            "refill_submission": refreshed.submission_id,
+            "refill_klass": refreshed.klass_id,
+            "refill_status": refreshed.status,
+        })
+        refreshed.undo_state = state
+        refreshed.note = (
+            "原曲链接失效，已补位" if refreshed.submission_id
+            else "原曲链接失效，暂无候选"
+        )
+        refreshed.save(update_fields=["undo_state", "note"])
+        return refreshed
 
 
 def stop_day(season, day, actor) -> int:

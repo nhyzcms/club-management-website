@@ -46,17 +46,24 @@ const WEEKDAYS = [
   { value: 7, label: "周日" },
 ];
 
+interface ClassDraft {
+  id?: number;
+  name: string;
+}
+
 interface GradeDraft {
+  id?: number;
   key: string;
   label: string;
-  classesText: string;
-  inactiveClasses: string[];
+  classes: ClassDraft[];
+  inactiveClasses: ClassDraft[];
 }
 
 interface InactiveGrade {
+  id?: number;
   key: string;
   label: string;
-  classes: string[];
+  classes: ClassDraft[];
 }
 
 interface SeasonDraft {
@@ -184,15 +191,21 @@ export default function SongManagePage() {
     }
     const allGrades = data.grades || [];
     setGrades(allGrades.filter((g) => g.active !== false).map((g) => ({
+      id: g.id,
       key: g.key,
       label: g.label,
-      classesText: g.classes.filter((c) => c.active !== false).map((c) => c.name).join("、"),
-      inactiveClasses: g.classes.filter((c) => c.active === false).map((c) => c.name),
+      classes: g.classes
+        .filter((c) => c.active !== false)
+        .map((c) => ({ id: c.id, name: c.name })),
+      inactiveClasses: g.classes
+        .filter((c) => c.active === false)
+        .map((c) => ({ id: c.id, name: c.name })),
     })));
     setInactiveGrades(allGrades.filter((g) => g.active === false).map((g) => ({
+      id: g.id,
       key: g.key,
       label: g.label,
-      classes: g.classes.map((c) => c.name),
+      classes: g.classes.map((c) => ({ id: c.id, name: c.name })),
     })));
     setInheritedFrom(data.inherited_from ?? null);
     if (data.rule) {
@@ -318,21 +331,31 @@ export default function SongManagePage() {
     const activePayload = grades
       .filter((g) => g.key.trim() && g.label.trim())
       .map((g, index) => ({
+        ...(g.id ? { id: g.id } : {}),
         key: g.key.trim(),
         label: g.label.trim(),
         sort: index,
-        classes: g.classesText.split(/[、,，\s]+/).map((x) => x.trim()).filter(Boolean),
+        classes: g.classes
+          .filter((klass) => klass.name.trim())
+          .map((klass) => ({
+            ...(klass.id ? { id: klass.id } : {}),
+            name: klass.name.trim(),
+          })),
       }));
     const payloadKeys = new Set(activePayload.map((g) => g.key));
+    const payloadIds = new Set(activePayload.map((g) => g.id).filter(Boolean));
     const originalGrades = config?.grades || [];
     const removedGrades = originalGrades.filter(
-      (g) => g.active !== false && !payloadKeys.has(g.key),
+      (g) => g.active !== false && !payloadKeys.has(g.key) && !payloadIds.has(g.id),
     );
     let removedClasses = 0;
     originalGrades.forEach((g) => {
-      if (g.active === false || !payloadKeys.has(g.key)) return;
-      const draft = activePayload.find((item) => item.key === g.key);
-      const names = new Set(draft?.classes || []);
+      if (g.active === false) return;
+      const draft = activePayload.find(
+        (item) => (item.id && item.id === g.id) || item.key === g.key,
+      );
+      if (!draft) return;
+      const names = new Set(draft.classes.map((klass) => klass.name));
       g.classes.forEach((klass) => {
         if (klass.active !== false && !names.has(klass.name)) removedClasses += 1;
       });
@@ -443,7 +466,7 @@ export default function SongManagePage() {
     setGrades(structure.grades.map((grade) => ({
       key: grade.key,
       label: grade.label,
-      classesText: grade.classes.join("、"),
+      classes: grade.classes.map((name) => ({ name })),
       inactiveClasses: [],
     })));
     setInactiveGrades([]);
@@ -456,9 +479,10 @@ export default function SongManagePage() {
     setGrades((prev) => [
       ...prev,
       {
+        id: target.id,
         key: target.key,
         label: target.label,
-        classesText: target.classes.join("、"),
+        classes: target.classes.map((klass) => ({ ...klass })),
         inactiveClasses: [],
       },
     ]);
@@ -468,11 +492,11 @@ export default function SongManagePage() {
   function restoreClass(gradeKey: string, name: string) {
     setGrades((prev) => prev.map((grade) => {
       if (grade.key !== gradeKey) return grade;
-      const names = grade.classesText.split(/[、,，\s]+/).map((item) => item.trim()).filter(Boolean);
+      const target = grade.inactiveClasses.find((klass) => klass.name === name);
       return {
         ...grade,
-        classesText: [...names, name].join("、"),
-        inactiveClasses: grade.inactiveClasses.filter((item) => item !== name),
+        classes: [...grade.classes, target ? { ...target } : { name }],
+        inactiveClasses: grade.inactiveClasses.filter((item) => item.name !== name),
       };
     }));
   }
@@ -757,7 +781,8 @@ export default function SongManagePage() {
 
                 <h3>年级与班级</h3>
                 <p className="muted">
-                  班级用「、」或逗号分隔。删除年级 / 从班级列表移除 = 停用，历史投稿与排期保留，可在下方恢复。
+                  每个班级一行。移除年级 / 班级 = 停用，历史投稿与排期保留，可在下方恢复；
+                  改年级键或班级名会更新原记录，不会把学生甩到停用旧行。
                 </p>
                 {!seasonId && config?.previous_structure && (
                   <div className="song-copy-structure">
@@ -776,24 +801,45 @@ export default function SongManagePage() {
                         onChange={(e) => setGrades(grades.map((g, i) => i === index ? { ...g, key: e.target.value } : g))} />
                       <input className="input" placeholder="年级名称（六年级）" value={grade.label}
                         onChange={(e) => setGrades(grades.map((g, i) => i === index ? { ...g, label: e.target.value } : g))} />
-                      <input className="input" placeholder="班级：1班、2班、3班" value={grade.classesText}
-                        onChange={(e) => setGrades(grades.map((g, i) => i === index ? { ...g, classesText: e.target.value } : g))} />
                       <button className="btn btn-ghost btn-sm" type="button"
-                        onClick={() => setGrades(grades.filter((_, i) => i !== index))}>停用</button>
+                        onClick={() => setGrades(grades.filter((_, i) => i !== index))}>停用年级</button>
+                    </div>
+                    <div className="song-class-list">
+                      {grade.classes.map((klass, classIndex) => (
+                        <div className="song-class-row" key={klass.id ?? `new-${classIndex}`}>
+                          <input className="input" placeholder="班级名称（1班）" value={klass.name}
+                            onChange={(e) => setGrades(grades.map((g, i) => i === index
+                              ? {
+                                ...g,
+                                classes: g.classes.map((item, classI) => classI === classIndex
+                                  ? { ...item, name: e.target.value }
+                                  : item),
+                              }
+                              : g))} />
+                          <button className="btn btn-ghost btn-sm" type="button"
+                            onClick={() => setGrades(grades.map((g, i) => i === index
+                              ? { ...g, classes: g.classes.filter((_, classI) => classI !== classIndex) }
+                              : g))}>移除</button>
+                        </div>
+                      ))}
+                      <button className="btn btn-ghost btn-sm" type="button"
+                        onClick={() => setGrades(grades.map((g, i) => i === index
+                          ? { ...g, classes: [...g.classes, { name: "" }] }
+                          : g))}>添加班级</button>
                     </div>
                     {grade.inactiveClasses.length > 0 && (
                       <div className="song-inactive-line">
                         <span className="muted">已停用班级：</span>
-                        {grade.inactiveClasses.map((name) => (
-                          <button key={name} className="btn btn-ghost btn-sm" type="button"
-                            onClick={() => restoreClass(grade.key, name)}>恢复 {name}</button>
+                        {grade.inactiveClasses.map((klass) => (
+                          <button key={klass.id ?? klass.name} className="btn btn-ghost btn-sm" type="button"
+                            onClick={() => restoreClass(grade.key, klass.name)}>恢复 {klass.name}</button>
                         ))}
                       </div>
                     )}
                   </div>
                 ))}
                 <button className="btn btn-secondary btn-sm" type="button"
-                  onClick={() => setGrades([...grades, { key: "", label: "", classesText: "", inactiveClasses: [] }])}>
+                  onClick={() => setGrades([...grades, { key: "", label: "", classes: [], inactiveClasses: [] }])}>
                   添加年级
                 </button>
                 {inactiveGrades.length > 0 && (
@@ -804,7 +850,7 @@ export default function SongManagePage() {
                       <div className="song-inactive-grade" key={grade.key}>
                         <span>
                           <b>{grade.label}</b>（{grade.key}）
-                          {grade.classes.length > 0 && ` · ${grade.classes.join("、")}`}
+                          {grade.classes.length > 0 && ` · ${grade.classes.map((klass) => klass.name).join("、")}`}
                         </span>
                         <button className="btn btn-ghost btn-sm" type="button"
                           onClick={() => restoreGrade(grade.key)}>恢复年级</button>

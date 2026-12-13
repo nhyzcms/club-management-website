@@ -323,13 +323,20 @@ def update_student_profile(
         "class_name": student.klass.name if student.klass_id else "",
         "class_locked": student.class_locked_at is not None,
     }
+    old_grade_id = student.grade_id
+    old_klass_id = student.klass_id
     if real_name:
         student.real_name = real_name[:64]
     if grade is not None:
         student.grade = grade
     if klass is not None:
         student.klass = klass
-    student.class_locked_at = None if unlock else timezone.now()
+    class_changed = student.grade_id != old_grade_id or student.klass_id != old_klass_id
+    if unlock:
+        student.class_locked_at = None
+    elif class_changed:
+        student.class_locked_at = timezone.now()
+    # 只改姓名时保持原锁定状态；否则管理员「只改姓名」会把刚解锁的学生又锁上。
     student.save(update_fields=[
         "real_name", "grade", "klass", "class_locked_at", "updated_at",
     ])
