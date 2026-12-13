@@ -184,9 +184,21 @@ class RuleInput(serializers.Serializer):
     banned_song_keys = serializers.ListField(child=serializers.CharField(max_length=160), required=False)
     banned_artists = serializers.ListField(child=serializers.CharField(max_length=120), required=False)
     banned_title_keywords = serializers.ListField(child=serializers.CharField(max_length=120), required=False)
-    blocked_regions = serializers.ListField(child=serializers.CharField(max_length=16), required=False)
+    blocked_languages = serializers.ListField(
+        child=serializers.ChoiceField(choices=["ja", "ko", "en", "other"]),
+        required=False,
+    )
+    blocked_language_other = serializers.CharField(
+        max_length=200, required=False, allow_blank=True, default="", trim_whitespace=True,
+    )
     allow_instrumental = serializers.BooleanField(required=False, default=True)
     custom_prompt = serializers.CharField(max_length=4000, required=False, allow_blank=True, default="")
+
+    def validate_blocked_languages(self, value):
+        return list(dict.fromkeys(value or []))
+
+    def validate_blocked_language_other(self, value):
+        return " ".join(str(value or "").split())
 
 
 class ConfigInput(serializers.Serializer):

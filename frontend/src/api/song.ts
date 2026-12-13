@@ -37,8 +37,9 @@ export interface SongGradeOption {
 }
 
 export interface SongRuleInfo {
-  blocked_regions: string[];
-  blocked_region_labels: string[];
+  blocked_languages: string[];
+  blocked_language_labels: string[];
+  blocked_language_other: string;
   allow_instrumental: boolean;
   banned_song_count: number;
   banned_ip_count: number;
@@ -161,7 +162,8 @@ export interface SongConfig {
     banned_song_keys: string[];
     banned_artists: string[];
     banned_title_keywords: string[];
-    blocked_regions: string[];
+    blocked_languages: string[];
+    blocked_language_other: string;
     allow_instrumental: boolean;
     custom_prompt: string;
   } | null;
