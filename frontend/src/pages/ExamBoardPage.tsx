@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
+import { ExamBroadcast } from "../components/ExamBroadcast";
 import {
   examApi,
   type Exam,
@@ -213,6 +214,55 @@ function matchBoard(subjects: ExamBatch["subjects"], nowMs: number): BoardStatus
   return { kind: "done" };
 }
 
+/**
+ * 默认批次（2026-12 定案）：**今天有科目 → 未来最近一场 → 最后一批**。
+ *
+ * 「今天有科目」取宽松口径：不要求此刻正在考试时段内。多个批次今天都有科目时，
+ * 优先「今天还有没考完的」，再退到「今天已考完」。
+ *
+ * 每次打开都重新定位，不读用户上次选了哪个批次。
+ */
+export function pickDefaultBatch(
+  batches: ExamBatch[], nowMs: number,
+): number | null {
+  if (!batches.length) return null;
+  const { date, hm: nowHm } = shanghaiParts(nowMs);
+  const rows = batches.map((batch) => {
+    const subjects = (batch.subjects ?? [])
+      .slice()
+      .sort((a, b) => `${a.exam_date}${a.start_time}`.localeCompare(`${b.exam_date}${b.start_time}`));
+    const dates = subjects.map((s) => s.exam_date);
+    return {
+      batch,
+      subjects,
+      dates,
+      first: dates[0] ?? "",
+      last: dates[dates.length - 1] ?? "",
+    };
+  });
+
+  // 1. 今天有科目
+  const today = rows.filter((r) => r.dates.includes(date));
+  if (today.length) {
+    const withLeft = today.filter((r) =>
+      r.subjects.some((s) => s.exam_date === date && s.end_time > nowHm),
+    );
+    const picked = withLeft.length ? withLeft : today;
+    picked.sort((a, b) => (a.first || "9999").localeCompare(b.first || "9999"));
+    return picked[0].batch.id;
+  }
+
+  // 2. 未来最近（按批次内最早科目日期）
+  const future = rows
+    .filter((r) => r.first > date)
+    .sort((a, b) => a.first.localeCompare(b.first));
+  if (future.length) return future[0].batch.id;
+
+  // 3. 全部已过去 → 最后一批（按批次内最晚科目日期）
+  const past = rows.slice().sort((a, b) => a.last.localeCompare(b.last));
+  return past[past.length - 1]?.batch.id ?? null;
+}
+
 function fieldsFromStatus(status: BoardStatus, title = "暂无考试", batchName = ""): DisplayFields {
   const base = { title, batchName };
   if (status.kind === "active") {
@@ -249,20 +299,7 @@ function fieldKey(fields: DisplayFields) {
   return `${fields.title}|${fields.batchName}|${fields.subject}|${fields.startCaption}|${fields.start}|${fields.end}|${fields.restHint}`;
 }
 
-function subjectPhase(subject: ExamSubject, nowMs: number): "done" | "active" | "upcoming" {
-  const { date, hm: nowHm } = shanghaiParts(nowMs);
-  const start = hm(subject.start_time);
-  const end = hm(subject.end_time);
-  if (subject.exam_date < date || (subject.exam_date === date && nowHm >= end)) return "done";
-  if (subject.exam_date === date && nowHm >= start && nowHm < end) return "active";
-  return "upcoming";
-}
 
-function phaseLabel(phase: "done" | "active" | "upcoming") {
-  if (phase === "done") return "已结束";
-  if (phase === "active") return "进行中";
-  return "未开始";
-}
 
 function cueFromStatus(status: BoardStatus): Cue | null {
   if (status.kind === "active" && status.remainSec > 0 && status.remainSec <= WARN_SECONDS) {
@@ -373,88 +410,6 @@ function ErrataCard({
   );
 }
 
-function ScheduleRail({
-  batch,
-  nowMs,
-}: {
-  batch: ExamBatch | null;
-  nowMs: number;
-}) {
-  const [open, setOpen] = useState(false);
-  const hoverRef = useRef(false);
-  const timerRef = useRef<number | null>(null);
-  const rows = (batch?.subjects ?? [])
-    .slice()
-    .sort((a, b) => `${a.exam_date} ${hm(a.start_time)}`.localeCompare(`${b.exam_date} ${hm(b.start_time)}`));
-  let lastDate = "";
-
-  const armCollapse = () => {
-    if (timerRef.current != null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      if (!hoverRef.current) setOpen(false);
-    }, SCHEDULE_COLLAPSE_MS);
-  };
-
-  useEffect(() => () => {
-    if (timerRef.current != null) window.clearTimeout(timerRef.current);
-  }, []);
-
-  return (
-    <aside
-      className={`schedule-rail${open ? " is-open" : " is-collapsed"}`}
-      aria-label="考试时间表"
-      onMouseEnter={() => {
-        hoverRef.current = true;
-        if (timerRef.current != null) {
-          window.clearTimeout(timerRef.current);
-          timerRef.current = null;
-        }
-      }}
-      onMouseLeave={() => {
-        hoverRef.current = false;
-        if (open) armCollapse();
-      }}
-    >
-      <button
-        type="button"
-        className="schedule-rail-head"
-        onClick={() => {
-          setOpen((current) => {
-            const next = !current;
-            if (next) armCollapse();
-            return next;
-          });
-        }}
-        title={open ? "收起时间表" : "展开时间表"}
-      >
-        <span>时间表</span>
-        {batch && <span className="schedule-rail-batch">{batch.name}</span>}
-        <span className="schedule-rail-toggle">{open ? "收起" : "展开"}</span>
-      </button>
-      {open && rows.length === 0 && <p className="schedule-empty">该批次暂无科目</p>}
-      {open && (
-        <ol className="schedule-list">
-          {rows.map((subject) => {
-            const phase = subjectPhase(subject, nowMs);
-            const showDate = subject.exam_date !== lastDate;
-            lastDate = subject.exam_date;
-            return (
-              <li key={subject.id} className={`schedule-row is-${phase}`}>
-                {showDate && <div className="schedule-date">{subject.exam_date}</div>}
-                <div className="schedule-row-body">
-                  <span className={`schedule-phase is-${phase}`}>{phaseLabel(phase)}</span>
-                  <span className="schedule-name">{subject.name}</span>
-                  <span className="schedule-time">{hm(subject.start_time)}–{hm(subject.end_time)}</span>
-                </div>
-              </li>
-            );
-          })}
-        </ol>
-      )}
-    </aside>
-  );
-}
 
 export default function ExamBoardPage() {
   const { openLogin, authNonce } = useLoginModal();
@@ -522,7 +477,10 @@ export default function ExamBoardPage() {
   }, []);
 
   const persistSelection = (examId: number | null, nextBatchId: number | null) => {
-    localStorage.setItem(SELECTION_KEY, JSON.stringify({ examId, batchId: nextBatchId }));
+    // 批次不再持久化（2026-12）：每次打开都按 pickDefaultBatch 重新定位，
+    // 只记住用户在看哪一场考试；nextBatchId 仍写 null 以清掉历史值。
+    void nextBatchId;
+    localStorage.setItem(SELECTION_KEY, JSON.stringify({ examId, batchId: null }));
   };
 
   const applyExam = useCallback((next: Exam | null, preferredBatchId?: number | null) => {
@@ -532,9 +490,8 @@ export default function ExamBoardPage() {
       batchIdRef.current = null;
       return;
     }
-    const preferred = preferredBatchId ?? loadSelection().batchId;
-    const found = next.batches.find((b) => b.id === preferred);
-    const chosen = found?.id ?? next.batches[0]?.id ?? null;
+    const chosen =
+      preferredBatchId ?? pickDefaultBatch(next.batches, Date.now()) ?? next.batches[0]?.id ?? null;
     setBatchId(chosen);
     batchIdRef.current = chosen;
     persistSelection(next.id, chosen);
@@ -566,7 +523,7 @@ export default function ExamBoardPage() {
       examApi.retrieve(targetId),
       examApi.currentErrata(targetId).catch(() => ({ data: [] as ExamErrata[] })),
     ]);
-    applyExam(examRow, saved.examId === targetId ? saved.batchId : null);
+    applyExam(examRow, null);
     ingestErrata(current.data ?? []);
     setDataSyncedAt(Date.now());
   }, [applyExam, ingestErrata]);
@@ -1402,35 +1359,17 @@ export default function ExamBoardPage() {
         </aside>
       )}
 
-      <ScheduleRail batch={batch} nowMs={nowMs} />
-
       <div className="board-container">
         <div className={`exam-heading board-fade ${fade}`}>
           <span id="exam-title">{fields.title}</span>
           {fields.batchName && <span id="exam-batch">{fields.batchName}</span>}
         </div>
-        <div className="row1">
-          <span id="current-time" className={clockUrgent ? "clock-urgent" : undefined}>{currentTime}</span>
-        </div>
-        <div className={`info-grid board-fade ${fade}`}>
-          <div className="left-col">
-            <span>当前科目：</span>
-            <span id="current-subject">{fields.subject}</span>
-          </div>
-          <div className="right-col" id="start-time-container">
-            <span>{fields.startCaption}</span>
-            <span id="start-time">{fields.start}</span>
-          </div>
-        </div>
-        <div className={`info-grid board-fade ${fade}`}>
-          <div className="empty-col">
-            {fields.restHint && <span className="rest-hint">{fields.restHint}</span>}
-          </div>
-          <div className="right-col" id="end-time-container">
-            <span>结束时间：</span>
-            <span id="end-time">{fields.end}</span>
-          </div>
-        </div>
+        <ExamBroadcast
+          batch={batch}
+          nowMs={nowMs}
+          currentTime={currentTime}
+          clockUrgent={clockUrgent}
+        />
       </div>
         </>
       )}

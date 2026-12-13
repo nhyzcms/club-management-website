@@ -31,9 +31,8 @@
             if (v === "light") { v = "system"; localStorage.setItem(k, "system"); }
           }
         } catch (e) {}
-        var pref = (v === "light" || v === "dark" || v === "system") ? v : "light";
-        // 与 theme.ts 的 getTheme 保持一致：App 壳内没存过偏好时默认「跟随系统」。
-        if (!v && isApp) pref = "system";
+        // 默认跟随系统（与 theme.ts 的 getTheme 保持一致）；存过偏好则用存的。
+        var pref = (v === "light" || v === "dark" || v === "system") ? v : "system";
         var resolved = pref === "system"
           ? ((window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light")
           : pref;
