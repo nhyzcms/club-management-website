@@ -423,6 +423,8 @@ class SongDraw(models.Model):
     )
     decided_at = models.DateTimeField("操作时间", null=True, blank=True)
     note = models.CharField("备注", max_length=300, blank=True, default="")
+    #: 最近一次可撤销操作的前置状态（失效 / 重抽）；不解析审计日志。
+    undo_state = models.JSONField("可撤销状态", default=dict, blank=True)
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
 
     class Meta:

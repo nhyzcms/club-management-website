@@ -406,3 +406,21 @@
   gap: 10px;
   margin-bottom: var(--s-3);
 }
+
+.song-review-recent { margin-bottom: var(--s-4); }
+.song-review-recent-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.song-review-recent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}

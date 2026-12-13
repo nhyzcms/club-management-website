@@ -364,6 +364,10 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
                 for marker in ("AI 初审暂不可用", "AI 初审超时", "AI 初审异常", "未启用")
             )
         )
+        data["can_undo_review"] = sub.status in (
+            SongSubmission.STATUS_APPROVED,
+            SongSubmission.STATUS_REJECTED,
+        )
     return data
 
 
@@ -380,6 +384,11 @@ def _draw_payload(draw: SongDraw, *, public: bool = False) -> dict:
         "status_label": draw.get_status_display(),  # type: ignore[attr-defined]
         "deferred_from": draw.deferred_from.isoformat() if draw.deferred_from else None,
         "note": draw.note,
+        "undo_action": (
+            "" if draw.status == SongDraw.STATUS_PLAYED
+            else (draw.undo_state or {}).get("action", "")
+        ),
+        "can_undo_played": draw.status == SongDraw.STATUS_PLAYED,
         "song": None,
     }
     if sub is not None:
@@ -1072,6 +1081,29 @@ class AdminReviewDecisionView(APIView):
         return Response({"submission": _submission_payload(submission, teacher=True)})
 
 
+class AdminReviewUndoView(APIView):
+    """撤销人工审核，回到待人工审核。"""
+
+    permission_classes = [CanReviewSong]
+
+    def post(self, request, pk: int):
+        submission = (
+            SongSubmission.objects.filter(pk=pk).select_related("season").first()
+        )
+        if submission is None:
+            return Response({"detail": "投稿不存在"}, status=404)
+        blocked = _archived_guard(submission.season)
+        if blocked:
+            return blocked
+        try:
+            submission = lifecycle.undo_review(pk, request.user)
+        except SongSubmission.DoesNotExist:
+            return Response({"detail": "投稿不存在"}, status=404)
+        except lifecycle.SongStateError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response({"submission": _submission_payload(submission, teacher=True)})
+
+
 class AdminPoolView(APIView):
     permission_classes = [CanReviewSong]
 
@@ -1173,6 +1205,31 @@ class AdminRedrawView(APIView):
             return blocked
         try:
             row = draw_mod.teacher_redraw(draw_id, request.user)
+        except SongDraw.DoesNotExist:
+            return Response({"detail": "抽取记录不存在"}, status=404)
+        except lifecycle.SongStateError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response({"draw": _draw_payload(row)})
+
+
+class AdminRedrawUndoView(APIView):
+    """撤销教师重抽：新曲回待播池，原班 / 原曲恢复。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request, draw_id: int):
+        draw = (
+            SongDraw.objects.filter(pk=draw_id)
+            .select_related("week__season")
+            .first()
+        )
+        if draw is None:
+            return Response({"detail": "抽取记录不存在"}, status=404)
+        blocked = _archived_guard(draw.week.season)
+        if blocked:
+            return blocked
+        try:
+            row = draw_mod.undo_redraw(draw_id, request.user)
         except SongDraw.DoesNotExist:
             return Response({"detail": "抽取记录不存在"}, status=404)
         except lifecycle.SongStateError as exc:
@@ -1465,6 +1522,10 @@ _AUDIT_ACTION_LABELS = {
     "invalid": "标记链接失效",
     "stop": "当日停跑",
     "resume": "恢复今日播放",
+    "undo_played": "撤销播放",
+    "undo_invalid": "撤销链接失效",
+    "undo_redraw": "撤销重抽",
+    "undo_review": "撤销审核",
     "redraw": "重抽",
     "season_activate": "启用学期",
     "season_archive": "归档学期",
@@ -1705,6 +1766,36 @@ class BroadcastDrawActionView(APIView):
                 row = lifecycle.mark_invalid(
                     draw_id, request.user, serializer.validated_data.get("note", ""),
                 )
+        except SongDraw.DoesNotExist:
+            return Response({"detail": "抽取记录不存在"}, status=404)
+        except lifecycle.SongStateError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response({"draw": _draw_payload(row)})
+
+
+class BroadcastDrawUndoView(APIView):
+    """撤销广播台误操作：已播放 / 链接失效。"""
+
+    permission_classes = [CanBroadcastSong]
+
+    def post(self, request, draw_id: int, action: str):
+        draw = (
+            SongDraw.objects.filter(pk=draw_id)
+            .select_related("week__season")
+            .first()
+        )
+        if draw is None:
+            return Response({"detail": "抽取记录不存在"}, status=404)
+        blocked = _archived_guard(draw.week.season)
+        if blocked:
+            return blocked
+        try:
+            if action == "played":
+                row = lifecycle.undo_played(draw_id, request.user)
+            elif action == "invalid":
+                row = lifecycle.undo_invalid(draw_id, request.user)
+            else:
+                return Response({"detail": "未知的撤销动作"}, status=400)
         except SongDraw.DoesNotExist:
             return Response({"detail": "抽取记录不存在"}, status=404)
         except lifecycle.SongStateError as exc:
