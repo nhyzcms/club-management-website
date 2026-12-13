@@ -308,3 +308,75 @@ def ensure_rule(season) -> SongRule:
 
 def default_rule(season) -> SongRule:
     return ensure_rule(season)
+
+
+def update_student_profile(
+    student: SongStudent, *, real_name: str, grade=None, klass=None,
+    unlock: bool, actor,
+) -> SongStudent:
+    """管理端更正学生姓名 / 年级 / 班级；可选解锁，让本人重新登记。"""
+    before = {
+        "real_name": student.real_name,
+        "grade": student.grade.label if student.grade_id else "",
+        "class_name": student.klass.name if student.klass_id else "",
+        "class_locked": student.class_locked_at is not None,
+    }
+    if real_name:
+        student.real_name = real_name[:64]
+    if grade is not None:
+        student.grade = grade
+    if klass is not None:
+        student.klass = klass
+    student.class_locked_at = None if unlock else timezone.now()
+    student.save(update_fields=[
+        "real_name", "grade", "klass", "class_locked_at", "updated_at",
+    ])
+    lifecycle.audit(
+        student.season, actor, "student_profile",
+        target_type="student", target_id=student.pk,
+        detail={
+            "before": before,
+            "after": {
+                "real_name": student.real_name,
+                "grade": student.grade.label if student.grade_id else "",
+                "class_name": student.klass.name if student.klass_id else "",
+                "class_locked": student.class_locked_at is not None,
+            },
+        },
+    )
+    lifecycle.notify_correction_user(
+        student.user,
+        title="点歌资料已更正",
+        note="老师更正了你的点歌姓名 / 年级 / 班级。",
+        group=f"student:{student.pk}",
+    )
+    return student
+
+
+def refund_submission_quota(student: SongStudent, actor) -> SongStudent:
+    """管理端退还 1 次提交次数（含当日次数）。"""
+    before = {
+        "submit_count": student.submit_count,
+        "day_submit_count": student.day_submit_count,
+    }
+    student.submit_count = max(0, student.submit_count - 1)
+    if student.last_submit_date == timezone.localdate():
+        student.day_submit_count = max(0, student.day_submit_count - 1)
+    student.save(update_fields=[
+        "submit_count", "day_submit_count", "updated_at",
+    ])
+    lifecycle.audit(
+        student.season, actor, "quota_refund",
+        target_type="student", target_id=student.pk,
+        detail={"before": before, "after": {
+            "submit_count": student.submit_count,
+            "day_submit_count": student.day_submit_count,
+        }},
+    )
+    lifecycle.notify_correction_user(
+        student.user,
+        title="点歌提交次数已退还",
+        note="老师退还了 1 次点歌提交次数。",
+        group=f"student:{student.pk}",
+    )
+    return student

@@ -60,6 +60,22 @@ def notify_correction(submission: SongSubmission, note: str) -> None:
     _notify(submission.student.user, "correction", submission, {"note": note})
 
 
+def notify_correction_user(user, *, title: str, note: str, group: str) -> None:
+    """给用户发一条不带投稿对象的更正通知（资料 / 次数）。"""
+    if user is None:
+        return
+    try:
+        notify(user, "songrequest", "correction", payload={
+            "type": "song_user",
+            "title": title,
+            "url": "/song",
+            "group": group,
+            "note": note,
+        })
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def notify_reviewers(submission: SongSubmission, *, actor=None) -> None:
     """投稿进入人工队列 → 通知持复核权的人（manage 隐含复核，一并收信）。"""
     try:
@@ -167,10 +183,18 @@ def withdraw_submission(submission: SongSubmission, user) -> SongSubmission:
             SongSubmission.STATUS_SCHEDULED,
         ):
             raise SongStateError("当前状态不能撤回")
-        was_scheduled = submission.status == SongSubmission.STATUS_SCHEDULED
+        previous_status = submission.status
+        was_scheduled = previous_status == SongSubmission.STATUS_SCHEDULED
+        submission.undo_state = {
+            "action": "withdraw",
+            "previous_status": previous_status,
+            "at": timezone.now().isoformat(),
+        }
         submission.status = SongSubmission.STATUS_WITHDRAWN
         submission.review_note = "本人撤回"
-        submission.save(update_fields=["status", "review_note", "updated_at"])
+        submission.save(update_fields=[
+            "status", "review_note", "undo_state", "updated_at",
+        ])
         audit(
             submission.season, user, "withdraw",
             target_type="submission", target_id=submission.pk,
@@ -190,6 +214,51 @@ def withdraw_submission(submission: SongSubmission, user) -> SongSubmission:
         from .draw import refill_draw
 
         refill_draw(draw_pk, actor=user, reason="withdraw")
+    return submission
+
+
+def restore_withdrawn(submission_id: int, actor) -> SongSubmission:
+    """管理端恢复学生撤回的投稿：回到待播池 / 待人工审核，不恢复原排期。"""
+    with transaction.atomic():
+        submission = (
+            SongSubmission.objects.select_for_update()
+            .select_related("student__user", "season")
+            .get(pk=submission_id)
+        )
+        if submission.season.status == SongSeason.STATUS_ARCHIVED:
+            raise SongStateError("该学期已归档，不能恢复投稿")
+        if submission.status != SongSubmission.STATUS_WITHDRAWN:
+            raise SongStateError("只有已撤回的投稿可以恢复")
+        if SongSubmission.objects.filter(
+            student_id=submission.student_id,
+            status__in=SongSubmission.ACTIVE_STATUSES,
+        ).exclude(pk=submission.pk).exists():
+            raise SongStateError("该同学已有新的活跃投稿，不能恢复这首")
+        state = dict(submission.undo_state or {})
+        previous = state.get("previous_status")
+        if previous == SongSubmission.STATUS_APPROVED:
+            target = SongSubmission.STATUS_APPROVED
+        elif previous == SongSubmission.STATUS_SCHEDULED:
+            # 原排期已被补位，不能回滚；回到待播池等老师重新排。
+            target = SongSubmission.STATUS_APPROVED
+        elif previous == SongSubmission.STATUS_MANUAL_PENDING:
+            target = SongSubmission.STATUS_MANUAL_PENDING
+        else:
+            # AI 初审中的撤回不重新跑 AI，交给人工。
+            target = SongSubmission.STATUS_MANUAL_PENDING
+        submission.status = target
+        submission.review_note = ""
+        submission.undo_state = {}
+        submission.save(update_fields=["status", "review_note", "undo_state", "updated_at"])
+        audit(
+            submission.season, actor, "restore_withdrawn",
+            target_type="submission", target_id=submission.pk,
+            detail={"previous_status": previous, "target": target},
+        )
+    notify_correction(
+        submission,
+        "老师恢复了你的投稿" + ("，已回到待播池" if target == SongSubmission.STATUS_APPROVED else "，请等待审核"),
+    )
     return submission
 
 

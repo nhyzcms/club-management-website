@@ -877,7 +877,13 @@ class SongAdminSiteTests(SongFixture):
         self.assertContains(first, "确认删除")
         self.assertTrue(SongSeason.objects.filter(pk=self.season.pk).exists())
 
-        second = self.client.post(url, {**payload, "post": "yes"})
+        wrong = self.client.post(url, {**payload, "post": "yes", "confirm_name": "wrong"})
+        self.assertEqual(wrong.status_code, 200)
+        self.assertTrue(SongSeason.objects.filter(pk=self.season.pk).exists())
+
+        second = self.client.post(
+            url, {**payload, "post": "yes", "confirm_name": self.season.name},
+        )
         self.assertEqual(second.status_code, 302)
         self.assertFalse(SongSeason.objects.filter(pk=self.season.pk).exists())
 
