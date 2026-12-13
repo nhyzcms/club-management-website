@@ -486,6 +486,39 @@ class SongAIConfig(models.Model):
         return bool(self.enabled and self.base_url.strip() and self.model.strip())
 
 
+class SongConfigSnapshot(models.Model):
+    """学期 / AI 配置保存前的快照，用于「撤销上次保存」。"""
+
+    KIND_SEASON = "season"
+    KIND_AI = "ai"
+    KIND_CHOICES = [(KIND_SEASON, "学期配置"), (KIND_AI, "AI 配置")]
+
+    kind = models.CharField("类型", max_length=12, choices=KIND_CHOICES)
+    season = models.ForeignKey(
+        SongSeason, verbose_name="学期", null=True, blank=True,
+        on_delete=models.CASCADE, related_name="config_snapshots",
+    )
+    payload = models.JSONField("快照内容", default=dict, blank=True)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="操作人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="song_config_snapshots",
+    )
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌配置快照"
+        verbose_name_plural = "跑操点歌配置快照"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["season", "kind"], name="songreq_snapshot_season_idx"),
+            models.Index(fields=["kind", "created_at"], name="songreq_snapshot_kind_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_kind_display()} · {self.created_at:%Y-%m-%d %H:%M}"
+
+
 class SongAuditLog(models.Model):
     """审核 / 重抽 / 广播操作审计（只增不改）。"""
 

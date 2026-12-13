@@ -382,6 +382,24 @@ export default function SongManagePage() {
     }
   }
 
+  async function undoConfig() {
+    if (!seasonId) return;
+    if (!window.confirm("撤销上一次配置保存？会恢复保存前的年级 / 班级启用状态和准入规则。")) return;
+    setLoading(true);
+    setError("");
+    setNotice("");
+    try {
+      await songApi.undoConfig(seasonId);
+      await loadConfig(seasonId);
+      await loadSeasons(seasonId);
+      setNotice("已撤销上一次配置保存。");
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function changeSeason(action: "activate" | "archive" | "unarchive") {
     if (!seasonId) return;
     const otherActive = seasons.find((item) => item.is_active && item.id !== seasonId);
@@ -673,6 +691,10 @@ export default function SongManagePage() {
                     {selectedSeason.status === "archived" && isSuperuser && (
                       <button className="btn btn-secondary btn-sm" type="button"
                         onClick={() => void changeSeason("unarchive")}>取消归档</button>
+                    )}
+                    {config?.can_undo && (
+                      <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
+                        onClick={() => void undoConfig()}>撤销上次保存</button>
                     )}
                   </div>
                 )}

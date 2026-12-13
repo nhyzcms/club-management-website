@@ -196,3 +196,15 @@ def default_rule_values() -> dict:
         "allow_instrumental": True,
         "custom_prompt": "",
     }
+
+
+#: 学期准入规则字段（配置继承 / 快照恢复共用一份真源）。
+RULE_FIELDS = (
+    "banned_ip_keywords",
+    "banned_song_keys",
+    "banned_artists",
+    "banned_title_keywords",
+    "blocked_regions",
+    "allow_instrumental",
+    "custom_prompt",
+)

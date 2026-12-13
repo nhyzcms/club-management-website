@@ -22,6 +22,7 @@ const ACTIONS = [
   ["student_profile", "更正学生资料"],
   ["quota_refund", "退还提交次数"],
   ["restore_withdrawn", "恢复撤回投稿"],
+  ["config_restore", "恢复配置快照"],
   ["redraw", "重抽"],
   ["season_activate", "启用学期"],
   ["season_archive", "归档学期"],

@@ -26,7 +26,8 @@ from accounts.models import is_verified
 from common import ai_openai
 
 from . import ai as ai_mod
-from .defaults import default_rule_values
+from . import snapshots
+from .defaults import RULE_FIELDS, default_rule_values
 from . import draw as draw_mod
 from . import lifecycle, metadata as metadata_mod, report as report_mod, services
 from .models import (
@@ -247,6 +248,7 @@ def _ai_config_payload(cfg) -> dict:
             "prompt_prefix": "",
             "api_key_set": False,
             "warnings": [],
+            "can_undo": snapshots.has_snapshot(snapshots.SongConfigSnapshot.KIND_AI),
         }
     warnings = []
     if ai_openai.is_opencode_base(cfg.base_url):
@@ -265,6 +267,7 @@ def _ai_config_payload(cfg) -> dict:
         "prompt_prefix": cfg.prompt_prefix or "",
         "api_key_set": bool(cfg.api_key),
         "warnings": warnings,
+        "can_undo": snapshots.has_snapshot(snapshots.SongConfigSnapshot.KIND_AI),
     }
 
 
@@ -735,19 +738,8 @@ class TrackIndexView(APIView):
 # 教师端
 # ---------------------------------------------------------------------------
 
-_SONG_RULE_FIELDS = (
-    "banned_ip_keywords",
-    "banned_song_keys",
-    "banned_artists",
-    "banned_title_keywords",
-    "blocked_regions",
-    "allow_instrumental",
-    "custom_prompt",
-)
-
-
 def _rule_values(rule) -> dict:
-    return {field: getattr(rule, field) for field in _SONG_RULE_FIELDS}
+    return {field: getattr(rule, field) for field in RULE_FIELDS}
 
 
 def _previous_season(exclude_pk=None):
@@ -781,6 +773,7 @@ class AdminConfigView(APIView):
             "rule": _rule_values(rule) if rule else None,
             "inherited_from": None,
             "previous_structure": None,
+            "can_undo": bool(season and snapshots.has_snapshot("season", season)),
             "ai": self._ai_summary(),
         }
 
@@ -909,6 +902,8 @@ class AdminConfigView(APIView):
         is_new = season is None
 
         with transaction.atomic():
+            if not is_new:
+                snapshots.snapshot_season(season, request.user)
             # 唯一约束要求：先把别的 active 归档，再把目标设为 active。
             if target_status == SongSeason.STATUS_ACTIVE:
                 SongSeason.objects.filter(status=SongSeason.STATUS_ACTIVE).exclude(
@@ -959,7 +954,7 @@ class AdminConfigView(APIView):
                 rule = SongRule.objects.create(season=season, **baseline)
             else:
                 rule = services.ensure_rule(season)
-            for field in _SONG_RULE_FIELDS:
+            for field in RULE_FIELDS:
                 if field in rule_data:
                     setattr(rule, field, rule_data[field])
             rule.updated_by = request.user
@@ -1332,17 +1327,21 @@ class AdminAIConfigView(APIView):
         serializer = AIConfigInput(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        cfg = SongAIConfig.load() or SongAIConfig()
-        for field in (
-            "enabled", "base_url", "model", "extra_headers",
-            "timeout_seconds", "temperature", "prompt_prefix",
-        ):
-            if field in data:
-                setattr(cfg, field, data[field])
-        # 留空 = 保持原值；只有明确带新 key 才覆盖。
-        if data.get("api_key"):
-            cfg.api_key = data["api_key"]
-        cfg.save()
+        with transaction.atomic():
+            cfg = SongAIConfig.load()
+            if cfg is not None:
+                snapshots.snapshot_ai(request.user)
+            cfg = cfg or SongAIConfig()
+            for field in (
+                "enabled", "base_url", "model", "extra_headers",
+                "timeout_seconds", "temperature", "prompt_prefix",
+            ):
+                if field in data:
+                    setattr(cfg, field, data[field])
+            # 留空 = 保持原值；只有明确带新 key 才覆盖。
+            if data.get("api_key"):
+                cfg.api_key = data["api_key"]
+            cfg.save()
         lifecycle.audit(
             _season(), request.user, "ai_config_update",
             target_type="ai_config",
@@ -1354,6 +1353,41 @@ class AdminAIConfigView(APIView):
                 "api_key_changed": bool(data.get("api_key")),
             },
         )
+        return Response(_ai_config_payload(cfg))
+
+
+class AdminConfigUndoView(APIView):
+    """撤销当前学期上一次配置保存。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        blocked = _archived_guard(season)
+        if blocked:
+            return blocked
+        snapshot = snapshots.latest_snapshot(snapshots.SongConfigSnapshot.KIND_SEASON, season)
+        if snapshot is None:
+            return Response({"detail": "没有可撤销的配置保存"}, status=400)
+        try:
+            season = snapshots.restore_season(snapshot, request.user)
+        except (ValueError, lifecycle.SongStateError) as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response({"season": _season_payload(season), "restored": True})
+
+
+class AdminAIUndoView(APIView):
+    """撤销上一次 AI 配置保存。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request):
+        snapshot = snapshots.latest_snapshot(snapshots.SongConfigSnapshot.KIND_AI)
+        if snapshot is None:
+            return Response({"detail": "没有可撤销的 AI 配置保存"}, status=400)
+        cfg = snapshots.restore_ai(snapshot, request.user)
         return Response(_ai_config_payload(cfg))
 
 
@@ -1631,6 +1665,7 @@ _AUDIT_ACTION_LABELS = {
     "student_profile": "更正学生资料",
     "quota_refund": "退还提交次数",
     "restore_withdrawn": "恢复撤回投稿",
+    "config_restore": "恢复配置快照",
     "redraw": "重抽",
     "season_activate": "启用学期",
     "season_archive": "归档学期",
