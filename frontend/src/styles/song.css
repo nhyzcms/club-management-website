@@ -160,6 +160,7 @@
   .song-grade-row { grid-template-columns: minmax(0, 1fr); }
 }
 .song-grade-block { margin-bottom: 10px; }
+.song-language-other { margin-top: 8px; }
 .song-class-list {
   display: flex;
   flex-direction: column;

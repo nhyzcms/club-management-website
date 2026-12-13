@@ -89,7 +89,8 @@ const EMPTY_RULE = {
   banned_song_keys: "",
   banned_artists: "",
   banned_title_keywords: "",
-  blocked_regions: [] as string[],
+  blocked_languages: [] as string[],
+  blocked_language_other: "",
   allow_instrumental: true,
   custom_prompt: "",
 };
@@ -214,7 +215,8 @@ export default function SongManagePage() {
         banned_song_keys: data.rule.banned_song_keys.join("\n"),
         banned_artists: data.rule.banned_artists.join("\n"),
         banned_title_keywords: data.rule.banned_title_keywords.join("\n"),
-        blocked_regions: data.rule.blocked_regions,
+        blocked_languages: data.rule.blocked_languages,
+        blocked_language_other: data.rule.blocked_language_other,
         allow_instrumental: data.rule.allow_instrumental,
         custom_prompt: data.rule.custom_prompt,
       });
@@ -387,7 +389,8 @@ export default function SongManagePage() {
           banned_song_keys: lines(rule.banned_song_keys),
           banned_artists: lines(rule.banned_artists),
           banned_title_keywords: lines(rule.banned_title_keywords),
-          blocked_regions: rule.blocked_regions,
+          blocked_languages: rule.blocked_languages,
+          blocked_language_other: rule.blocked_language_other,
           allow_instrumental: rule.allow_instrumental,
           custom_prompt: rule.custom_prompt,
         },
@@ -861,23 +864,31 @@ export default function SongManagePage() {
 
                 <h3>准入规则</h3>
                 <div className="song-form-grid">
-                  <label className="field">
-                    <span>禁用地区</span>
+                  <div className="field">
+                    <span>禁用歌词语言</span>
                     <div className="song-checks">
-                      {[["jp", "日本"], ["kr", "韩国"], ["western", "欧美"], ["other", "其他"]].map(([value, label]) => (
+                      {[["ja", "日语"], ["ko", "韩语"], ["en", "英语"], ["other", "其他"]].map(([value, label]) => (
                         <label key={value} className="song-check">
-                          <input type="checkbox" checked={rule.blocked_regions.includes(value)}
+                          <input type="checkbox" checked={rule.blocked_languages.includes(value)}
                             onChange={(e) => setRule({
                               ...rule,
-                              blocked_regions: e.target.checked
-                                ? [...rule.blocked_regions, value]
-                                : rule.blocked_regions.filter((x) => x !== value),
+                              blocked_languages: e.target.checked
+                                ? [...rule.blocked_languages, value]
+                                : rule.blocked_languages.filter((x) => x !== value),
                             })} />
                           {label}
                         </label>
                       ))}
                     </div>
-                  </label>
+                    {rule.blocked_languages.includes("other") && (
+                      <label className="field song-language-other">
+                        <span>其他禁用语言（多个语种用空格分隔，如：法语 德语）</span>
+                        <input className="input" value={rule.blocked_language_other}
+                          placeholder="法语 德语"
+                          onChange={(e) => setRule({ ...rule, blocked_language_other: e.target.value })} />
+                      </label>
+                    )}
+                  </div>
                   <label className="field song-check-line">
                     <span>纯音乐</span>
                     <label className="song-check">

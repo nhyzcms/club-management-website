@@ -192,7 +192,8 @@ def default_rule_values() -> dict:
         "banned_song_keys": list(DEFAULT_BANNED_SONG_KEYS),
         "banned_artists": list(DEFAULT_BANNED_ARTISTS),
         "banned_title_keywords": [],
-        "blocked_regions": ["jp", "kr"],
+        "blocked_languages": ["ja", "ko"],
+        "blocked_language_other": "",
         "allow_instrumental": True,
         "custom_prompt": "",
     }
@@ -204,7 +205,8 @@ RULE_FIELDS = (
     "banned_song_keys",
     "banned_artists",
     "banned_title_keywords",
-    "blocked_regions",
+    "blocked_languages",
+    "blocked_language_other",
     "allow_instrumental",
     "custom_prompt",
 )

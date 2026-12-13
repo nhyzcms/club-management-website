@@ -30,7 +30,7 @@ const PRESETS: Preset[] = [
     key: "deepseek",
     label: "DeepSeek",
     baseUrl: "https://api.deepseek.com/v1",
-    model: "deepseek-chat",
+    model: "deepseek-flash",
     timeout: 20,
     headers: {},
   },

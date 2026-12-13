@@ -457,9 +457,9 @@ def _rule_payload(season) -> dict | None:
     rule = SongRule.objects.filter(season=season).first()
     if rule is None:
         return {
-            "blocked_regions": [], "blocked_region_labels": [],
-            "allow_instrumental": True, "banned_song_count": 0,
-            "banned_ip_count": 0, "custom_prompt": "",
+            "blocked_languages": [], "blocked_language_labels": [],
+            "blocked_language_other": "", "allow_instrumental": True,
+            "banned_song_count": 0, "banned_ip_count": 0, "custom_prompt": "",
         }
     return rule_summary(rule)
 

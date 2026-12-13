@@ -288,11 +288,14 @@ class SongGradeAdmin(_SongReadOnlyAdmin):
 
 @admin.register(SongRule)
 class SongRuleAdmin(_SongReadOnlyAdmin):
-    list_display = ["season", "blocked_regions", "allow_instrumental", "updated_at"]
+    list_display = [
+        "season", "blocked_languages", "blocked_language_other",
+        "allow_instrumental", "updated_at",
+    ]
     readonly_fields = [
         "season", "banned_ip_keywords", "banned_song_keys", "banned_artists",
-        "banned_title_keywords", "blocked_regions", "allow_instrumental",
-        "custom_prompt", "updated_by", "updated_at",
+        "banned_title_keywords", "blocked_languages", "blocked_language_other",
+        "allow_instrumental", "custom_prompt", "updated_by", "updated_at",
     ]
 
 
