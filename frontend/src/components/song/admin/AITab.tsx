@@ -178,6 +178,23 @@ export default function AITab({
     });
   }
 
+  async function undoLastSave() {
+    if (!window.confirm("撤销上一次 AI 配置保存？会恢复保存前的连接参数与 Key。")) return;
+    onError("");
+    onNotice("");
+    setSaving(true);
+    try {
+      const data = await songApi.undoAIConfig();
+      apply(data);
+      setModels([]);
+      onNotice("已撤销上一次 AI 配置保存。");
+    } catch (err) {
+      onError(errMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function save() {
     setSaving(true);
     onError("");
@@ -473,6 +490,11 @@ export default function AITab({
         <span className="muted">
           保存后立即对新的投稿生效；已进入队列的投稿不受影响。
         </span>
+        {cfg?.can_undo && (
+          <button className="btn btn-ghost" type="button" onClick={undoLastSave} disabled={busy}>
+            撤销上次保存
+          </button>
+        )}
         <button className="btn btn-primary" type="button" onClick={save} disabled={busy}>
           {saving ? "保存中…" : "保存 AI 配置"}
         </button>

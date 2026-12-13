@@ -1,0 +1,201 @@
+"""配置快照：保存前留一份，支持「撤销上次保存」。"""
+from __future__ import annotations
+
+from datetime import date
+
+from django.db import transaction
+
+from . import lifecycle, services
+from .defaults import RULE_FIELDS
+from .models import (
+    SongAIConfig,
+    SongClass,
+    SongConfigSnapshot,
+    SongGrade,
+    SongRule,
+    SongSeason,
+)
+
+SEASON_LIMIT = 20
+AI_LIMIT = 10
+
+
+def _rule_values(rule) -> dict:
+    return {field: getattr(rule, field) for field in RULE_FIELDS}
+
+
+def _season_state(season: SongSeason) -> dict:
+    return {
+        "season": {
+            "id": season.pk,
+            "name": season.name,
+            "start_date": season.start_date.isoformat(),
+            "end_date": season.end_date.isoformat(),
+            "run_weekdays": list(season.run_weekdays or []),
+            "status": season.status,
+        },
+        "grades": [
+            {
+                "key": grade.key,
+                "label": grade.label,
+                "sort": grade.sort,
+                "active": grade.active,
+                "classes": [
+                    {"name": klass.name, "sort": klass.sort, "active": klass.active}
+                    for klass in grade.classes.order_by("sort", "id")
+                ],
+            }
+            for grade in season.grades.order_by("sort", "id")
+        ],
+        "rule": _rule_values(services.ensure_rule(season)),
+    }
+
+
+def _trim(kind: str, season) -> None:
+    limit = AI_LIMIT if kind == SongConfigSnapshot.KIND_AI else SEASON_LIMIT
+    qs = SongConfigSnapshot.objects.filter(kind=kind, season=season).order_by("-created_at", "-id")
+    extra = list(qs.values_list("id", flat=True)[limit:])
+    if extra:
+        SongConfigSnapshot.objects.filter(id__in=extra).delete()
+
+
+def snapshot_season(season: SongSeason, actor) -> SongConfigSnapshot:
+    snapshot = SongConfigSnapshot.objects.create(
+        kind=SongConfigSnapshot.KIND_SEASON,
+        season=season,
+        payload=_season_state(season),
+        actor=actor,
+    )
+    _trim(SongConfigSnapshot.KIND_SEASON, season)
+    return snapshot
+
+
+def snapshot_ai(actor) -> SongConfigSnapshot | None:
+    cfg = SongAIConfig.load()
+    if cfg is None:
+        return None
+    snapshot = SongConfigSnapshot.objects.create(
+        kind=SongConfigSnapshot.KIND_AI,
+        season=None,
+        payload={
+            "enabled": cfg.enabled,
+            "base_url": cfg.base_url,
+            "api_key": cfg.api_key,
+            "model": cfg.model,
+            "extra_headers": cfg.extra_headers or {},
+            "timeout_seconds": cfg.timeout_seconds,
+            "temperature": float(cfg.temperature or 0),
+            "prompt_prefix": cfg.prompt_prefix or "",
+        },
+        actor=actor,
+    )
+    _trim(SongConfigSnapshot.KIND_AI, None)
+    return snapshot
+
+
+def has_snapshot(kind: str, season=None) -> bool:
+    return SongConfigSnapshot.objects.filter(kind=kind, season=season).exists()
+
+
+def latest_snapshot(kind: str, season=None) -> SongConfigSnapshot | None:
+    return (
+        SongConfigSnapshot.objects.filter(kind=kind, season=season)
+        .order_by("-created_at", "-id")
+        .first()
+    )
+
+
+def restore_season(snapshot: SongConfigSnapshot, actor) -> SongSeason:
+    """把学期配置恢复到快照；不删除现有年级 / 班级，只改启用状态。"""
+    season = snapshot.season
+    if season is None:
+        raise ValueError("快照没有关联学期")
+    data = snapshot.payload or {}
+    season_data = data.get("season") or {}
+    with transaction.atomic():
+        for field in ("name",):
+            if season_data.get(field):
+                setattr(season, field, season_data[field])
+        if season_data.get("start_date"):
+            season.start_date = date.fromisoformat(season_data["start_date"])
+        if season_data.get("end_date"):
+            season.end_date = date.fromisoformat(season_data["end_date"])
+        if "run_weekdays" in season_data:
+            season.run_weekdays = list(season_data["run_weekdays"] or [])
+        target_status = season_data.get("status")
+        if target_status == SongSeason.STATUS_ACTIVE:
+            SongSeason.objects.filter(status=SongSeason.STATUS_ACTIVE).exclude(pk=season.pk).update(
+                status=SongSeason.STATUS_ARCHIVED,
+            )
+        if target_status:
+            season.status = target_status
+        season.save(update_fields=[
+            "name", "start_date", "end_date", "run_weekdays", "status", "updated_at",
+        ])
+
+        desired_keys = set()
+        for grade_data in data.get("grades") or []:
+            key = grade_data.get("key")
+            if not key:
+                continue
+            desired_keys.add(key)
+            grade, _ = SongGrade.objects.update_or_create(
+                season=season, key=key,
+                defaults={
+                    "label": grade_data.get("label", key),
+                    "sort": grade_data.get("sort", 0),
+                    "active": grade_data.get("active", True),
+                },
+            )
+            desired_classes = set()
+            for class_data in grade_data.get("classes") or []:
+                name = class_data.get("name")
+                if not name:
+                    continue
+                desired_classes.add(name)
+                SongClass.objects.update_or_create(
+                    grade=grade, name=name,
+                    defaults={
+                        "sort": class_data.get("sort", 0),
+                        "active": class_data.get("active", True),
+                    },
+                )
+            SongClass.objects.filter(grade=grade).exclude(name__in=desired_classes).update(active=False)
+        SongGrade.objects.filter(season=season).exclude(key__in=desired_keys).update(active=False)
+
+        rule = services.ensure_rule(season)
+        rule_data = data.get("rule") or {}
+        for field in RULE_FIELDS:
+            if field in rule_data:
+                setattr(rule, field, rule_data[field])
+        rule.updated_by = actor
+        rule.save()
+        lifecycle.audit(
+            season, actor, "config_restore",
+            target_type="snapshot", target_id=snapshot.pk,
+            detail={"kind": SongConfigSnapshot.KIND_SEASON},
+        )
+        snapshot.delete()
+    return season
+
+
+def restore_ai(snapshot: SongConfigSnapshot, actor) -> SongAIConfig:
+    cfg = SongAIConfig.load() or SongAIConfig()
+    data = snapshot.payload or {}
+    with transaction.atomic():
+        for field in (
+            "enabled", "base_url", "model", "extra_headers",
+            "timeout_seconds", "temperature", "prompt_prefix",
+        ):
+            if field in data:
+                setattr(cfg, field, data[field])
+        if "api_key" in data:
+            cfg.api_key = data["api_key"]
+        cfg.save()
+        lifecycle.audit(
+            None, actor, "config_restore",
+            target_type="snapshot", target_id=snapshot.pk,
+            detail={"kind": SongConfigSnapshot.KIND_AI},
+        )
+        snapshot.delete()
+    return cfg
