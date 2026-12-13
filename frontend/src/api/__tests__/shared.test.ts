@@ -7,6 +7,8 @@ import {
   getCSRFToken,
   humanizeApiError,
   readResponse,
+  resetCSRFCookieName,
+  setCSRFCookieName,
   setSupersedeHandler,
 } from "../shared";
 
@@ -171,6 +173,43 @@ describe("getCSRFToken", () => {
     document.cookie = "test_csrftoken=xyz789";
     expect(getCSRFToken()).toBe("xyz789");
     document.cookie = "test_csrftoken=; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+  });
+});
+
+// 生产与 test 同主机名、cookie 不按端口隔离：两个环境的 token 会同时存在。
+// 靠「取第一个匹配」会拿到对方环境的 token → 所有 POST 403（登录/退出/保存配置）。
+describe("getCSRFToken：按 /version/ 下发的名字精确读取", () => {
+  afterEach(() => {
+    resetCSRFCookieName();
+    for (const name of ["csrftoken", "test_csrftoken"]) {
+      document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+    }
+  });
+
+  it("两个 cookie 共存时各取各的，不串台", () => {
+    document.cookie = "csrftoken=prod-token";
+    document.cookie = "test_csrftoken=test-token";
+    setCSRFCookieName("test_csrftoken");
+    expect(getCSRFToken()).toBe("test-token");
+    setCSRFCookieName("csrftoken");
+    expect(getCSRFToken()).toBe("prod-token");
+  });
+
+  it("名字已下发但该 cookie 不存在：返回空串，绝不退回另一环境", () => {
+    document.cookie = "csrftoken=prod-token";
+    setCSRFCookieName("test_csrftoken");
+    expect(getCSRFToken()).toBe("");
+  });
+
+  it("未下发名字（旧后端）时沿用旧行为", () => {
+    document.cookie = "test_csrftoken=legacy";
+    expect(getCSRFToken()).toBe("legacy");
+  });
+
+  it("非法名字被忽略，退回旧行为", () => {
+    document.cookie = "csrftoken=abc";
+    setCSRFCookieName("bad name; document.cookie");
+    expect(getCSRFToken()).toBe("abc");
   });
 });
 

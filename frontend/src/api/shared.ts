@@ -229,12 +229,39 @@ export function setSupersedeHandler(fn: SupersedeHandler | null) {
   supersedeHandler = fn;
 }
 
+// CSRF cookie 名由后端 `/version/` 下发（它有权威的 ``settings.CSRF_COOKIE_NAME``）。
+//
+// 为什么不能靠「按顺序取第一个匹配」：生产与 test 部署在**同一主机名、不同端口**，
+// 浏览器不按端口隔离 cookie，所以两个环境的 `csrftoken` / `test_csrftoken` 会同时
+// 出现在 `document.cookie` 里。正则取第一个匹配时，先建的那个（通常是生产的）胜出，
+// 于是一个环境会拿着另一个环境的 token 去提交——Django 比对失败，所有 POST 403：
+// 登录报「没有权限」、退出登录毫无反应、保存配置报「您没有权限执行此操作」。
+let csrfCookieName: string | null = null;
+
+/** 记录当前环境真正的 CSRF cookie 名（来自 `/version/`；非法名一律忽略）。 */
+export function setCSRFCookieName(name?: string | null) {
+  csrfCookieName = name && /^[A-Za-z0-9_-]+$/.test(name) ? name : null;
+}
+
+/** 测试用：清掉记忆，回到「旧后端」行为。 */
+export function resetCSRFCookieName() {
+  csrfCookieName = null;
+}
+
 export function getCSRFToken(): string {
-  // test 环境与生产同主机名，Cookie 名带 test_ 前缀（issue #415）；
-  // 生产没有 test_csrftoken，两个分支互不影响。
+  if (csrfCookieName) {
+    // 精确按名字取：同名 cookie 只有本环境的，不会再串台。
+    const exact = document.cookie.match(
+      new RegExp(`(?:^|;\\s*)${csrfCookieName}=([^;]*)`),
+    );
+    return exact ? decodeURIComponent(exact[1]) : "";
+  }
+  // 兜底（/version/ 还没回来，或旧后端不下发名字）：沿用旧行为。
+  // test 环境与生产同主机名，Cookie 名带 test_ 前缀（issue #415）。
   const match = document.cookie.match(/(?:^|;\s*)(?:test_)?csrftoken=([^;]*)/);
   return match ? decodeURIComponent(match[1]) : "";
 }
+
 
 // ---- 适配器：独占 fetch / 头 / CSRF / 响应映射 ----
 export function createRequest(base: string) {

@@ -84,6 +84,10 @@ class VersionView(APIView):
         # 运行环境随部署变化（同镜像跑生产与 test），不能写进 build_info.json，
         # 只能运行时从 settings 取。前端靠它决定是否显示 TEST 横幅。
         data["environment"] = settings.SITE_ENV
+        # CSRF cookie 名同样随环境变（生产 csrftoken / test test_csrftoken，#415）。
+        # 前端必须按名字精确读取：两个环境的 cookie 在同一主机名下共存，
+        # 靠「取第一个匹配」会拿到另一环境的 token，导致所有 POST 403。
+        data["csrf_cookie_name"] = settings.CSRF_COOKIE_NAME
         response = Response(data)
         # 版本随部署才变，但缓存住会让「部署到底生效没」这件事看起来像没生效
         response["Cache-Control"] = "no-store"
