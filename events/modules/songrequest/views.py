@@ -6,17 +6,20 @@
 from __future__ import annotations
 
 import io
+import mimetypes
 from datetime import datetime, timedelta
+from urllib.parse import quote
 
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
-from django.http import HttpResponse
+from django.http import FileResponse, HttpResponse
 from django.utils import timezone
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from rest_framework import status as http_status
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
@@ -26,12 +29,15 @@ from accounts.models import is_verified
 from common import ai_openai
 
 from . import ai as ai_mod
+from . import announcements as announcement_mod
 from . import snapshots
 from .defaults import RULE_FIELDS, default_rule_values
 from . import draw as draw_mod
 from . import lifecycle, metadata as metadata_mod, report as report_mod, services
 from .models import (
     SongAIConfig,
+    SongAnnouncement,
+    SongAnnouncementAck,
     SongAuditLog,
     SongClass,
     SongDayStop,
@@ -50,6 +56,7 @@ from .rules import rule_summary
 from .serializers import (
     AIConfigInput,
     AIConfigProbeInput,
+    AnnouncementUploadInput,
     ConfigInput,
     DrawActionInput,
     MetadataPreviewInput,
@@ -309,6 +316,20 @@ def _season_payload(season) -> dict | None:
     }
 
 
+def _announcement_payload(announcement, *, acknowledged: bool = False) -> dict | None:
+    if announcement is None:
+        return None
+    return {
+        "id": announcement.pk,
+        "file_name": announcement.original_name,
+        "text": announcement.extracted_text,
+        "extract_note": announcement.extract_note,
+        "uploaded_at": announcement.uploaded_at.isoformat(),
+        "file_url": f"/events/song/announcement/file/?season={announcement.season_id}",
+        "acknowledged": bool(acknowledged),
+    }
+
+
 def _grades_payload(season, *, include_inactive: bool = False) -> list[dict]:
     """年级 / 班级选项。
 
@@ -490,6 +511,17 @@ class PortalView(APIView):
             )
         )
         cfg = SongAIConfig.load()
+        announcement = (
+            SongAnnouncement.objects.filter(season=season).first()
+            if season is not None else None
+        )
+        acknowledged = bool(
+            announcement is not None
+            and is_authenticated
+            and SongAnnouncementAck.objects.filter(
+                announcement=announcement, user=request.user,
+            ).exists()
+        )
         payload = {
             "authenticated": is_authenticated,
             "is_admin": is_admin,
@@ -497,6 +529,7 @@ class PortalView(APIView):
             "ai_ready": bool(cfg and cfg.ready),
             "user_id": request.user.pk if is_authenticated else None,
             "season": _season_payload(season),
+            "announcement": _announcement_payload(announcement, acknowledged=acknowledged),
             "grades": _grades_payload(season),
             "rule": _rule_payload(season),
             "me": None,
@@ -796,9 +829,14 @@ class AdminConfigView(APIView):
 
     def _payload(self, season) -> dict:
         rule = SongRule.objects.filter(season=season).first() if season else None
+        announcement = (
+            SongAnnouncement.objects.filter(season=season).first()
+            if season else None
+        )
         return {
             "season": _season_payload(season),
             "writable": bool(season and season.status != SongSeason.STATUS_ARCHIVED),
+            "announcement": _announcement_payload(announcement),
             "grades": _grades_payload(season, include_inactive=True),
             "rule": _rule_values(rule) if rule else None,
             "inherited_from": None,
@@ -838,6 +876,7 @@ class AdminConfigView(APIView):
         return {
             "season": None,
             "writable": True,
+            "announcement": None,
             "grades": [],
             "rule": rule,
             "inherited_from": inherited_from,
@@ -964,6 +1003,20 @@ class AdminConfigView(APIView):
             season.status if season is not None else SongSeason.STATUS_DRAFT
         )
         is_new = season is None
+        if target_status == SongSeason.STATUS_ACTIVE:
+            if season is None:
+                return Response(
+                    {"detail": "请先保存为草稿并上传点歌公告，再启用新学期"},
+                    status=http_status.HTTP_400_BAD_REQUEST,
+                )
+            if (
+                season.status != SongSeason.STATUS_ACTIVE
+                and not SongAnnouncement.objects.filter(season=season).exists()
+            ):
+                return Response(
+                    {"detail": "请先上传点歌公告，再启用学期"},
+                    status=http_status.HTTP_400_BAD_REQUEST,
+                )
 
         with transaction.atomic():
             if not is_new:
@@ -1053,6 +1106,121 @@ class AdminConfigView(APIView):
         )
         return Response(self._payload(season))
 
+class AdminAnnouncementUploadView(APIView):
+    """上传 / 替换学期公告；启用学期前必须有一份。"""
+
+    permission_classes = [CanManageSong]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        serializer = AnnouncementUploadInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        season = SongSeason.objects.filter(pk=serializer.validated_data["season"]).first()
+        if season is None:
+            return Response({"detail": "学期不存在"}, status=404)
+        blocked = _archived_guard(season)
+        if blocked:
+            return blocked
+
+        file = serializer.validated_data["file"]
+        extension = announcement_mod.file_extension(file.name)
+        if extension not in announcement_mod.ALLOWED_EXTENSIONS:
+            return Response(
+                {"detail": "公告只支持 PDF、Word（.docx / .doc）文件"},
+                status=http_status.HTTP_400_BAD_REQUEST,
+            )
+        if int(getattr(file, "size", 0) or 0) > announcement_mod.MAX_BYTES:
+            return Response(
+                {"detail": "公告文件不能超过 20 MB"},
+                status=http_status.HTTP_400_BAD_REQUEST,
+            )
+
+        text, note = announcement_mod.extract_text(file, extension)
+        with transaction.atomic():
+            old = (
+                SongAnnouncement.objects.select_for_update()
+                .filter(season=season)
+                .first()
+            )
+            if old is not None:
+                old.delete()
+            announcement = SongAnnouncement.objects.create(
+                season=season,
+                file=file,
+                original_name=str(file.name)[:255],
+                extracted_text=text,
+                extract_note=note,
+                uploaded_by=request.user,
+            )
+        lifecycle.audit(
+            season, request.user, "announcement_upload",
+            target_type="announcement", target_id=announcement.pk,
+            detail={"file_name": announcement.original_name, "extract_note": note},
+        )
+        return Response({
+            "announcement": _announcement_payload(announcement),
+        }, status=http_status.HTTP_201_CREATED)
+
+
+class AnnouncementAckView(APIView):
+    """学生确认已认真阅读当前学期公告。"""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        blocked = _student_gate(request)
+        if blocked:
+            return blocked
+        season = _season()
+        if season is None:
+            return Response({"detail": "当前没有进行中的点歌学期"}, status=400)
+        announcement = SongAnnouncement.objects.filter(season=season).first()
+        if announcement is None:
+            return Response({"detail": "当前学期还没有公告"}, status=400)
+        SongAnnouncementAck.objects.get_or_create(
+            announcement=announcement, user=request.user,
+        )
+        return Response({"acknowledged": True})
+
+
+class AnnouncementFileView(APIView):
+    """公告原文件下载 / 内嵌预览；非进行中学期需要管理权限。"""
+
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        raw = request.query_params.get("season")
+        try:
+            season_id = int(raw) if raw else (_season().pk if _season() else 0)
+        except (TypeError, ValueError):
+            return Response({"detail": "学期参数不正确"}, status=400)
+        season = SongSeason.objects.filter(pk=season_id).first()
+        if season is None:
+            return Response({"detail": "学期不存在"}, status=404)
+        if season.status != SongSeason.STATUS_ACTIVE and not CanManageSong().has_permission(
+            request, self,
+        ):
+            return Response({"detail": "没有权限查看该学期公告"}, status=403)
+        announcement = SongAnnouncement.objects.filter(season=season).first()
+        if announcement is None:
+            return Response({"detail": "该学期还没有公告"}, status=404)
+        try:
+            response = FileResponse(
+                announcement.file.open("rb"),
+                content_type=(
+                    mimetypes.guess_type(announcement.original_name)[0]
+                    or "application/octet-stream"
+                ),
+            )
+        except FileNotFoundError:
+            return Response({"detail": "公告文件已丢失"}, status=404)
+        response["Content-Disposition"] = (
+            "inline; filename*=UTF-8''"
+            + quote(announcement.original_name or "announcement")
+        )
+        return response
+
+
 class AdminSeasonActionView(APIView):
     permission_classes = [CanManageSong]
 
@@ -1095,6 +1263,14 @@ class AdminSeasonActionView(APIView):
             season.status = SongSeason.STATUS_ARCHIVED
             season.save(update_fields=["status", "updated_at"])
         elif action == "activate":
+            if (
+                season.status != SongSeason.STATUS_ACTIVE
+                and not SongAnnouncement.objects.filter(season=season).exists()
+            ):
+                return Response(
+                    {"detail": "请先上传点歌公告，再启用学期"},
+                    status=http_status.HTTP_400_BAD_REQUEST,
+                )
             SongSeason.objects.exclude(pk=season.pk).filter(
                 status=SongSeason.STATUS_ACTIVE,
             ).update(status=SongSeason.STATUS_ARCHIVED)
@@ -1776,6 +1952,7 @@ _AUDIT_ACTION_LABELS = {
     "season_archive": "归档学期",
     "season_unarchive": "取消归档",
     "season_config_update": "保存学期配置",
+    "announcement_upload": "上传点歌公告",
     "ai_config_update": "保存 AI 配置",
     "ai_test": "测试 AI 连接",
     "export_submissions": "导出投稿 Excel",

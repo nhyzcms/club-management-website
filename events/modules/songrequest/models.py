@@ -11,12 +11,15 @@ AI 初审 → 人工审核 → 待播池；每周每个年级一个名额（Song
 """
 from __future__ import annotations
 
+import uuid
 from decimal import Decimal
 
 from django.conf import settings
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Q
+
+from common.uploads import safe_extension
 
 
 def _default_run_weekdays() -> list[int]:
@@ -229,6 +232,67 @@ class SongRule(models.Model):
 
     def __str__(self) -> str:
         return f"{self.season.name} · 准入规则"
+
+
+def _announcement_upload_path(instance, filename: str) -> str:
+    """公告文件按学期分目录、随机文件名；保留原始文件名在 original_name。"""
+    ext = safe_extension(filename)
+    return f"song_announcements/season-{instance.season_id}/{uuid.uuid4().hex}{ext}"
+
+
+class SongAnnouncement(models.Model):
+    """每个学期一份点歌公告（PDF / Word）；上传新版会替换旧版并清空已读记录。"""
+
+    season = models.OneToOneField(
+        SongSeason, verbose_name="学期", on_delete=models.CASCADE,
+        related_name="announcement",
+    )
+    file = models.FileField("公告文件", upload_to=_announcement_upload_path, max_length=255)
+    original_name = models.CharField("原始文件名", max_length=255)
+    extracted_text = models.TextField("提取正文", blank=True, default="")
+    extract_note = models.CharField("提取说明", max_length=300, blank=True, default="")
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="上传人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="song_announcements_uploaded",
+    )
+    uploaded_at = models.DateTimeField("上传时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌公告"
+        verbose_name_plural = "跑操点歌公告"
+        ordering = ["-uploaded_at", "-id"]
+
+    def __str__(self) -> str:
+        return self.original_name
+
+
+class SongAnnouncementAck(models.Model):
+    """学生已认真阅读某学期公告；公告被替换时旧记录随公告级联删除。"""
+
+    announcement = models.ForeignKey(
+        SongAnnouncement, verbose_name="公告", on_delete=models.CASCADE,
+        related_name="acks",
+    )
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="学生账号", on_delete=models.CASCADE,
+        related_name="song_announcement_acks",
+    )
+    acknowledged_at = models.DateTimeField("确认时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌公告已读"
+        verbose_name_plural = "跑操点歌公告已读"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["announcement", "user"],
+                name="songrequest_unique_announcement_ack",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.announcement.original_name} · {self.user_id}"
 
 
 class SongSubmission(models.Model):

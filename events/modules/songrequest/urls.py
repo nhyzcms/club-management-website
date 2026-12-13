@@ -12,6 +12,8 @@ urlpatterns = [
     path("playlist/", views.PlaylistView.as_view(), name="song-playlist"),
     path("metadata/", views.MetadataPreviewView.as_view(), name="song-metadata"),
     path("tracks/", views.TrackIndexView.as_view(), name="song-tracks"),
+    path("announcement/file/", views.AnnouncementFileView.as_view(), name="song-announcement-file"),
+    path("announcement/ack/", views.AnnouncementAckView.as_view(), name="song-announcement-ack"),
     path("profile/", views.ProfileView.as_view(), name="song-profile"),
     path("submissions/", views.SubmissionListCreateView.as_view(), name="song-submissions"),
     path("my/", views.SubmissionListCreateView.as_view(), name="song-my"),
@@ -22,6 +24,11 @@ urlpatterns = [
     ),
     # —— 教师 ——
     path("admin/config/", views.AdminConfigView.as_view(), name="song-admin-config"),
+    path(
+        "admin/announcement/",
+        views.AdminAnnouncementUploadView.as_view(),
+        name="song-admin-announcement",
+    ),
     path("admin/config/undo/", views.AdminConfigUndoView.as_view(), name="song-admin-config-undo"),
     path("admin/seasons/", views.AdminSeasonsView.as_view(), name="song-admin-seasons"),
     path("admin/season/", views.AdminSeasonActionView.as_view(), name="song-admin-season"),

@@ -140,6 +140,8 @@ export default function SongManagePage() {
   const writable = !selectedSeason || selectedSeason.writable;
 
   const [config, setConfig] = useState<SongConfig | null>(null);
+  const [announcementFile, setAnnouncementFile] = useState<File | null>(null);
+  const [uploadingAnnouncement, setUploadingAnnouncement] = useState(false);
   const [queue, setQueue] = useState<SongSubmission[]>([]);
   const [recentDecisions, setRecentDecisions] = useState<
     { id: number; title: string; artist: string; action: "approve" | "reject" }[]
@@ -317,6 +319,23 @@ export default function SongManagePage() {
       setError(errMessage(err));
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function uploadAnnouncement() {
+    if (!seasonId || !announcementFile) return;
+    setUploadingAnnouncement(true);
+    setError("");
+    setNotice("");
+    try {
+      await songApi.uploadAnnouncement(seasonId, announcementFile);
+      setAnnouncementFile(null);
+      await loadConfig(seasonId);
+      setNotice("公告已上传；学生需要重新阅读并确认。");
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setUploadingAnnouncement(false);
     }
   }
 
@@ -780,6 +799,46 @@ export default function SongManagePage() {
                       </label>
                     ))}
                   </div>
+                </div>
+
+                <h3>点歌公告</h3>
+                <div className="song-announcement-admin">
+                  {config?.announcement ? (
+                    <p className="muted">
+                      已上传：<a href={config.announcement.file_url} target="_blank" rel="noreferrer">
+                        {config.announcement.file_name}
+                      </a>
+                      {" · "}
+                      {config.announcement.uploaded_at.slice(0, 16).replace("T", " ")}
+                      {config.announcement.extract_note && (
+                        <span className="song-hint-error"> · {config.announcement.extract_note}</span>
+                      )}
+                    </p>
+                  ) : (
+                    <p className="muted">尚未上传公告。启用学期前必须上传 PDF / Word 公告。</p>
+                  )}
+                  <div className="song-announcement-upload">
+                    <input
+                      type="file"
+                      className="input"
+                      accept=".pdf,.docx,.doc,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword"
+                      disabled={!seasonId || uploadingAnnouncement}
+                      onChange={(event) => setAnnouncementFile(event.target.files?.[0] || null)}
+                    />
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      type="button"
+                      disabled={!seasonId || !announcementFile || uploadingAnnouncement}
+                      onClick={() => void uploadAnnouncement()}
+                    >
+                      {uploadingAnnouncement ? "上传中…" : config?.announcement ? "替换公告" : "上传公告"}
+                    </button>
+                  </div>
+                  <p className="muted">
+                    {!seasonId
+                      ? "先保存草稿，拿到学期 ID 后即可上传公告。"
+                      : "支持 PDF / Word；替换后学生需要重新阅读并确认。"}
+                  </p>
                 </div>
 
                 <h3>年级与班级</h3>

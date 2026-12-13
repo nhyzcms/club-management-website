@@ -161,6 +161,33 @@
 }
 .song-grade-block { margin-bottom: 10px; }
 .song-language-other { margin-top: 8px; }
+.song-announcement-admin {
+  border: 1px dashed var(--line);
+  border-radius: var(--r-md);
+  padding: var(--s-3);
+  margin-bottom: var(--s-4);
+}
+.song-announcement-upload { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.song-announcement-upload .input { flex: 1; min-width: 220px; }
+.song-announcement-gate { max-width: 860px; margin: 0 auto; }
+.song-announcement-head h2 { margin: 8px 0 4px; }
+.song-announcement-text {
+  white-space: pre-wrap;
+  line-height: 1.8;
+  max-height: 55vh;
+  overflow: auto;
+  padding: var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-2, rgba(127, 127, 127, .06));
+}
+.song-announcement-ack {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: var(--s-4);
+}
 .song-class-list {
   display: flex;
   flex-direction: column;
