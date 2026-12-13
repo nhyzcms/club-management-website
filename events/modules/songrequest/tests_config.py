@@ -320,3 +320,64 @@ class SeasonScopedDedupeTests(ConfigFixture):
             url="https://music.163.com/song?id=777",
         )
         self.assertEqual(submission.season_id, self.season.pk)
+
+
+class ConfigChangeDrawTests(ConfigFixture):
+    def test_deactivating_class_reassigns_scheduled_draw(self):
+        for other in self.grades[1:]:
+            other.delete()
+        self.grades = [self.grades[0]]
+        grade = self.grades[0]
+        class_a, class_b = list(grade.classes.order_by("sort", "id"))
+        student = self.make_student("甲", grade, class_a)
+        sub = self.make_submission(student, title="A", artist="A")
+        draw.ensure_week(self.season, self.today)
+        rows = draw.ensure_day(self.season, self.today)
+        row = next(item for item in rows if item.grade_id == grade.pk)
+        self.assertEqual(row.klass_id, class_a.pk)
+
+        grades = []
+        for item in self.season.grades.order_by("sort"):
+            names = [klass.name for klass in item.classes.order_by("sort")]
+            if item.pk == grade.pk:
+                names = [class_b.name]
+            grades.append({
+                "key": item.key, "label": item.label,
+                "sort": item.sort, "classes": names,
+            })
+        resp = self.client.put(
+            "/events/song/admin/config/",
+            self.payload(season_id=self.season.pk, grades=grades),
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        row.refresh_from_db()
+        sub.refresh_from_db()
+        self.assertNotEqual(row.klass_id, class_a.pk)
+        self.assertEqual(sub.status, SongSubmission.STATUS_APPROVED)
+
+    def test_renaming_grade_and_class_preserves_student_reference(self):
+        grade = self.grades[0]
+        klass = grade.classes.order_by("sort", "id").first()
+        student = self.make_student("甲", grade, klass)
+        grades = [{
+            "id": grade.pk,
+            "key": "grade-renamed",
+            "label": "改名年级",
+            "sort": grade.sort,
+            "classes": [{"id": klass.pk, "name": "改名班级"}],
+        }]
+        resp = self.client.put(
+            "/events/song/admin/config/",
+            self.payload(season_id=self.season.pk, grades=grades),
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        grade.refresh_from_db()
+        klass.refresh_from_db()
+        student.refresh_from_db()
+        self.assertEqual(grade.key, "grade-renamed")
+        self.assertEqual(klass.name, "改名班级")
+        self.assertEqual(student.grade_id, grade.pk)
+        self.assertEqual(student.klass_id, klass.pk)
+        self.assertTrue(services.quotas(self.season, student.user)["can_submit"])

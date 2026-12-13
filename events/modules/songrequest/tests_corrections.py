@@ -129,3 +129,22 @@ class RestoreWithdrawnTests(SongFixture):
         SongSeason.objects.filter(pk=self.season.pk).update(status=SongSeason.STATUS_ARCHIVED)
         resp = self.client.post(f"/events/song/admin/submissions/{submission.pk}/restore/")
         self.assertEqual(resp.status_code, 400)
+
+
+class ProfileLockRegressionTests(SongFixture):
+    def test_name_only_edit_keeps_unlocked_class(self):
+        grade = self.grades[0]
+        klass = grade.classes.order_by("sort", "id").first()
+        student = self.make_student("甲", grade, klass)
+        student.class_locked_at = None
+        student.save(update_fields=["class_locked_at"])
+        client = APIClient()
+        client.force_authenticate(user=self.teacher)
+        resp = client.post(
+            f"/events/song/admin/students/{student.pk}/profile/",
+            {"real_name": "只改姓名"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        student.refresh_from_db()
+        self.assertIsNone(student.class_locked_at)

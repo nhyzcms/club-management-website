@@ -831,62 +831,96 @@ class AdminConfigView(APIView):
             return error
         return Response(self._payload(season))
 
-    def _sync_grades(self, season, grades_data) -> tuple[int, int]:
-        """把提交的年级/班级同步为「启用」，未提交的置为停用。"""
-        payload = {grade["key"]: grade for grade in grades_data}
-        deactivated_grades = 0
-        deactivated_classes = 0
+    def _sync_grades(self, season, grades_data) -> tuple[int, int, set[int], set[int]]:
+        """把提交的年级/班级同步为「启用」，未提交的置为停用。
 
-        existing = {grade.key: grade for grade in season.grades.all()}
-        for key, grade in existing.items():
-            data = payload.get(key)
-            if data is None:
-                if grade.active:
-                    grade.active = False
-                    grade.save(update_fields=["active"])
-                    deactivated_grades += 1
-                continue
-            updates = []
-            if not grade.active:
-                grade.active = True
-                updates.append("active")
-            if grade.label != data["label"]:
-                grade.label = data["label"]
-                updates.append("label")
-            sort = data.get("sort", 0)
-            if grade.sort != sort:
-                grade.sort = sort
-                updates.append("sort")
-            if updates:
-                grade.save(update_fields=updates)
+        年级按 ``id`` 优先匹配，班级也按 ``id`` 优先匹配；这样改年级键或
+        班级名时更新原行，不会把学生 / 历史投稿甩到已停用的旧行上。
+        旧客户端不传 id 时仍按 key / name 匹配。
+        """
+        existing = list(season.grades.all())
+        by_id = {grade.pk: grade for grade in existing}
+        by_key = {grade.key: grade for grade in existing}
+        seen_grade_ids: set[int] = set()
+        deactivated_grade_ids: set[int] = set()
+        deactivated_class_ids: set[int] = set()
 
         for index, data in enumerate(grades_data):
-            grade = existing.get(data["key"])
+            grade = by_id.get(data.get("id")) if data.get("id") else None
+            if grade is None:
+                grade = by_key.get(data["key"])
             if grade is None:
                 grade = SongGrade.objects.create(
                     season=season, key=data["key"], label=data["label"],
                     sort=data.get("sort", index), active=True,
                 )
-            desired = {name: order for order, name in enumerate(data.get("classes", []))}
-            for klass in grade.classes.all():
-                active = klass.name in desired
-                updates = []
-                if klass.active != active:
-                    klass.active = active
-                    updates.append("active")
-                    if not active:
-                        deactivated_classes += 1
-                if active and klass.sort != desired[klass.name]:
-                    klass.sort = desired[klass.name]
-                    updates.append("sort")
-                if updates:
-                    klass.save(update_fields=updates)
-            for name, order in desired.items():
-                SongClass.objects.update_or_create(
-                    grade=grade, name=name,
-                    defaults={"sort": order, "active": True},
-                )
-        return deactivated_grades, deactivated_classes
+                by_id[grade.pk] = grade
+                by_key[grade.key] = grade
+            else:
+                if grade.key != data["key"]:
+                    if SongGrade.objects.filter(
+                        season=season, key=data["key"],
+                    ).exclude(pk=grade.pk).exists():
+                        raise ValueError(f"年级键「{data['key']}」已被占用")
+                    by_key.pop(grade.key, None)
+                    grade.key = data["key"]
+                    by_key[grade.key] = grade
+                grade.label = data["label"]
+                grade.sort = data.get("sort", index)
+                grade.active = True
+                grade.save(update_fields=["key", "label", "sort", "active"])
+
+            seen_grade_ids.add(grade.pk)
+            classes = list(grade.classes.all())
+            by_class_id = {klass.pk: klass for klass in classes}
+            by_class_name = {klass.name: klass for klass in classes}
+            desired_ids: set[int] = set()
+
+            for order, item in enumerate(data.get("classes", [])):
+                name = item["name"]
+                class_id = item.get("id")
+                klass = by_class_id.get(class_id) if class_id else None
+                if klass is None:
+                    klass = by_class_name.get(name)
+                if klass is None:
+                    klass = SongClass.objects.create(
+                        grade=grade, name=name, sort=order, active=True,
+                    )
+                    by_class_id[klass.pk] = klass
+                    by_class_name[klass.name] = klass
+                else:
+                    old_name = klass.name
+                    if old_name != name:
+                        if SongClass.objects.filter(
+                            grade=grade, name=name,
+                        ).exclude(pk=klass.pk).exists():
+                            raise ValueError(f"{grade.label} 的班级名称「{name}」已被占用")
+                        by_class_name.pop(old_name, None)
+                        klass.name = name
+                        by_class_name[name] = klass
+                    klass.sort = order
+                    klass.active = True
+                    klass.save(update_fields=["name", "sort", "active"])
+                desired_ids.add(klass.pk)
+
+            for klass in classes:
+                if klass.pk not in desired_ids and klass.active:
+                    klass.active = False
+                    klass.save(update_fields=["active"])
+                    deactivated_class_ids.add(klass.pk)
+
+        for grade in existing:
+            if grade.pk not in seen_grade_ids and grade.active:
+                grade.active = False
+                grade.save(update_fields=["active"])
+                deactivated_grade_ids.add(grade.pk)
+
+        return (
+            len(deactivated_grade_ids),
+            len(deactivated_class_ids),
+            deactivated_grade_ids,
+            deactivated_class_ids,
+        )
 
     def put(self, request):
         serializer = ConfigInput(data=request.data)
@@ -937,19 +971,33 @@ class AdminConfigView(APIView):
                     "name", "start_date", "end_date", "run_weekdays", "status", "updated_at",
                 ])
 
-            deactivated_grades, deactivated_classes = self._sync_grades(season, data["grades"])
-            if deactivated_grades:
-                SongDraw.objects.filter(
-                    week__season=season,
-                    grade__active=False,
-                    scheduled_date__isnull=True,
-                    status=SongDraw.STATUS_PENDING,
-                ).update(
-                    status=SongDraw.STATUS_DEFERRED,
-                    note="年级已停用",
-                    decided_by=request.user,
-                    decided_at=timezone.now(),
+            try:
+                (
+                    deactivated_grades,
+                    deactivated_classes,
+                    deactivated_grade_ids,
+                    deactivated_class_ids,
+                ) = self._sync_grades(season, data["grades"])
+            except ValueError as exc:
+                transaction.set_rollback(True)
+                return Response({"detail": str(exc)}, status=400)
+
+            # 停用班级 / 年级后，已排期或待排期的 draw 不能再指向停用对象。
+            # 统一交给 populate_draw：班级停用会回池换班，年级停用会释放歌曲
+            # 并置空缺；这样不会出现“配置里已删掉，广播台还在播”的情况。
+            affected_draws = (
+                SongDraw.objects.filter(week__season=season)
+                .filter(
+                    Q(grade_id__in=deactivated_grade_ids)
+                    | Q(klass_id__in=deactivated_class_ids)
                 )
+                .exclude(status__in=[SongDraw.STATUS_PLAYED, SongDraw.STATUS_INVALID])
+                .select_related("grade", "klass", "submission", "week__season")
+            )
+            reassigned_draws = 0
+            for affected in affected_draws:
+                draw_mod.populate_draw(affected, season)
+                reassigned_draws += 1
 
             rule_data = data.get("rule") or {}
             if is_new:
@@ -977,6 +1025,7 @@ class AdminConfigView(APIView):
                 "grades": len(data["grades"]),
                 "deactivated_grades": deactivated_grades,
                 "deactivated_classes": deactivated_classes,
+                "reassigned_draws": reassigned_draws,
                 "run_weekdays": season.run_weekdays,
             },
         )
