@@ -146,3 +146,54 @@ class PlaylistGuardTests(SongFixture):
             resp = APIClient().get("/events/song/playlist/")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data, {"week": [], "today": []})
+
+
+class DayGuardRegressionTests(SongFixture):
+    def setUp(self):
+        super().setUp()
+        for grade in self.grades[1:]:
+            grade.delete()
+        self.grades = [self.grades[0]]
+        self.grade = self.grades[0]
+        self.klass = self.grade.classes.order_by("sort", "id").first()
+        self.student = self.make_student("甲", self.grade, self.klass)
+        self.sub = self.make_submission(self.student, title="A", artist="A")
+        draw.ensure_week(self.season, self.today)
+        self.row = draw.ensure_day(self.season, self.today)[0]
+
+    def test_mark_played_rejects_deferred_without_today_slot(self):
+        self.row.status = SongDraw.STATUS_DEFERRED
+        self.row.scheduled_date = None
+        self.row.save(update_fields=["status", "scheduled_date"])
+        with self.assertRaises(lifecycle.SongStateError):
+            lifecycle.mark_played(self.row.pk, self.teacher)
+        self.sub.refresh_from_db()
+        self.assertEqual(self.sub.status, SongSubmission.STATUS_SCHEDULED)
+
+    def test_broadcast_action_blocked_for_archived_season(self):
+        from django.utils import timezone as django_timezone
+        from .models import SongSeason
+
+        SongSeason.objects.filter(pk=self.season.pk).update(
+            status=SongSeason.STATUS_ARCHIVED,
+            updated_at=django_timezone.now(),
+        )
+        client = APIClient()
+        client.force_authenticate(user=self.broadcaster)
+        resp = client.post(
+            f"/events/song/broadcast/draws/{self.row.pk}/",
+            {"action": "played"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.sub.refresh_from_db()
+        self.assertEqual(self.sub.status, SongSubmission.STATUS_SCHEDULED)
+
+    def test_get_my_submissions_is_not_submit_throttled(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        client = APIClient()
+        client.force_authenticate(user=self.student.user)
+        codes = [client.get("/events/song/submissions/").status_code for _ in range(31)]
+        self.assertEqual(codes, [200] * 31)

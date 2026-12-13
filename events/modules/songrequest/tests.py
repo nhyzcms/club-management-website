@@ -24,6 +24,7 @@ from . import ai, draw, lifecycle, report, services
 from . import defaults as song_defaults
 from .links import LinkError, normalize_artist, normalize_title, parse_song_url
 from .metadata import MetadataResult, TrackMetadata
+from .timeutils import song_today
 from .models import (
     SongAIConfig,
     SongAuditLog,
@@ -46,7 +47,7 @@ class SongFixture(TestCase):
     """公共夹具：一个进行中的学期 + 五个年级 + 每级两个班。"""
 
     def setUp(self):
-        self.today = timezone.localdate()
+        self.today = song_today()
         self.season = SongSeason.objects.create(
             name="2026-2027 第一学期",
             start_date=self.today - timedelta(days=30),
@@ -282,6 +283,9 @@ class RotationTests(SongFixture):
         rows = draw.ensure_day(self.season, day + timedelta(days=7))
         second = next(row for row in rows if row.grade_id == self.grade.pk)
         self.assertEqual(second.klass_id, self.class_b.pk)
+        # 测试用未来日期推进轮换；真实广播只能确认今天，所以先把排期挪到今天。
+        second.scheduled_date = self.today
+        second.save(update_fields=["scheduled_date"])
         lifecycle.mark_played(second.pk, self.teacher)
 
         # 两个班都播过 → 进入下一轮，应该又回到 A。

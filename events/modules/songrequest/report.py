@@ -24,6 +24,8 @@ from django.utils import timezone
 from messaging.services import notify_perm
 
 from .models import SongDraw, SongWeek
+from .timeutils import song_today
+
 
 logger = logging.getLogger(__name__)
 
@@ -141,7 +143,7 @@ def finalize_finished_weeks(season, *, today=None) -> list[dict]:
     """把所有「已结束但还没发」的周补发一遍；返回本次发出的报告列表。"""
     if season is None:
         return []
-    today = today or timezone.localdate()
+    today = today or song_today()
     iso = today.isocalendar()
     weeks = (
         SongWeek.objects.filter(season=season, report_sent_at__isnull=True)
