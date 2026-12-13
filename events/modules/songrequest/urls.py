@@ -28,6 +28,11 @@ urlpatterns = [
     path("admin/ai/test/", views.AdminAITestView.as_view(), name="song-admin-ai-test"),
     path("admin/ai/models/", views.AdminAIModelsView.as_view(), name="song-admin-ai-models"),
     path("admin/submissions/", views.AdminSubmissionListView.as_view(), name="song-admin-submissions"),
+    path(
+        "admin/submissions/<int:pk>/ai-retry/",
+        views.AdminAISubmissionRetryView.as_view(),
+        name="song-admin-ai-retry",
+    ),
     path("admin/audit/", views.AdminAuditView.as_view(), name="song-admin-audit"),
     path(
         "admin/export/submissions.xlsx",

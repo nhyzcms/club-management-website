@@ -363,6 +363,21 @@ export default function SongManagePage() {
     }
   }
 
+  async function retryAI(id: number) {
+    setLoading(true);
+    setError("");
+    setNotice("");
+    try {
+      await songApi.aiRetry(id);
+      setNotice("已重新提交 AI 初审，结果会回到审核队列。");
+      await loadTab("review", seasonId);
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function redraw(id: number) {
     if (!window.confirm("确认重抽这一条？原曲会回到待播池。")) return;
     setLoading(true);
@@ -678,6 +693,10 @@ export default function SongManagePage() {
                           onClick={() => decide(sub.id, "approve")}>通过</button>
                         <button className="btn btn-danger" type="button" disabled={loading}
                           onClick={() => decide(sub.id, "reject")}>不通过</button>
+                        {sub.ai_retryable && (
+                          <button className="btn btn-ghost" type="button" disabled={loading}
+                            onClick={() => void retryAI(sub.id)}>重试 AI 初审</button>
+                        )}
                       </div>
                     </>
                   )}

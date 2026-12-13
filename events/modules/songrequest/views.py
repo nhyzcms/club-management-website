@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 from datetime import datetime, timedelta
 
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import Count, Q
 from django.http import HttpResponse
@@ -24,6 +25,7 @@ from rest_framework.views import APIView
 from accounts.models import is_verified
 from common import ai_openai
 
+from . import ai as ai_mod
 from . import draw as draw_mod
 from . import lifecycle, metadata as metadata_mod, report as report_mod, services
 from .models import (
@@ -203,7 +205,9 @@ class _AIDraft:
         self.timeout_seconds = number(
             "timeout_seconds", int, int(getattr(base, "timeout_seconds", 20) or 20), 5, 120,
         )
-        self.temperature = number("temperature", float, 0.0, 0.0, 2.0)
+        self.temperature = number(
+            "temperature", float, float(getattr(base, "temperature", 0) or 0), 0.0, 2.0,
+        )
         self.prompt_prefix = str(
             data.get("prompt_prefix")
             if data.get("prompt_prefix") is not None
@@ -239,7 +243,13 @@ def _ai_config_payload(cfg) -> dict:
             "temperature": 0.0,
             "prompt_prefix": "",
             "api_key_set": False,
+            "warnings": [],
         }
+    warnings = []
+    if ai_openai.is_opencode_base(cfg.base_url):
+        missing = ai_openai.missing_opencode_headers(cfg.extra_headers)
+        if missing:
+            warnings.append("OpenCode-GO 缺少请求头：" + "、".join(missing) + "（点「补全请求头」）")
     return {
         "configured": bool(cfg.base_url or cfg.model or cfg.api_key),
         "enabled": bool(cfg.enabled),
@@ -251,6 +261,7 @@ def _ai_config_payload(cfg) -> dict:
         "temperature": float(cfg.temperature or 0),
         "prompt_prefix": cfg.prompt_prefix or "",
         "api_key_set": bool(cfg.api_key),
+        "warnings": warnings,
     }
 
 
@@ -300,6 +311,7 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
         "ai_comment": sub.ai_comment,
         "review_note": sub.review_note,
         "created_at": sub.created_at.isoformat(),
+        "updated_at": sub.updated_at.isoformat(),
         "played_at": sub.played_at.isoformat() if sub.played_at else None,
         # 平台元数据交叉验证结果（学生端只看布尔；教师端能看到快照详情）。
         "metadata_verified": (sub.meta_snapshot or {}).get("status") == "matched",
@@ -324,6 +336,14 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
         data["ai_confidence"] = sub.ai_confidence
         data["appeal_requested"] = sub.appeal_requested
         data["metadata"] = sub.meta_snapshot or {}
+        data["ai_retryable"] = bool(
+            sub.status == SongSubmission.STATUS_MANUAL_PENDING
+            and sub.ai_checked_at
+            and any(
+                marker in (sub.ai_comment or "")
+                for marker in ("AI 初审暂不可用", "AI 初审超时", "AI 初审异常", "未启用")
+            )
+        )
     return data
 
 
@@ -411,10 +431,13 @@ class PortalView(APIView):
                 or request.user.has_perm("events.manage_songrequest")
             )
         )
+        cfg = SongAIConfig.load()
         payload = {
             "authenticated": is_authenticated,
             "is_admin": is_admin,
             "can_broadcast": can_broadcast,
+            "ai_ready": bool(cfg and cfg.ready),
+            "user_id": request.user.pk if is_authenticated else None,
             "season": _season_payload(season),
             "grades": _grades_payload(season),
             "rule": _rule_payload(season),
@@ -423,6 +446,14 @@ class PortalView(APIView):
             "today": [],
         }
         if season is not None:
+            # 页面访问顺带把超时卡住的 AI 投稿转人工；10 分钟一次，避免每次 GET 都扫表。
+            if season.status == SongSeason.STATUS_ACTIVE and cache.add(
+                "songrequest:ai_sweep", 1, 600,
+            ):
+                try:
+                    ai_mod.sweep_stuck(season)
+                except Exception:  # noqa: BLE001 —— 兜底不影响首屏
+                    pass
             try:
                 if season.start_date <= today <= season.end_date:
                     week = draw_mod.ensure_week(season, today)
@@ -759,7 +790,7 @@ class AdminConfigView(APIView):
                     )
 
             rule_data = data.get("rule") or {}
-            rule, _ = SongRule.objects.get_or_create(season=season)
+            rule = services.ensure_rule(season)
             for field in (
                 "banned_ip_keywords", "banned_song_keys", "banned_artists",
                 "banned_title_keywords", "blocked_regions", "allow_instrumental",
@@ -831,19 +862,10 @@ class AdminReviewQueueView(APIView):
             return error
         if season is None:
             return Response({"season": None, "results": [], "count": 0})
-        # 线程被杀 / 进程重启导致 ai_pending 卡住：超过 10 分钟转人工。
+        # 线程被杀 / 进程重启导致 ai_pending 卡住：超过 10 分钟转人工并通知审核人。
         # 已归档学期只读，不再改写它的状态。
         if season.status != SongSeason.STATUS_ARCHIVED:
-            cutoff = timezone.now() - timedelta(minutes=10)
-            SongSubmission.objects.filter(
-                season=season,
-                status=SongSubmission.STATUS_AI_PENDING,
-                created_at__lt=cutoff,
-            ).update(
-                status=SongSubmission.STATUS_MANUAL_PENDING,
-                ai_comment="AI 初审超时，已转人工审核",
-                ai_checked_at=timezone.now(),
-            )
+            ai_mod.sweep_stuck(season, actor=request.user)
         rows = (
             SongSubmission.objects.filter(
                 season=season, status=SongSubmission.STATUS_MANUAL_PENDING,
@@ -1151,6 +1173,59 @@ class AdminAIModelsView(APIView):
         return Response({"ok": True, "models": models})
 
 
+class AdminAISubmissionRetryView(APIView):
+    """AI 修好后，把「AI 不可用 / 超时」转人工的投稿重新送 AI 初审。"""
+
+    permission_classes = [CanReviewSong]
+
+    def post(self, request, pk: int):
+        cfg = SongAIConfig.load()
+        if cfg is None or not cfg.ready:
+            return Response(
+                {"detail": "AI 尚未启用或配置不完整，请先到「AI 审核」页保存并测试连接"},
+                status=400,
+            )
+        submission = (
+            SongSubmission.objects.filter(pk=pk).select_related("season").first()
+        )
+        if submission is None:
+            return Response({"detail": "投稿不存在"}, status=404)
+        blocked = _archived_guard(submission.season)
+        if blocked:
+            return blocked
+        if submission.status != SongSubmission.STATUS_MANUAL_PENDING:
+            return Response(
+                {"detail": "只有「待人工审核」的投稿可以重试 AI 初审"},
+                status=400,
+            )
+        with transaction.atomic():
+            locked = (
+                SongSubmission.objects.select_for_update()
+                .select_related("season")
+                .get(pk=pk)
+            )
+            if locked.status != SongSubmission.STATUS_MANUAL_PENDING:
+                return Response(
+                    {"detail": "投稿状态已变化，请刷新后再试"},
+                    status=400,
+                )
+            locked.status = SongSubmission.STATUS_AI_PENDING
+            locked.ai_verdict = {}
+            locked.ai_comment = ""
+            locked.ai_confidence = None
+            locked.ai_checked_at = None
+            locked.save(update_fields=[
+                "status", "ai_verdict", "ai_comment", "ai_confidence",
+                "ai_checked_at", "updated_at",
+            ])
+            lifecycle.audit(
+                locked.season, request.user, "ai_retry",
+                target_type="submission", target_id=locked.pk,
+            )
+        transaction.on_commit(lambda: ai_mod.queue_review(pk))
+        return Response({"submission": _submission_payload(locked, teacher=True)})
+
+
 def _admin_submission_queryset(request, season):
     """管理端投稿检索：状态 / 年级键 / 班级名 / 关键词（歌名、歌手、学生）。"""
     qs = SongSubmission.objects.filter(season=season).select_related(
@@ -1215,6 +1290,7 @@ class AdminSubmissionListView(APIView):
 _AUDIT_ACTION_LABELS = {
     "ai_review": "AI 初审",
     "ai_fallback": "AI 转人工",
+    "ai_retry": "重试 AI 初审",
     "approve": "人工通过",
     "reject": "人工驳回",
     "appeal": "申请复核",

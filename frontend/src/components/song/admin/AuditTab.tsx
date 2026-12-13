@@ -6,6 +6,7 @@ const ACTIONS = [
   ["", "全部动作"],
   ["ai_review", "AI 初审"],
   ["ai_fallback", "AI 转人工"],
+  ["ai_retry", "重试 AI 初审"],
   ["approve", "人工通过"],
   ["reject", "人工驳回"],
   ["appeal", "申请复核"],
