@@ -30,6 +30,7 @@ from .models import (
     SongAIConfig,
     SongAuditLog,
     SongClass,
+    SongDayStop,
     SongDraw,
     SongGrade,
     SongRule,
@@ -275,6 +276,7 @@ def _grades_payload(season) -> list[dict]:
     rows = []
     for grade in season.grades.order_by("sort", "id").prefetch_related("classes"):
         rows.append({
+            "id": grade.pk,
             "key": grade.key,
             "label": grade.label,
             "sort": grade.sort,
@@ -575,22 +577,24 @@ class PlaylistView(APIView):
         today = timezone.localdate()
         if not (season.start_date <= today <= season.end_date):
             return Response({"week": [], "today": []})
-        week = draw_mod.ensure_week(season, today)
-        if season.is_running_on(today):
-            draw_mod.ensure_day(season, today)
-        return Response({
-            "week": [
+        try:
+            week = draw_mod.ensure_week(season, today)
+            if season.is_running_on(today):
+                draw_mod.ensure_day(season, today)
+            week_rows = [
                 _draw_payload(row, public=True)
                 for row in SongDraw.objects.filter(week=week)
                 .select_related("grade", "klass", "submission", "week")
                 .order_by("slot_index")
-            ],
-            "today": [
+            ]
+            today_rows = [
                 _draw_payload(row, public=True)
                 for row in SongDraw.objects.filter(week__season=season, scheduled_date=today)
                 .select_related("grade", "klass", "submission", "week").order_by("slot_index")
-            ],
-        })
+            ]
+        except Exception:  # noqa: BLE001 —— 公开歌单不因抽取异常 500
+            return Response({"week": [], "today": []})
+        return Response({"week": week_rows, "today": today_rows})
 
 
 class MetadataPreviewView(APIView):
@@ -918,6 +922,7 @@ class AdminWeekView(APIView):
         if season is None:
             return Response({"season": None, "week": None, "draws": [], "carry": []})
         today = timezone.localdate()
+        in_term = season.start_date <= today <= season.end_date
         if season.status != SongSeason.STATUS_ARCHIVED:
             try:
                 report_mod.finalize_finished_weeks(season, today=today)
@@ -936,8 +941,8 @@ class AdminWeekView(APIView):
                 return Response({"detail": "周次参数不正确"}, status=400)
             if week is None:
                 return Response({"detail": "该周没有排期"}, status=404)
-        elif season.status == SongSeason.STATUS_ARCHIVED:
-            # 历史学期不按「今天」新建周计划，只展示最后一个已有周。
+        elif season.status == SongSeason.STATUS_ARCHIVED or not in_term:
+            # 历史 / 学期结束但未归档：不按「今天」新建周计划，只展示最后一个已有周。
             week = season.weeks.order_by("-iso_year", "-iso_week").first()
         else:
             week = draw_mod.ensure_week(season, today)
@@ -1222,6 +1227,7 @@ _AUDIT_ACTION_LABELS = {
     "played": "标记已播放",
     "invalid": "标记链接失效",
     "stop": "当日停跑",
+    "resume": "恢复今日播放",
     "redraw": "重抽",
     "season_activate": "启用学期",
     "season_archive": "归档学期",
@@ -1434,13 +1440,15 @@ class BroadcastTodayView(APIView):
     def get(self, request):
         season = _season()
         if season is None:
-            return Response({"season": None, "draws": []})
+            return Response({"season": None, "draws": [], "stopped": False})
         today = timezone.localdate()
         rows = draw_mod.ensure_day(season, today)
+        stopped = SongDayStop.objects.filter(season=season, date=today).exists()
         return Response({
             "season": _season_payload(season),
             "date": today.isoformat(),
             "running": season.is_running_on(today),
+            "stopped": stopped,
             "draws": [_draw_payload(row) for row in rows],
         })
 
@@ -1474,4 +1482,17 @@ class BroadcastStopView(APIView):
         if season is None:
             return Response({"detail": "当前没有进行中的学期"}, status=400)
         count = lifecycle.stop_day(season, timezone.localdate(), request.user)
-        return Response({"count": count})
+        return Response({"count": count, "stopped": True})
+
+
+class BroadcastResumeView(APIView):
+    """本日继续播放：删除停跑记录并重新排期（误点「今日停跑」的补偿）。"""
+
+    permission_classes = [CanBroadcastSong]
+
+    def post(self, request):
+        season = _season()
+        if season is None:
+            return Response({"detail": "当前没有进行中的学期"}, status=400)
+        count = lifecycle.resume_day(season, timezone.localdate(), request.user)
+        return Response({"count": count, "stopped": False})

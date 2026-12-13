@@ -141,6 +141,7 @@ class PostcardSeasonAdmin(admin.ModelAdmin):
 from .modules.songrequest.models import (  # noqa: E402
     SongAIConfig,
     SongAuditLog,
+    SongDayStop,
     SongDraw,
     SongGrade,
     SongRule,
@@ -291,6 +292,13 @@ class SongSubmissionAdmin(_SongReadOnlyAdmin):
     list_filter = ["status", "platform", "season"]
     search_fields = ["title", "artist", "student__real_name"]
     readonly_fields = [field.name for field in SongSubmission._meta.fields]
+
+
+@admin.register(SongDayStop)
+class SongDayStopAdmin(_SongReadOnlyAdmin):
+    list_display = ["season", "date", "stopped_by", "created_at"]
+    list_filter = ["season"]
+    readonly_fields = [field.name for field in SongDayStop._meta.fields]
 
 
 @admin.register(SongDraw)

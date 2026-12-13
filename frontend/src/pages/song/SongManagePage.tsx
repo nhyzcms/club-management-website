@@ -137,6 +137,9 @@ export default function SongManagePage() {
   const [reportWeeks, setReportWeeks] = useState<
     { iso_year: number; iso_week: number; label: string; reported: boolean }[]
   >([]);
+  const weekGradeLabels = (weekInfo?.grade_order || [])
+    .map((id) => config?.grades.find((grade) => grade.id === id)?.label || "")
+    .filter(Boolean);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -721,6 +724,9 @@ export default function SongManagePage() {
                   导出排期 Excel
                 </button>
               </div>
+              {weekGradeLabels.length > 0 && (
+                <p className="muted">本周年级顺序：{weekGradeLabels.join(" → ")}</p>
+              )}
               {week.draws.length === 0 && <p className="muted">本周还没有名额。</p>}
               <div className="song-draw-list">
                 {week.draws.map((row) => (

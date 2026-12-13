@@ -24,6 +24,8 @@ export interface SongClassOption {
 }
 
 export interface SongGradeOption {
+  /** 后端行 id；周排期用它与 grade_order 对齐。 */
+  id?: number;
   key: string;
   label: string;
   sort: number;
@@ -439,10 +441,13 @@ export const songApi = {
     season: SongSeasonInfo | null;
     date: string;
     running: boolean;
+    stopped: boolean;
     draws: SongDraw[];
   }> => request("/broadcast/today/"),
   broadcastAction: (drawId: number, action: "played" | "invalid", note = "") =>
     request(`/broadcast/draws/${drawId}/`, { method: "POST", body: JSON.stringify({ action, note }) }),
-  broadcastStop: (): Promise<{ count: number }> =>
+  broadcastStop: (): Promise<{ count: number; stopped: boolean }> =>
     request("/broadcast/stop/", { method: "POST" }),
+  broadcastResume: (): Promise<{ count: number; stopped: boolean }> =>
+    request("/broadcast/resume/", { method: "POST" }),
 };

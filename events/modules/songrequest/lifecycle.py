@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from messaging.services import notify, notify_perm
 
-from .models import SongAuditLog, SongDraw, SongStudent, SongSubmission
+from .models import SongAuditLog, SongDayStop, SongDraw, SongStudent, SongSubmission
 
 
 class SongStateError(ValueError):
@@ -258,14 +258,27 @@ def mark_invalid(draw_id: int, actor, note: str = "") -> SongDraw:
 
 
 def stop_day(season, day, actor) -> int:
-    """今日停跑：当天所有未播放的 draw 顺延，保留班级 / 歌曲，下一跑操日优先重排。"""
+    """今日停跑：落停跑日记录，当天未播放的 draw 顺延。
+
+    停跑日是幂等的；``ensure_day`` 看到记录后当天不会再排歌，直到
+    :func:`resume_day` 删除记录（页面上的「本日继续播放」）。
+    """
     with transaction.atomic():
+        _, created = SongDayStop.objects.get_or_create(
+            season=season, date=day, defaults={"stopped_by": actor},
+        )
+        if not created:
+            return 0
         draws = list(
             SongDraw.objects.select_for_update()
             .filter(
                 week__season=season,
                 scheduled_date=day,
-                status__in=[SongDraw.STATUS_SCHEDULED, SongDraw.STATUS_PENDING],
+                status__in=[
+                    SongDraw.STATUS_SCHEDULED,
+                    SongDraw.STATUS_PENDING,
+                    SongDraw.STATUS_VACANT,
+                ],
             )
         )
         now = timezone.now()
@@ -279,9 +292,25 @@ def stop_day(season, day, actor) -> int:
             draw.save(update_fields=[
                 "status", "deferred_from", "scheduled_date", "decided_by", "decided_at", "note",
             ])
-        if draws:
-            audit(
-                season, actor, "stop",
-                target_type="day", detail={"date": day.isoformat(), "count": len(draws)},
-            )
+        audit(
+            season, actor, "stop",
+            target_type="day", detail={"date": day.isoformat(), "count": len(draws)},
+        )
     return len(draws)
+
+
+def resume_day(season, day, actor) -> int:
+    """本日继续播放：删除停跑记录并重新排期；不是跑操日则只删记录。"""
+    with transaction.atomic():
+        deleted, _ = SongDayStop.objects.filter(season=season, date=day).delete()
+        if not deleted:
+            return 0
+        audit(
+            season, actor, "resume",
+            target_type="day", detail={"date": day.isoformat()},
+        )
+    if season.is_running_on(day):
+        from .draw import ensure_day
+
+        return len(ensure_day(season, day))
+    return 0

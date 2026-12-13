@@ -9,6 +9,7 @@ export default function SongBroadcastPage() {
   const [draws, setDraws] = useState<SongDraw[]>([]);
   const [date, setDate] = useState("");
   const [running, setRunning] = useState(false);
+  const [stopped, setStopped] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -21,6 +22,7 @@ export default function SongBroadcastPage() {
       setDraws(data.draws);
       setDate(data.date);
       setRunning(data.running);
+      setStopped(Boolean(data.stopped));
     } catch (err: any) {
       setError(err?.message || "加载失败");
     } finally {
@@ -61,7 +63,22 @@ export default function SongBroadcastPage() {
     setError("");
     try {
       const result = await songApi.broadcastStop();
-      setNotice(`已顺延 ${result.count} 首。`);
+      setNotice(`已停跑，顺延 ${result.count} 首。若是误操作，点「本日继续播放」恢复。`);
+      await load();
+    } catch (err: any) {
+      setError(err?.message || "操作失败");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function resumeToday() {
+    if (!window.confirm("确认恢复今日播放？会删除停跑记录并重新为今天排一首歌。")) return;
+    setLoading(true);
+    setError("");
+    try {
+      const result = await songApi.broadcastResume();
+      setNotice(result.count > 0 ? "已恢复今日播放，并重新排期。" : "已恢复今日播放；今天暂时没有可排的歌曲。");
       await load();
     } catch (err: any) {
       setError(err?.message || "操作失败");
@@ -100,7 +117,10 @@ export default function SongBroadcastPage() {
                 <button className="btn btn-secondary" type="button" onClick={() => void load()} disabled={loading}>
                   刷新
                 </button>
-                <button className="btn btn-danger" type="button" onClick={stopToday} disabled={loading || !running}>
+                <button className="btn btn-secondary" type="button" onClick={resumeToday} disabled={loading || !stopped}>
+                  本日继续播放
+                </button>
+                <button className="btn btn-danger" type="button" onClick={stopToday} disabled={loading || !running || stopped}>
                   今日停跑，全部顺延
                 </button>
               </div>
@@ -111,7 +131,12 @@ export default function SongBroadcastPage() {
           {error && <div className="song-alert song-alert-error">{error}</div>}
           {notice && <div className="song-alert song-alert-ok">{notice}</div>}
           {!running && <div className="song-alert song-alert-warn">今天不是跑操日，或当前学期未开启。</div>}
-          {draws.length === 0 && <div className="card card-pad muted">今天没有排期。</div>}
+          {stopped && (
+            <div className="song-alert song-alert-warn">
+              今日已停跑。若是误操作，点右上角「本日继续播放」恢复。
+            </div>
+          )}
+          {draws.length === 0 && !stopped && <div className="card card-pad muted">今天没有排期。</div>}
           <div className="song-broadcast-list">
             {draws.map((row) => (
               <article className="card card-pad song-broadcast-card" key={row.id}>

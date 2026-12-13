@@ -315,7 +315,10 @@ class RotationTests(SongFixture):
 class BroadcastTests(SongFixture):
     def setUp(self):
         super().setUp()
-        self.grade = self.grades[0]
+        # 轮转修复后「今天第一个名额」不一定是 grades[0]；跟着本周顺序走。
+        week = draw.ensure_week(self.season, self.today)
+        first_pk = week.grade_order[0]
+        self.grade = next(grade for grade in self.grades if grade.pk == first_pk)
         self.klass = self.grade.classes.order_by("sort").first()
         self.student = self.make_student("甲", self.grade, self.klass)
         self.sub = self.make_submission(self.student, title="A", artist="A")
@@ -652,7 +655,7 @@ class WeekReportTests(SongFixture):
         week.refresh_from_db()
         self.assertIsNotNone(week.report_sent_at)
         self.assertEqual(sent[0]["counts"]["selected"], 1)
-        self.assertEqual(sent[0]["rows"][0]["title"], "晴天")
+        self.assertIn("晴天", [row["title"] for row in sent[0]["rows"]])
 
         notifications = Notification.objects.filter(
             recipient=self.teacher, category="songrequest", event="week_report",
@@ -674,7 +677,7 @@ class WeekReportTests(SongFixture):
         resp = self.client.get("/events/song/admin/report/")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["report"]["counts"]["selected"], 1)
-        self.assertEqual(resp.data["report"]["rows"][0]["student_name"], "甲")
+        self.assertIn("甲", [row["student_name"] for row in resp.data["report"]["rows"]])
         self.assertTrue(resp.data["weeks"][0]["reported"])
 
 

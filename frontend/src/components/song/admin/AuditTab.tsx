@@ -13,6 +13,7 @@ const ACTIONS = [
   ["played", "标记已播放"],
   ["invalid", "标记链接失效"],
   ["stop", "当日停跑"],
+  ["resume", "恢复今日播放"],
   ["redraw", "重抽"],
   ["season_activate", "启用学期"],
   ["season_archive", "归档学期"],
