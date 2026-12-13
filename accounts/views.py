@@ -1771,6 +1771,7 @@ def _profile_response(user, profile):
             "id": user.id,
             "username": user.username,
             "email": user.email,
+            "is_superuser": user.is_superuser,
             "permissions": _capabilities(user),
         },
         # 管理员重置后的强制改密标记（前端启动 / 登录后据此跳转改密页）。

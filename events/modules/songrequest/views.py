@@ -26,6 +26,7 @@ from accounts.models import is_verified
 from common import ai_openai
 
 from . import ai as ai_mod
+from .defaults import default_rule_values
 from . import draw as draw_mod
 from . import lifecycle, metadata as metadata_mod, report as report_mod, services
 from .models import (
@@ -142,7 +143,7 @@ def _archived_guard(season) -> Response | None:
 
 def _season_summary(season) -> dict:
     submissions = SongSubmission.objects.filter(season=season)
-    classes = SongClass.objects.filter(grade__season=season)
+    classes = SongClass.objects.filter(grade__season=season, grade__active=True, active=True)
     return {
         **_season_payload(season),
         "is_active": season.status == SongSeason.STATUS_ACTIVE,
@@ -281,20 +282,37 @@ def _season_payload(season) -> dict | None:
     }
 
 
-def _grades_payload(season) -> list[dict]:
+def _grades_payload(season, *, include_inactive: bool = False) -> list[dict]:
+    """年级 / 班级选项。
+
+    学生端（默认）只返回启用中的年级与班级；管理端带 ``include_inactive``
+    返回全部，供「已停用」区恢复。
+    """
     if season is None:
         return []
+    grades = season.grades.order_by("sort", "id")
+    if not include_inactive:
+        grades = grades.filter(active=True, classes__active=True).distinct()
     rows = []
-    for grade in season.grades.order_by("sort", "id").prefetch_related("classes"):
+    for grade in grades.prefetch_related("classes"):
+        classes = grade.classes.order_by("sort", "id")
+        if not include_inactive:
+            classes = classes.filter(active=True)
         rows.append({
             "id": grade.pk,
             "key": grade.key,
             "label": grade.label,
             "sort": grade.sort,
             "round_no": grade.round_no,
+            "active": grade.active,
             "classes": [
-                {"name": klass.name, "sort": klass.sort}
-                for klass in grade.classes.order_by("sort", "id")
+                {
+                    "id": klass.pk,
+                    "name": klass.name,
+                    "sort": klass.sort,
+                    "active": klass.active,
+                }
+                for klass in classes
             ],
         })
     return rows
@@ -705,44 +723,163 @@ class TrackIndexView(APIView):
 # 教师端
 # ---------------------------------------------------------------------------
 
+_SONG_RULE_FIELDS = (
+    "banned_ip_keywords",
+    "banned_song_keys",
+    "banned_artists",
+    "banned_title_keywords",
+    "blocked_regions",
+    "allow_instrumental",
+    "custom_prompt",
+)
+
+
+def _rule_values(rule) -> dict:
+    return {field: getattr(rule, field) for field in _SONG_RULE_FIELDS}
+
+
+def _previous_season(exclude_pk=None):
+    """最近一个已有规则的学期；都没有规则时退回最近学期。"""
+    seasons = SongSeason.objects.all()
+    if exclude_pk:
+        seasons = seasons.exclude(pk=exclude_pk)
+    return (
+        seasons.filter(rule__isnull=False).order_by("-start_date", "-id").first()
+        or seasons.order_by("-start_date", "-id").first()
+    )
+
+
 class AdminConfigView(APIView):
     permission_classes = [CanManageSong]
 
+    def _ai_summary(self) -> dict:
+        ai = SongAIConfig.load()
+        return {
+            "configured": bool(ai and ai.base_url and ai.model),
+            "enabled": bool(ai and ai.ready),
+            "model": ai.model if ai else "",
+        }
+
     def _payload(self, season) -> dict:
         rule = SongRule.objects.filter(season=season).first() if season else None
-        ai = SongAIConfig.load()
         return {
             "season": _season_payload(season),
             "writable": bool(season and season.status != SongSeason.STATUS_ARCHIVED),
-            "grades": _grades_payload(season),
-            "rule": {
-                "banned_ip_keywords": list(getattr(rule, "banned_ip_keywords", []) or []),
-                "banned_song_keys": list(getattr(rule, "banned_song_keys", []) or []),
-                "banned_artists": list(getattr(rule, "banned_artists", []) or []),
-                "banned_title_keywords": list(getattr(rule, "banned_title_keywords", []) or []),
-                "blocked_regions": list(getattr(rule, "blocked_regions", []) or []),
-                "allow_instrumental": bool(getattr(rule, "allow_instrumental", True)),
-                "custom_prompt": str(getattr(rule, "custom_prompt", "") or ""),
-            } if rule else None,
-            "ai": {
-                "configured": bool(ai and ai.base_url and ai.model),
-                "enabled": bool(ai and ai.ready),
-                "model": ai.model if ai else "",
-            },
+            "grades": _grades_payload(season, include_inactive=True),
+            "rule": _rule_values(rule) if rule else None,
+            "inherited_from": None,
+            "previous_structure": None,
+            "ai": self._ai_summary(),
+        }
+
+    def _template_payload(self) -> dict:
+        """新建学期模板：继承最近一个学期已保存的准入规则（可覆盖）。"""
+        previous = _previous_season()
+        previous_rule = SongRule.objects.filter(season=previous).first() if previous else None
+        if previous_rule is not None:
+            rule = _rule_values(previous_rule)
+            inherited_from = {"id": previous.pk, "name": previous.name}
+        else:
+            rule = default_rule_values()
+            inherited_from = None
+        source = _season() or SongSeason.objects.order_by("-start_date", "-id").first()
+        previous_structure = None
+        if source is not None:
+            previous_structure = {
+                "season": {"id": source.pk, "name": source.name},
+                "grades": [
+                    {
+                        "key": grade.key,
+                        "label": grade.label,
+                        "sort": grade.sort,
+                        "classes": [
+                            klass.name
+                            for klass in grade.classes.order_by("sort", "id")
+                        ],
+                    }
+                    for grade in source.grades.order_by("sort", "id")
+                ],
+            }
+        return {
+            "season": None,
+            "writable": True,
+            "grades": [],
+            "rule": rule,
+            "inherited_from": inherited_from,
+            "previous_structure": previous_structure,
+            "ai": self._ai_summary(),
         }
 
     def get(self, request):
+        if request.query_params.get("template") in ("1", "true", "yes"):
+            return Response(self._template_payload())
         season, error = _selected_season(request)
         if error:
             return error
         return Response(self._payload(season))
+
+    def _sync_grades(self, season, grades_data) -> tuple[int, int]:
+        """把提交的年级/班级同步为「启用」，未提交的置为停用。"""
+        payload = {grade["key"]: grade for grade in grades_data}
+        deactivated_grades = 0
+        deactivated_classes = 0
+
+        existing = {grade.key: grade for grade in season.grades.all()}
+        for key, grade in existing.items():
+            data = payload.get(key)
+            if data is None:
+                if grade.active:
+                    grade.active = False
+                    grade.save(update_fields=["active"])
+                    deactivated_grades += 1
+                continue
+            updates = []
+            if not grade.active:
+                grade.active = True
+                updates.append("active")
+            if grade.label != data["label"]:
+                grade.label = data["label"]
+                updates.append("label")
+            sort = data.get("sort", 0)
+            if grade.sort != sort:
+                grade.sort = sort
+                updates.append("sort")
+            if updates:
+                grade.save(update_fields=updates)
+
+        for index, data in enumerate(grades_data):
+            grade = existing.get(data["key"])
+            if grade is None:
+                grade = SongGrade.objects.create(
+                    season=season, key=data["key"], label=data["label"],
+                    sort=data.get("sort", index), active=True,
+                )
+            desired = {name: order for order, name in enumerate(data.get("classes", []))}
+            for klass in grade.classes.all():
+                active = klass.name in desired
+                updates = []
+                if klass.active != active:
+                    klass.active = active
+                    updates.append("active")
+                    if not active:
+                        deactivated_classes += 1
+                if active and klass.sort != desired[klass.name]:
+                    klass.sort = desired[klass.name]
+                    updates.append("sort")
+                if updates:
+                    klass.save(update_fields=updates)
+            for name, order in desired.items():
+                SongClass.objects.update_or_create(
+                    grade=grade, name=name,
+                    defaults={"sort": order, "active": True},
+                )
+        return deactivated_grades, deactivated_classes
 
     def put(self, request):
         serializer = ConfigInput(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         season_data = data["season"]
-        target_status = season_data.get("status") or SongSeason.STATUS_DRAFT
 
         season = None
         if season_data.get("id"):
@@ -752,6 +889,12 @@ class AdminConfigView(APIView):
             blocked = _archived_guard(season)
             if blocked:
                 return blocked
+
+        # 更新已有学期时，未显式提交 status 就保持原状态，避免静默降级。
+        target_status = season_data.get("status") or (
+            season.status if season is not None else SongSeason.STATUS_DRAFT
+        )
+        is_new = season is None
 
         with transaction.atomic():
             # 唯一约束要求：先把别的 active 归档，再把目标设为 active。
@@ -779,27 +922,32 @@ class AdminConfigView(APIView):
                     "name", "start_date", "end_date", "run_weekdays", "status", "updated_at",
                 ])
 
-            for index, grade_data in enumerate(data["grades"]):
-                grade, _ = SongGrade.objects.update_or_create(
-                    season=season, key=grade_data["key"],
-                    defaults={
-                        "label": grade_data["label"],
-                        "sort": grade_data.get("sort", index),
-                    },
+            deactivated_grades, deactivated_classes = self._sync_grades(season, data["grades"])
+            if deactivated_grades:
+                SongDraw.objects.filter(
+                    week__season=season,
+                    grade__active=False,
+                    scheduled_date__isnull=True,
+                    status=SongDraw.STATUS_PENDING,
+                ).update(
+                    status=SongDraw.STATUS_DEFERRED,
+                    note="年级已停用",
+                    decided_by=request.user,
+                    decided_at=timezone.now(),
                 )
-                for class_index, class_name in enumerate(grade_data.get("classes", [])):
-                    SongClass.objects.update_or_create(
-                        grade=grade, name=class_name,
-                        defaults={"sort": class_index},
-                    )
 
             rule_data = data.get("rule") or {}
-            rule = services.ensure_rule(season)
-            for field in (
-                "banned_ip_keywords", "banned_song_keys", "banned_artists",
-                "banned_title_keywords", "blocked_regions", "allow_instrumental",
-                "custom_prompt",
-            ):
+            if is_new:
+                previous = _previous_season(exclude_pk=season.pk)
+                previous_rule = SongRule.objects.filter(season=previous).first() if previous else None
+                baseline = (
+                    _rule_values(previous_rule) if previous_rule is not None
+                    else default_rule_values()
+                )
+                rule = SongRule.objects.create(season=season, **baseline)
+            else:
+                rule = services.ensure_rule(season)
+            for field in _SONG_RULE_FIELDS:
                 if field in rule_data:
                     setattr(rule, field, rule_data[field])
             rule.updated_by = request.user
@@ -812,11 +960,12 @@ class AdminConfigView(APIView):
                 "name": season.name,
                 "status": season.status,
                 "grades": len(data["grades"]),
+                "deactivated_grades": deactivated_grades,
+                "deactivated_classes": deactivated_classes,
                 "run_weekdays": season.run_weekdays,
             },
         )
         return Response(self._payload(season))
-
 
 class AdminSeasonActionView(APIView):
     permission_classes = [CanManageSong]
@@ -834,6 +983,18 @@ class AdminSeasonActionView(APIView):
             season = _season() or SongSeason.objects.order_by("-start_date", "-id").first()
             if season is None:
                 return Response({"detail": "当前没有学期"}, status=400)
+        if action == "unarchive":
+            if not request.user.is_superuser:
+                return Response({"detail": "只有超级管理员可以取消归档"}, status=403)
+            if season.status != SongSeason.STATUS_ARCHIVED:
+                return Response({"season": _season_payload(season)})
+            season.status = SongSeason.STATUS_DRAFT
+            season.save(update_fields=["status", "updated_at"])
+            lifecycle.audit(
+                season, request.user, "season_unarchive",
+                target_type="season", target_id=season.pk,
+            )
+            return Response({"season": _season_payload(season)})
         blocked = _archived_guard(season)
         if blocked and action == "archive":
             # 归档本身对已归档学期是幂等的：直接返回现状，不报错。
@@ -1031,7 +1192,7 @@ class AdminStatsView(APIView):
         submissions = SongSubmission.objects.filter(season=season)
         by_status = list(submissions.values("status").annotate(count=Count("id")).order_by())
         played = submissions.filter(status=SongSubmission.STATUS_PLAYED).count()
-        classes = SongClass.objects.filter(grade__season=season)
+        classes = SongClass.objects.filter(grade__season=season, grade__active=True, active=True)
         covered = classes.filter(draws__status=SongDraw.STATUS_PLAYED).distinct().count()
         return Response({
             "season": _season_payload(season),
@@ -1307,6 +1468,7 @@ _AUDIT_ACTION_LABELS = {
     "redraw": "重抽",
     "season_activate": "启用学期",
     "season_archive": "归档学期",
+    "season_unarchive": "取消归档",
     "season_config_update": "保存学期配置",
     "ai_config_update": "保存 AI 配置",
     "ai_test": "测试 AI 连接",

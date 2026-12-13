@@ -32,7 +32,9 @@ class ReviewInput(serializers.Serializer):
 
 
 class SeasonActionInput(serializers.Serializer):
-    action = serializers.ChoiceField(choices=[("activate", "激活"), ("archive", "归档")])
+    action = serializers.ChoiceField(choices=[
+        ("activate", "激活"), ("archive", "归档"), ("unarchive", "取消归档"),
+    ])
     #: 管理端可切换历史学期；缺省 = 当前进行中 / 最近一个学期。
     season_id = serializers.IntegerField(required=False, min_value=1)
 
@@ -98,10 +100,10 @@ class SeasonInput(serializers.Serializer):
         child=serializers.IntegerField(min_value=1, max_value=7),
         allow_empty=False,
     )
+    #: 更新已有学期时缺省 = 保持原状态；新建时才回落到 draft。
     status = serializers.ChoiceField(
         choices=[choice[0] for choice in SongSeason.STATUS_CHOICES],
         required=False,
-        default=SongSeason.STATUS_DRAFT,
     )
 
     def validate(self, attrs):
