@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from .defaults import GENERIC_SONG_ARTISTS
 from .links import normalize_artist, normalize_title
@@ -117,19 +118,47 @@ def hard_rule_hit(rule, *, title: str, artist: str) -> tuple[bool, list[str]]:
     return bool(reasons), reasons
 
 
-def region_blocked(rule, region: str) -> bool:
-    """AI 判定的地区是否在教师禁播列表里。"""
-    blocked = {str(item).strip().lower() for item in _iter_strings(getattr(rule, "blocked_regions", []))}
-    return (region or "").strip().lower() in blocked
+LANGUAGE_LABELS = {"ja": "日语", "ko": "韩语", "en": "英语", "other": "其他"}
+_LANGUAGE_ALIASES = {
+    "ja": ("ja", "japanese", "日语", "日文"),
+    "ko": ("ko", "korean", "韩语", "韩文", "朝鲜语"),
+    "en": ("en", "english", "英语", "英文"),
+}
+
+
+def _normalize_language(value) -> str:
+    return unicodedata.normalize("NFKC", str(value or "")).strip().lower()
+
+
+def language_blocked(rule, language: str) -> bool:
+    """AI 判定的歌词语言是否在教师禁播列表里。
+
+    AI 被要求输出中文语言名（如「日语」「法语」）；这里同时兼容常见英文名，
+    自定义「其他」按管理员填写的空格分隔语种做子串匹配。
+    """
+    text = _normalize_language(language)
+    if not text:
+        return False
+    blocked = {str(item).strip().lower() for item in _iter_strings(getattr(rule, "blocked_languages", []))}
+    for code in blocked:
+        aliases = _LANGUAGE_ALIASES.get(code)
+        if aliases and any(_normalize_language(alias) in text for alias in aliases):
+            return True
+    if "other" in blocked:
+        for token in str(getattr(rule, "blocked_language_other", "") or "").split():
+            key = _normalize_language(token)
+            if key and key in text:
+                return True
+    return False
 
 
 def rule_summary(rule) -> dict:
     """给前端展示的规则摘要（不暴露内部 prompt）。"""
-    blocked = [str(x).strip().lower() for x in _iter_strings(getattr(rule, "blocked_regions", []))]
-    labels = {"jp": "日本", "kr": "韩国", "western": "欧美", "other": "其他"}
+    blocked = [str(x).strip().lower() for x in _iter_strings(getattr(rule, "blocked_languages", []))]
     return {
-        "blocked_regions": blocked,
-        "blocked_region_labels": [labels.get(item, item) for item in blocked],
+        "blocked_languages": blocked,
+        "blocked_language_labels": [LANGUAGE_LABELS.get(item, item) for item in blocked],
+        "blocked_language_other": str(getattr(rule, "blocked_language_other", "") or ""),
         "allow_instrumental": bool(getattr(rule, "allow_instrumental", True)),
         "banned_song_count": len(_iter_strings(getattr(rule, "banned_song_keys", []))),
         "banned_ip_count": len(_iter_strings(getattr(rule, "banned_ip_keywords", []))),

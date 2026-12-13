@@ -24,7 +24,7 @@ from . import lifecycle
 from .defaults import default_rule_values
 from .models import SongAIConfig, SongRule, SongSubmission
 from .links import normalize_title
-from .rules import hard_rule_hit, region_blocked
+from .rules import LANGUAGE_LABELS, hard_rule_hit, language_blocked
 
 RETRY_ATTEMPTS = 3
 RETRY_BACKOFF = (1, 2)
@@ -33,9 +33,10 @@ REVIEW_CONCURRENCY = 2
 _slots = threading.Semaphore(REVIEW_CONCURRENCY)
 _sleep = time.sleep
 
-REGION_LABELS = {
-    "cn": "华语", "jp": "日本", "kr": "韩国", "western": "欧美",
-    "other": "其他", "unknown": "未知",
+#: 兼容旧版 AI 输出 / 旧快照里的地区枚举；新 prompt 只输出 ``language``。
+_LEGACY_REGION_TO_LANGUAGE = {
+    "cn": "华语", "jp": "日语", "kr": "韩语", "western": "英语",
+    "other": "其他", "unknown": "无法判断",
 }
 
 _SYSTEM = (
@@ -53,7 +54,7 @@ _PROMPT = """请判断这首投稿是否适合作为中学跑操音乐。
 链接：{url}
 
 【教师规则】
-禁用地区：{blocked_regions}
+禁用歌词语言：{blocked_languages}
 禁用歌曲（官方网络音乐黑名单 + 教师补充）：{banned_songs}
 禁用作品 IP：{banned_ips}
 禁用歌手：{banned_artists}
@@ -63,19 +64,20 @@ _PROMPT = """请判断这首投稿是否适合作为中学跑操音乐。
 
 【判断项】
 1) 歌曲涉及的作品 IP 是否在禁用作品名单内（ip_blacklist_hit）；
-2) 歌曲地区是否属于禁用地区（region: cn/jp/kr/western/other/unknown）；
+2) 歌曲歌词的主要语言是什么（language：用中文写，如「日语」「韩语」「英语」「法语」「纯音乐」「无法判断」）；
 3) 是否违反公序良俗（morality_risk: none/low/medium/high）；
 4) 是否适合跑操使用（run_suitability: suitable/unknown/unsuitable）；
 5) 综合结论 decision: pass/reject/uncertain。
 
 【判定纪律】
-- 只有明确命中禁用地区 / 禁用名单 / 高公序良俗风险时才可以 reject；
-- 歌名或歌手无法判断地区、IP、歌词内容时，标 uncertain，不要猜；
+- 只有明确命中禁用语言 / 禁用名单 / 高公序良俗风险时才可以 reject；
+- 只能依据歌名、演唱者、平台信息和公开知识判断语言；无法判断时标 uncertain，不要猜；
+- 纯音乐没有歌词，language 写「纯音乐」；
 - reasons 用面向中学生的简短中文，最多 3 条，不要写内部推理。
 
 只输出 JSON：
 {{"decision":"pass|reject|uncertain","hard_rule_hit":false,
-"ip_blacklist_hit":false,"ip_names":[],"region":"cn|jp|kr|western|other|unknown",
+"ip_blacklist_hit":false,"ip_names":[],"language":"日语|韩语|英语|法语|纯音乐|无法判断",
 "morality_risk":"none|low|medium|high",
 "run_suitability":"suitable|unknown|unsuitable",
 "confidence":0.0,"reasons":["..."]}}"""
@@ -91,16 +93,19 @@ def _clip_list(values, limit: int) -> str:
 
 
 def build_messages(rule, submission: SongSubmission) -> list:
-    blocked = [
-        REGION_LABELS.get(str(item), str(item))
-        for item in (getattr(rule, "blocked_regions", None) or [])
-    ]
+    codes = [str(item) for item in (getattr(rule, "blocked_languages", None) or [])]
+    blocked = [LANGUAGE_LABELS.get(item, item) for item in codes]
+    if "other" in codes:
+        blocked.extend(
+            token for token in str(getattr(rule, "blocked_language_other", "") or "").split()
+            if token
+        )
     prompt = _PROMPT.format(
         title=submission.title,
         artist=submission.artist,
         platform=submission.get_platform_display(),  # type: ignore[attr-defined]
         url=submission.url,
-        blocked_regions="、".join(blocked) if blocked else "（无）",
+        blocked_languages="、".join(blocked) if blocked else "（无）",
         banned_songs=_clip_list(getattr(rule, "banned_song_keys", None), 200),
         banned_ips=_clip_list(getattr(rule, "banned_ip_keywords", None), 120),
         banned_artists=_clip_list(getattr(rule, "banned_artists", None), 100),
@@ -134,9 +139,13 @@ def parse_verdict(text: str) -> dict:
     decision = str(data.get("decision") or "").strip().lower()
     if decision not in ("pass", "reject", "uncertain"):
         raise AIClientError("verdict: bad decision")
-    region = str(data.get("region") or "unknown").strip().lower()
-    if region not in REGION_LABELS:
-        region = "unknown"
+    raw_language = data.get("language")
+    if raw_language is None:
+        # 兼容旧 prompt / 旧快照里的 region 枚举。
+        legacy = str(data.get("region") or "").strip().lower()
+        language = _LEGACY_REGION_TO_LANGUAGE.get(legacy, "无法判断")
+    else:
+        language = str(raw_language or "").strip()[:40] or "无法判断"
     morality = str(data.get("morality_risk") or "none").strip().lower()
     if morality not in ("none", "low", "medium", "high"):
         morality = "medium"
@@ -162,7 +171,7 @@ def parse_verdict(text: str) -> dict:
         "hard_rule_hit": _as_bool(data.get("hard_rule_hit")),
         "ip_blacklist_hit": _as_bool(data.get("ip_blacklist_hit")),
         "ip_names": [str(item)[:120] for item in ip_names[:10]],
-        "region": region,
+        "language": language,
         "morality_risk": morality,
         "run_suitability": suitability,
         "confidence": round(confidence, 2),
@@ -192,7 +201,7 @@ def _ip_hit_verified(verdict: dict, rule) -> bool:
 def should_reject(verdict: dict, rule) -> tuple[bool, list[str]]:
     """AI 判定的「自动打回」策略：只打明确命中，不确定转人工。
 
-    不再信任模型自报的 ``hard_rule_hit``：实测模型会把「地区命中」也写进
+    不再信任模型自报的 ``hard_rule_hit``：实测模型会把「语言命中」也写进
     这个字段，且没有置信度门槛；确定性名单已经在本地跑过一遍。
     """
     reasons = list(verdict.get("reasons") or [])
@@ -200,9 +209,9 @@ def should_reject(verdict: dict, rule) -> tuple[bool, list[str]]:
     if verdict.get("ip_blacklist_hit"):
         if confidence >= 0.8 or _ip_hit_verified(verdict, rule):
             return True, reasons or ["歌曲涉及禁用作品 / 名单"]
-    if region_blocked(rule, verdict.get("region", "")) and confidence >= 0.8:
-        label = REGION_LABELS.get(verdict.get("region", ""), verdict.get("region", ""))
-        return True, reasons or [f"歌曲地区（{label}）在禁用范围内"]
+    language = str(verdict.get("language") or "").strip()
+    if language_blocked(rule, language) and confidence >= 0.8:
+        return True, reasons or [f"歌曲歌词语言（{language}）在禁用范围内"]
     if verdict.get("morality_risk") == "high" and confidence >= 0.6:
         return True, reasons or ["歌曲内容存在公序良俗风险"]
     if verdict.get("decision") == "reject" and confidence >= 0.8:

@@ -25,8 +25,13 @@ def _default_run_weekdays() -> list[int]:
 
 
 def _default_blocked_regions() -> list[str]:
-    """默认非日韩：日本 / 韩国歌曲不进跑操歌单。"""
+    """仅供历史迁移 0009 引用；新代码不再使用地区限制。"""
     return ["jp", "kr"]
+
+
+def _default_blocked_languages() -> list[str]:
+    """默认禁用日语 / 韩语歌词；语言比地区更贴近“适不适合跑操”的真实规则。"""
+    return ["ja", "ko"]
 
 
 class SongSeason(models.Model):
@@ -203,8 +208,12 @@ class SongRule(models.Model):
     banned_song_keys = models.JSONField("黑名单歌曲", default=list, blank=True)
     banned_artists = models.JSONField("禁用歌手", default=list, blank=True)
     banned_title_keywords = models.JSONField("禁用歌名词", default=list, blank=True)
-    #: 禁用地区：jp / kr / western / other；默认日韩。
-    blocked_regions = models.JSONField("禁用地区", default=_default_blocked_regions, blank=True)
+    #: 禁用歌词语言：ja / ko / en / other；other 的具体语种写在 blocked_language_other。
+    blocked_languages = models.JSONField("禁用歌词语言", default=_default_blocked_languages, blank=True)
+    #: 勾选「其他」时管理员填写的语种，多个用空格分隔（如「法语 德语」）。
+    blocked_language_other = models.CharField(
+        "其他禁用语言", max_length=200, blank=True, default="",
+    )
     allow_instrumental = models.BooleanField("允许纯音乐", default=True)
     custom_prompt = models.TextField("教师补充规则", blank=True, default="")
     updated_by = models.ForeignKey(

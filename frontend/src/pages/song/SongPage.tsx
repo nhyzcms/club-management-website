@@ -192,6 +192,14 @@ function SongContent() {
   );
   const registered = Boolean(portal?.me?.registered);
   const canSubmit = Boolean(portal?.me?.can_submit);
+  const blockedLanguageLabels = portal?.rule
+    ? [
+      ...portal.rule.blocked_language_labels,
+      ...(portal.rule.blocked_languages.includes("other")
+        ? portal.rule.blocked_language_other.split(/\s+/).filter(Boolean)
+        : []),
+    ]
+    : [];
 
   const parsedLink = useMemo(
     () => (form.url.trim() ? detectSongLink(form.url) : null),
@@ -556,8 +564,8 @@ function SongContent() {
                 <div className="song-rules">
                   <h4>准入规则</h4>
                   <p className="muted">
-                    禁用地区：{portal.rule.blocked_region_labels.length
-                      ? portal.rule.blocked_region_labels.join("、")
+                    禁用歌词语言：{blockedLanguageLabels.length
+                      ? blockedLanguageLabels.join("、")
                       : "无"}
                     {" · "}
                     黑名单歌曲 {portal.rule.banned_song_count} 首 / 作品 {portal.rule.banned_ip_count} 部

@@ -367,17 +367,17 @@ class AITests(SongFixture):
     def test_parse_verdict(self):
         verdict = ai.parse_verdict(
             '{"decision":"reject","hard_rule_hit":false,"ip_blacklist_hit":true,'
-            '"ip_names":["某作品"],"region":"jp","morality_risk":"high",'
+            '"ip_names":["某作品"],"language":"日语","morality_risk":"high",'
             '"run_suitability":"unsuitable","confidence":0.9,"reasons":["不适合"]}'
         )
         self.assertEqual(verdict["decision"], "reject")
         self.assertTrue(verdict["ip_blacklist_hit"])
-        self.assertEqual(verdict["region"], "jp")
+        self.assertEqual(verdict["language"], "日语")
 
     def test_should_reject(self):
         verdict = {
             "decision": "pass", "hard_rule_hit": False, "ip_blacklist_hit": False,
-            "region": "jp", "morality_risk": "none", "run_suitability": "suitable",
+            "language": "日语", "morality_risk": "none", "run_suitability": "suitable",
             "confidence": 0.9, "reasons": [],
         }
         reject, _ = ai.should_reject(verdict, self.rule)
@@ -385,6 +385,19 @@ class AITests(SongFixture):
         verdict["confidence"] = 0.5
         reject, _ = ai.should_reject(verdict, self.rule)
         self.assertFalse(reject)
+
+    def test_other_language_uses_admin_filled_tokens(self):
+        self.rule.blocked_languages = ["other"]
+        self.rule.blocked_language_other = "法语 德语"
+        self.rule.save(update_fields=["blocked_languages", "blocked_language_other"])
+        verdict = {
+            "decision": "pass", "language": "法语", "hard_rule_hit": False,
+            "ip_blacklist_hit": False, "morality_risk": "none",
+            "run_suitability": "suitable", "confidence": 0.9, "reasons": [],
+        }
+        self.assertTrue(ai.should_reject(verdict, self.rule)[0])
+        verdict["language"] = "英语"
+        self.assertFalse(ai.should_reject(verdict, self.rule)[0])
 
     def test_hard_rule_rejects_without_ai(self):
         self.rule.banned_artists = ["周杰伦"]
@@ -964,7 +977,7 @@ class AISafetyTests(SongFixture):
     def test_model_hard_rule_hit_is_not_trusted(self):
         verdict = {
             "decision": "pass", "hard_rule_hit": True, "ip_blacklist_hit": False,
-            "region": "cn", "morality_risk": "none", "run_suitability": "suitable",
+            "language": "华语", "morality_risk": "none", "run_suitability": "suitable",
             "confidence": 0.1, "reasons": [],
         }
         reject, _ = ai.should_reject(verdict, self.rule)
@@ -973,7 +986,7 @@ class AISafetyTests(SongFixture):
     def test_unsuitable_run_does_not_auto_reject(self):
         verdict = {
             "decision": "pass", "hard_rule_hit": False, "ip_blacklist_hit": False,
-            "region": "cn", "morality_risk": "none",
+            "language": "华语", "morality_risk": "none",
             "run_suitability": "unsuitable", "confidence": 0.95, "reasons": ["慢歌"],
         }
         self.assertFalse(ai.should_reject(verdict, self.rule)[0])
@@ -982,7 +995,7 @@ class AISafetyTests(SongFixture):
         self.rule.banned_ip_keywords = ["进击的巨人"]
         verdict = {
             "decision": "reject", "hard_rule_hit": False, "ip_blacklist_hit": True,
-            "ip_names": [], "region": "cn", "morality_risk": "none",
+            "ip_names": [], "language": "华语", "morality_risk": "none",
             "run_suitability": "suitable", "confidence": 0.5, "reasons": [],
         }
         self.assertFalse(ai.should_reject(verdict, self.rule)[0])
