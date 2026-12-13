@@ -117,6 +117,17 @@ class VersionEndpointTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["environment"], "test")
 
+    def test_reports_csrf_cookie_name_per_environment(self):
+        """CSRF cookie 名必须跟着环境走：前端据此精确读取，避免拿到另一环境的 token。"""
+        with override_settings(SITE_ENV="test", CSRF_COOKIE_NAME="test_csrftoken"):
+            self.assertEqual(
+                self.client.get("/version/").json()["csrf_cookie_name"], "test_csrftoken",
+            )
+        with override_settings(SITE_ENV="production", CSRF_COOKIE_NAME="csrftoken"):
+            self.assertEqual(
+                self.client.get("/version/").json()["csrf_cookie_name"], "csrftoken",
+            )
+
     def test_defaults_to_production_environment(self):
         with override_settings(SITE_ENV="production"):
             payload = self.client.get("/version/").json()
@@ -138,5 +149,6 @@ class VersionEndpointTests(TestCase):
                 "built_by",
                 "source",
                 "environment",
+                "csrf_cookie_name",
             },
         )
