@@ -12,6 +12,22 @@ class ProfileInput(serializers.Serializer):
     class_name = serializers.CharField(max_length=32, trim_whitespace=True)
 
 
+class StudentProfileInput(serializers.Serializer):
+    """管理端更正学生点歌资料；年级 / 班级必须一起提交。"""
+
+    real_name = serializers.CharField(max_length=64, required=False, allow_blank=True, trim_whitespace=True)
+    grade_key = serializers.SlugField(max_length=24, required=False, allow_blank=True)
+    class_name = serializers.CharField(max_length=32, required=False, allow_blank=True, trim_whitespace=True)
+    unlock = serializers.BooleanField(required=False, default=False)
+
+    def validate(self, attrs):
+        has_grade = bool(attrs.get("grade_key"))
+        has_class = bool(attrs.get("class_name"))
+        if has_grade != has_class:
+            raise serializers.ValidationError({"class_name": "年级和班级需要一起提交"})
+        return attrs
+
+
 class SubmissionInput(serializers.Serializer):
     title = serializers.CharField(max_length=120, trim_whitespace=True)
     artist = serializers.CharField(max_length=120, trim_whitespace=True)

@@ -290,6 +290,8 @@ class SongSubmission(models.Model):
     reviewed_at = models.DateTimeField("人工审核时间", null=True, blank=True)
     #: AI 打回后申请人工复核（每首一次）。
     appeal_requested = models.BooleanField("已申请人工复核", default=False)
+    #: 最近一次可恢复操作的前置状态（目前是撤回）；管理端恢复投稿用。
+    undo_state = models.JSONField("可恢复状态", default=dict, blank=True)
     created_at = models.DateTimeField("提交时间", auto_now_add=True)
     updated_at = models.DateTimeField("更新时间", auto_now=True)
     played_at = models.DateTimeField("播放时间", null=True, blank=True)
