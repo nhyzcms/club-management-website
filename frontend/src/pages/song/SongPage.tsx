@@ -4,6 +4,7 @@ import MobilePage from "../../components/MobilePage";
 import { useLoginModal } from "../../components/LoginModalProvider";
 import {
   songApi,
+  type SongAnnouncement,
   type SongDraw,
   type SongLinkInfo,
   type SongPortal,
@@ -101,6 +102,7 @@ function SongContent() {
   const [linkError, setLinkError] = useState("");
   const [linkBusy, setLinkBusy] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [ackedAnnouncementId, setAckedAnnouncementId] = useState<number | null>(null);
   const [ackVersion, setAckVersion] = useState(0);
   const mineRef = useRef<HTMLElement | null>(null);
 
@@ -200,6 +202,26 @@ function SongContent() {
         : []),
     ]
     : [];
+  const announcement = portal?.announcement || null;
+  const announcementAcknowledged = Boolean(
+    announcement?.acknowledged
+    || (announcement && ackedAnnouncementId === announcement.id),
+  );
+
+  async function acknowledgeAnnouncement() {
+    if (!announcement) return;
+    setBusy(true);
+    setError("");
+    try {
+      await songApi.acknowledgeAnnouncement();
+      setAckedAnnouncementId(announcement.id);
+      setNotice("已记录公告阅读确认。");
+    } catch (err: any) {
+      setError(err?.message || "确认失败，请重试");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const parsedLink = useMemo(
     () => (form.url.trim() ? detectSongLink(form.url) : null),
@@ -327,6 +349,19 @@ function SongContent() {
 
   if (loading) {
     return <div className="song-loading">正在加载点歌台…</div>;
+  }
+
+  if (studentReady && announcement && !announcementAcknowledged) {
+    return (
+      <div className="song-page">
+        {error && <div className="song-alert song-alert-error">{error}</div>}
+        <SongAnnouncementGate
+          announcement={announcement}
+          busy={busy}
+          onAck={() => void acknowledgeAnnouncement()}
+        />
+      </div>
+    );
   }
 
   return (
@@ -608,6 +643,59 @@ export function DrawList({ rows }: { rows: SongDraw[] }) {
         </div>
       ))}
     </div>
+  );
+}
+
+function SongAnnouncementGate({
+  announcement,
+  busy,
+  onAck,
+}: {
+  announcement: SongAnnouncement;
+  busy: boolean;
+  onAck: () => void;
+}) {
+  const [remaining, setRemaining] = useState(10);
+  useEffect(() => {
+    const startedAt = Date.now();
+    const tick = () => {
+      setRemaining(Math.max(0, 10 - Math.floor((Date.now() - startedAt) / 1000)));
+    };
+    tick();
+    const timer = window.setInterval(tick, 250);
+    return () => window.clearInterval(timer);
+  }, [announcement.id]);
+
+  const disabled = remaining > 0 || busy;
+  return (
+    <section className="card card-pad song-announcement-gate">
+      <div className="song-announcement-head">
+        <span className="badge badge-brand">点歌公告</span>
+        <h2>请先阅读本学期点歌公告</h2>
+        <p className="muted">
+          {announcement.file_name} · 上传于 {fmt(announcement.uploaded_at)}
+        </p>
+      </div>
+      {announcement.text ? (
+        <div className="song-announcement-text">{announcement.text}</div>
+      ) : (
+        <p className="song-alert song-alert-warn">
+          {announcement.extract_note || "公告正文未能提取，请打开原文件阅读。"}
+        </p>
+      )}
+      <p>
+        <a className="btn btn-secondary btn-sm" href={announcement.file_url}
+          target="_blank" rel="noopener noreferrer">查看公告原文件</a>
+      </p>
+      <div className="song-announcement-ack">
+        <button className="btn btn-primary" type="button" disabled={disabled} onClick={onAck}>
+          {busy ? "确认中…" : remaining > 0 ? `我已认真阅读公告（${remaining}s）` : "我已认真阅读公告"}
+        </button>
+        <span className="muted">
+          请在公告页停留 10 秒后再确认；确认后本学期不再重复弹出。
+        </span>
+      </div>
+    </section>
   );
 }
 
