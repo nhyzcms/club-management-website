@@ -40,6 +40,11 @@ class SubmissionInput(serializers.Serializer):
     url = serializers.CharField(max_length=500, trim_whitespace=True)
 
 
+class AnnouncementUploadInput(serializers.Serializer):
+    season = serializers.IntegerField(min_value=1)
+    file = serializers.FileField()
+
+
 class MetadataPreviewInput(serializers.Serializer):
     url = serializers.CharField(max_length=500, trim_whitespace=True)
 

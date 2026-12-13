@@ -1,0 +1,146 @@
+"""跑操点歌公告：上传、启用守卫、学生确认与文件访问。"""
+from __future__ import annotations
+
+import shutil
+import tempfile
+from datetime import timedelta
+from unittest import mock
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import override_settings
+from rest_framework.test import APIClient
+
+from .models import SongAnnouncement, SongAnnouncementAck, SongSeason
+from .tests import SongFixture
+
+
+class AnnouncementFixture(SongFixture):
+    @classmethod
+    def setUpClass(cls):
+        cls._media_dir = tempfile.mkdtemp(prefix="song-announcement-test-")
+        cls._media_override = override_settings(MEDIA_ROOT=cls._media_dir)
+        cls._media_override.enable()
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        cls._media_override.disable()
+        shutil.rmtree(cls._media_dir, ignore_errors=True)
+
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.teacher)
+
+    def upload(self, season=None, name="公告.docx", payload=b"fake-docx"):
+        season = season or self.season
+        file = SimpleUploadedFile(
+            name, payload,
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+        with mock.patch(
+            "events.modules.songrequest.announcements.extract_text",
+            return_value=("请认真阅读本学期点歌公告。", ""),
+        ):
+            return self.client.post(
+                "/events/song/admin/announcement/",
+                {"season": season.pk, "file": file},
+                format="multipart",
+            )
+
+
+class AnnouncementUploadTests(AnnouncementFixture):
+    def test_upload_returns_announcement_and_config_payload(self):
+        resp = self.upload()
+        self.assertEqual(resp.status_code, 201, resp.data)
+        announcement = SongAnnouncement.objects.get(season=self.season)
+        self.assertEqual(announcement.original_name, "公告.docx")
+        self.assertIn("请认真阅读", announcement.extracted_text)
+        payload = self.client.get(f"/events/song/admin/config/?season={self.season.pk}")
+        self.assertEqual(payload.data["announcement"]["file_name"], "公告.docx")
+
+    def test_rejects_unsupported_extension(self):
+        file = SimpleUploadedFile("公告.txt", b"text", content_type="text/plain")
+        resp = self.client.post(
+            "/events/song/admin/announcement/",
+            {"season": self.season.pk, "file": file},
+            format="multipart",
+        )
+        self.assertEqual(resp.status_code, 400)
+
+    def test_replacing_announcement_clears_old_acks(self):
+        self.upload(name="第一版.docx")
+        first = SongAnnouncement.objects.get(season=self.season)
+        SongAnnouncementAck.objects.create(announcement=first, user=self.student_user)
+        self.assertEqual(SongAnnouncementAck.objects.count(), 1)
+
+        resp = self.upload(name="第二版.docx", payload=b"second")
+        self.assertEqual(resp.status_code, 201)
+        second = SongAnnouncement.objects.get(season=self.season)
+        self.assertNotEqual(first.pk, second.pk)
+        self.assertEqual(SongAnnouncementAck.objects.count(), 0)
+
+
+class AnnouncementActivationTests(AnnouncementFixture):
+    def test_activate_requires_announcement(self):
+        season = SongSeason.objects.create(
+            name="待启用学期", start_date=self.today, end_date=self.today + timedelta(days=90),
+            run_weekdays=[1, 2, 3, 4, 5], status=SongSeason.STATUS_DRAFT,
+        )
+        resp = self.client.post(
+            "/events/song/admin/season/",
+            {"action": "activate", "season_id": season.pk}, format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        season.refresh_from_db()
+        self.assertEqual(season.status, SongSeason.STATUS_DRAFT)
+
+        self.assertEqual(self.upload(season=season).status_code, 201)
+        resp = self.client.post(
+            "/events/song/admin/season/",
+            {"action": "activate", "season_id": season.pk}, format="json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        season.refresh_from_db()
+        self.assertEqual(season.status, SongSeason.STATUS_ACTIVE)
+
+    def test_new_active_season_via_config_is_rejected_without_upload(self):
+        resp = self.client.put(
+            "/events/song/admin/config/",
+            {
+                "season": {
+                    "name": "直接启用", "start_date": self.today.isoformat(),
+                    "end_date": (self.today + timedelta(days=90)).isoformat(),
+                    "run_weekdays": [1, 2, 3, 4, 5], "status": "active",
+                },
+                "grades": [{"key": "g6", "label": "六年级", "sort": 0, "classes": ["1班"]}],
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+
+
+class AnnouncementStudentGateTests(AnnouncementFixture):
+    def setUp(self):
+        super().setUp()
+        self.upload()
+        self.student_client = APIClient()
+        self.student_client.force_authenticate(user=self.student_user)
+
+    def test_portal_returns_announcement_until_acknowledged(self):
+        resp = self.student_client.get("/events/song/portal/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.data["announcement"]["acknowledged"])
+
+        ack = self.student_client.post("/events/song/announcement/ack/")
+        self.assertEqual(ack.status_code, 200)
+        self.assertTrue(ack.data["acknowledged"])
+
+        resp = self.student_client.get("/events/song/portal/")
+        self.assertTrue(resp.data["announcement"]["acknowledged"])
+
+    def test_announcement_file_is_served(self):
+        resp = APIClient().get(f"/events/song/announcement/file/?season={self.season.pk}")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(b"".join(resp.streaming_content), b"fake-docx")

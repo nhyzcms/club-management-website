@@ -46,6 +46,16 @@ export interface SongRuleInfo {
   custom_prompt: string;
 }
 
+export interface SongAnnouncement {
+  id: number;
+  file_name: string;
+  text: string;
+  extract_note: string;
+  uploaded_at: string;
+  file_url: string;
+  acknowledged: boolean;
+}
+
 export interface SongQuotas {
   registered: boolean;
   submit_limit: number;
@@ -141,6 +151,7 @@ export interface SongPortal {
   /** AI 初审是否已启用且配置完整。 */
   ai_ready?: boolean;
   season: SongSeasonInfo | null;
+  announcement?: SongAnnouncement | null;
   grades: SongGradeOption[];
   rule: SongRuleInfo | null;
   me: SongQuotas | null;
@@ -156,6 +167,7 @@ export interface SongPortal {
 export interface SongConfig {
   season: SongSeasonInfo | null;
   writable?: boolean;
+  announcement?: SongAnnouncement | null;
   grades: SongGradeOption[];
   rule: {
     banned_ip_keywords: string[];
@@ -386,12 +398,20 @@ export const songApi = {
     request("/submissions/", { method: "POST", body: JSON.stringify(data) }),
   action: (id: number, action: "withdraw" | "appeal") =>
     request(`/submissions/${id}/${action}/`, { method: "POST" }),
+  acknowledgeAnnouncement: (): Promise<{ acknowledged: boolean }> =>
+    request("/announcement/ack/", { method: "POST" }),
 
   adminSeasons: (): Promise<SongSeasonsResponse> => request("/admin/seasons/"),
   adminConfig: (seasonId?: number | null): Promise<SongConfig> =>
     request(withQuery("/admin/config/", { season: seasonId })),
   adminConfigTemplate: (): Promise<SongConfig> =>
     request("/admin/config/?template=1"),
+  uploadAnnouncement: (seasonId: number, file: File): Promise<{ announcement: SongAnnouncement }> => {
+    const form = new FormData();
+    form.append("season", String(seasonId));
+    form.append("file", file);
+    return request("/admin/announcement/", { method: "POST", body: form });
+  },
   undoConfig: (seasonId: number) =>
     request(withQuery("/admin/config/undo/", { season: seasonId }), { method: "POST" }),
   undoAIConfig: (): Promise<SongAIConfig> =>
