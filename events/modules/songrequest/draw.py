@@ -18,7 +18,15 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from . import lifecycle
-from .models import SongClass, SongDayStop, SongDraw, SongGrade, SongSubmission, SongWeek
+from .models import (
+    SongClass,
+    SongDayStop,
+    SongDraw,
+    SongGrade,
+    SongSeason,
+    SongSubmission,
+    SongWeek,
+)
 
 
 def _iso(day) -> tuple[int, int]:
@@ -69,26 +77,34 @@ def ensure_week(season, day) -> SongWeek:
 
 
 def ensure_day(season, day) -> list[SongDraw]:
-    """确保今天最多排一首；返回今天的播放单（已播放 / 链接失效也一并返回）。"""
+    """确保今天最多排一首；返回今天的播放单（已播放 / 链接失效也一并返回）。
+
+    锁学期行：学生首屏、公开歌单、广播台和管理端可能同时触发惰性排期。
+    只锁 draw 行不够——两个请求会各自拿到不同的 pending 行，把两首歌排到
+    同一天。学期行锁把「检查当天是否已有排期 → 选一条 pending」串行化。
+    """
     if not season.is_running_on(day):
         return []
-    if SongDayStop.objects.filter(season=season, date=day).exists():
-        return []
-    ensure_week(season, day)
-
-    existing = list(
-        SongDraw.objects.filter(week__season=season, scheduled_date=day)
-        .select_related("grade", "klass", "submission")
-        .order_by("slot_index")
-    )
-    if existing:
-        return existing
 
     with transaction.atomic():
+        # 先锁学期行，再在锁内重新检查停跑 / 当天已有排期。
+        SongSeason.objects.select_for_update().filter(pk=season.pk).first()
+        if SongDayStop.objects.filter(season=season, date=day).exists():
+            return []
+        ensure_week(season, day)
+
+        existing = list(
+            SongDraw.objects.filter(week__season=season, scheduled_date=day)
+            .select_related("grade", "klass", "submission")
+            .order_by("slot_index")
+        )
+        if existing:
+            return existing
+
         # 先锁主表行，再单独取关联对象：PostgreSQL 不允许 FOR UPDATE 作用在
         # 可空外连接（draw.klass / draw.submission）的 NULL 侧。
         locked = (
-            SongDraw.objects.select_for_update(skip_locked=True)
+            SongDraw.objects.select_for_update()
             .filter(
                 week__season=season,
                 grade__active=True,

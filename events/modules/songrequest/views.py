@@ -45,6 +45,7 @@ from .models import (
 )
 from .links import LinkError, parse_song_url
 from .permissions import CanBroadcastSong, CanManageSong, CanReviewSong
+from .timeutils import song_today
 from .rules import rule_summary
 from .serializers import (
     AIConfigInput,
@@ -448,7 +449,7 @@ class PortalView(APIView):
 
     def get(self, request):
         season = _season()
-        today = timezone.localdate()
+        today = song_today()
         is_authenticated = bool(request.user and request.user.is_authenticated)
         is_admin = bool(
             is_authenticated
@@ -560,6 +561,13 @@ class SubmissionListCreateView(APIView):
     permission_classes = [IsAuthenticated]
     throttle_classes = [SongSubmitThrottle]
 
+    def get_throttles(self):
+        # 限流只针对投稿尝试；GET「我的投稿」会被前端每 30 秒轮询，不能被
+        # 30/hour 误伤，否则活跃投稿 15 分钟后列表会被 429 清空。
+        if self.request.method == "POST":
+            return [throttle() for throttle in self.throttle_classes]
+        return []
+
     def get(self, request):
         season = _season()
         if season is None:
@@ -638,7 +646,7 @@ class PlaylistView(APIView):
         season = _season()
         if season is None:
             return Response({"week": [], "today": []})
-        today = timezone.localdate()
+        today = song_today()
         if not (season.start_date <= today <= season.end_date):
             return Response({"week": [], "today": []})
         try:
@@ -1138,7 +1146,7 @@ class AdminWeekView(APIView):
             return error
         if season is None:
             return Response({"season": None, "week": None, "draws": [], "carry": []})
-        today = timezone.localdate()
+        today = song_today()
         in_term = season.start_date <= today <= season.end_date
         if season.status != SongSeason.STATUS_ARCHIVED:
             try:
@@ -1884,7 +1892,7 @@ class BroadcastTodayView(APIView):
         season = _season()
         if season is None:
             return Response({"season": None, "draws": [], "stopped": False})
-        today = timezone.localdate()
+        today = song_today()
         rows = draw_mod.ensure_day(season, today)
         stopped = SongDayStop.objects.filter(season=season, date=today).exists()
         return Response({
@@ -1903,6 +1911,22 @@ class BroadcastDrawActionView(APIView):
         serializer = DrawActionInput(data=request.data)
         serializer.is_valid(raise_exception=True)
         action = serializer.validated_data["action"]
+        draw = (
+            SongDraw.objects.filter(pk=draw_id)
+            .select_related("week__season")
+            .first()
+        )
+        if draw is None:
+            return Response({"detail": "抽取记录不存在"}, status=404)
+        blocked = _archived_guard(draw.week.season)
+        if blocked:
+            return blocked
+        active = _season()
+        if active is None or draw.week.season_id != active.pk:
+            return Response(
+                {"detail": "只能操作当前进行中的学期"},
+                status=http_status.HTTP_400_BAD_REQUEST,
+            )
         try:
             if action == "played":
                 row = lifecycle.mark_played(draw_id, request.user)
@@ -1954,7 +1978,7 @@ class BroadcastStopView(APIView):
         season = _season()
         if season is None:
             return Response({"detail": "当前没有进行中的学期"}, status=400)
-        count = lifecycle.stop_day(season, timezone.localdate(), request.user)
+        count = lifecycle.stop_day(season, song_today(), request.user)
         return Response({"count": count, "stopped": True})
 
 
@@ -1967,5 +1991,5 @@ class BroadcastResumeView(APIView):
         season = _season()
         if season is None:
             return Response({"detail": "当前没有进行中的学期"}, status=400)
-        count = lifecycle.resume_day(season, timezone.localdate(), request.user)
+        count = lifecycle.resume_day(season, song_today(), request.user)
         return Response({"count": count, "stopped": False})
