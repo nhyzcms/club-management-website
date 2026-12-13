@@ -19,6 +19,7 @@ from .models import (
     SongStudent,
     SongSubmission,
 )
+from .timeutils import song_today
 
 
 class SongStateError(ValueError):
@@ -277,6 +278,11 @@ def mark_played(draw_id: int, actor) -> SongDraw:
             raise SongStateError("这一条没有可播放的歌曲")
         if draw.status not in (SongDraw.STATUS_SCHEDULED, SongDraw.STATUS_DEFERRED):
             raise SongStateError("只有已排期的歌曲可以标记为已播放")
+        # 广播台只能确认「今天已排期」的歌曲。顺延件必须先由 ensure_day 排到
+        # 今天，避免把另一天的名额直接补成今天的第二首。
+        today = song_today()
+        if draw.scheduled_date != today:
+            raise SongStateError("只能标记今天排期的歌曲为已播放；顺延歌曲请先刷新今日排期")
         now = timezone.now()
         submission = draw.submission
         submission.status = SongSubmission.STATUS_PLAYED
@@ -286,7 +292,7 @@ def mark_played(draw_id: int, actor) -> SongDraw:
             success_count=F("success_count") + 1,
         )
         draw.status = SongDraw.STATUS_PLAYED
-        draw.scheduled_date = draw.scheduled_date or timezone.localdate(now)
+        draw.scheduled_date = draw.scheduled_date or song_today(now)
         draw.decided_by = actor
         draw.decided_at = now
         draw.save(update_fields=["status", "scheduled_date", "decided_by", "decided_at"])
@@ -509,6 +515,8 @@ def stop_day(season, day, actor) -> int:
     :func:`resume_day` 删除记录（页面上的「本日继续播放」）。
     """
     with transaction.atomic():
+        # 与 ensure_day 共用学期行锁：避免「停跑刚写入、排期又排进今天」。
+        SongSeason.objects.select_for_update().filter(pk=season.pk).first()
         _, created = SongDayStop.objects.get_or_create(
             season=season, date=day, defaults={"stopped_by": actor},
         )
@@ -547,6 +555,7 @@ def stop_day(season, day, actor) -> int:
 def resume_day(season, day, actor) -> int:
     """本日继续播放：删除停跑记录并重新排期；不是跑操日则只删记录。"""
     with transaction.atomic():
+        SongSeason.objects.select_for_update().filter(pk=season.pk).first()
         deleted, _ = SongDayStop.objects.filter(season=season, date=day).delete()
         if not deleted:
             return 0
@@ -554,8 +563,8 @@ def resume_day(season, day, actor) -> int:
             season, actor, "resume",
             target_type="day", detail={"date": day.isoformat()},
         )
-    if season.is_running_on(day):
-        from .draw import ensure_day
+        if season.is_running_on(day):
+            from .draw import ensure_day
 
-        return len(ensure_day(season, day))
+            return len(ensure_day(season, day))
     return 0

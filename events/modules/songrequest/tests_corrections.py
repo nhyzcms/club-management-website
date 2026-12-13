@@ -11,6 +11,7 @@ from messaging.models import Notification
 from . import draw, lifecycle
 from .models import SongClass, SongGrade, SongSeason, SongSubmission
 from .tests import SongFixture
+from .timeutils import song_today
 
 
 class StudentCorrectionTests(SongFixture):
@@ -63,7 +64,7 @@ class StudentCorrectionTests(SongFixture):
     def test_refund_submission_quota(self):
         self.student.submit_count = 3
         self.student.day_submit_count = 2
-        self.student.last_submit_date = timezone.localdate()
+        self.student.last_submit_date = song_today()
         self.student.save(update_fields=["submit_count", "day_submit_count", "last_submit_date"])
         resp = self.client.post(
             f"/events/song/admin/students/{self.student.pk}/refund/", format="json",

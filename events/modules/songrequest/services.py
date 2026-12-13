@@ -10,6 +10,8 @@ from . import ai, lifecycle, metadata as metadata_module
 from .defaults import default_rule_values
 from .links import LinkError, normalize_artist, normalize_title, parse_song_url
 from .models import SongClass, SongGrade, SongRule, SongStudent, SongSubmission
+from .timeutils import song_today
+
 
 
 class SubmissionError(ValueError):
@@ -49,7 +51,7 @@ def set_profile(season, user, *, real_name: str, grade_key: str, class_name: str
     """首次登记姓名 / 年级 / 班级；登记即锁定，本学期不能再改。"""
     if season.status != season.STATUS_ACTIVE:
         raise SubmissionError("当前学期未开放")
-    today = timezone.localdate()
+    today = song_today()
     if today < season.start_date or today > season.end_date:
         raise SubmissionError("当前不在学期时间范围内")
     real_name = (real_name or "").strip()[:64]
@@ -159,7 +161,7 @@ def create_submission(
     """
     if season.status != season.STATUS_ACTIVE:
         raise SubmissionError("当前学期未开放点歌")
-    today = timezone.localdate()
+    today = song_today()
     if today < season.start_date or today > season.end_date:
         raise SubmissionError("当前不在学期时间范围内")
 
@@ -240,7 +242,7 @@ def create_submission(
 def quotas(season, user) -> dict:
     """前端口径的剩余次数。"""
     student = get_student(season, user)
-    today = timezone.localdate()
+    today = song_today()
     if student is None:
         return {
             "registered": False,
@@ -360,7 +362,7 @@ def refund_submission_quota(student: SongStudent, actor) -> SongStudent:
         "day_submit_count": student.day_submit_count,
     }
     student.submit_count = max(0, student.submit_count - 1)
-    if student.last_submit_date == timezone.localdate():
+    if student.last_submit_date == song_today():
         student.day_submit_count = max(0, student.day_submit_count - 1)
     student.save(update_fields=[
         "submit_count", "day_submit_count", "updated_at",
