@@ -15,9 +15,11 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 
 #: `/models` 响应读取上限（防异常大响应吃内存）。
@@ -41,6 +43,39 @@ class AIClientError(Exception):
 
 class AIModelsError(Exception):
     """拉取服务商模型列表失败；``str(exc)`` 是可直接展示的中文结论。"""
+
+
+def validate_base_url(raw: str) -> str:
+    """校验 AI Base URL，挡住明显的内网 / 本机地址（SSRF 防护）。
+
+    只检查字面主机名，不做 DNS 解析：避免保存配置时依赖服务器出网 / DNS，
+    也避免测试环境使用不可解析域名时误伤。字面 IP 的私网、回环、链路本地、
+    保留地址以及 ``localhost`` / ``*.local`` 会被拒绝。
+    """
+    value = str(raw or "").strip()
+    if not value:
+        return ""
+    parts = urllib.parse.urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("Base URL 必须是 http(s) 地址")
+    host = parts.hostname.lower()
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
+        raise ValueError("Base URL 不能指向本机或内网地址")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return value
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+        or ip in ipaddress.ip_network("100.64.0.0/10")
+    ):
+        raise ValueError("Base URL 不能指向内网 / 本机地址")
+    return value
 
 
 def request_headers(cfg) -> dict:
@@ -80,7 +115,10 @@ def temperature(cfg) -> float:
 
 def chat(cfg, messages: list, max_tokens: int | None = None) -> str:
     """单次对话调用，返回模型回复正文。任何失败 raise AIClientError。"""
-    base = str(getattr(cfg, "base_url", "") or "").strip().rstrip("/")
+    try:
+        base = validate_base_url(str(getattr(cfg, "base_url", "") or "")).rstrip("/")
+    except ValueError as exc:
+        raise AIClientError(f"config: {exc}") from exc
     if not base:
         raise AIClientError("config: base_url empty")
     model = str(getattr(cfg, "model", "") or "").strip()
@@ -136,7 +174,10 @@ def http_error_text(code: int) -> str:
 
 def list_models(cfg) -> list[str]:
     """拉取服务商模型列表（``GET {base_url}/models``）。失败 raise AIModelsError。"""
-    base = str(getattr(cfg, "base_url", "") or "").strip().rstrip("/")
+    try:
+        base = validate_base_url(str(getattr(cfg, "base_url", "") or "")).rstrip("/")
+    except ValueError as exc:
+        raise AIModelsError(str(exc)) from exc
     if not base:
         raise AIModelsError("请先填写 Base URL")
     headers = request_headers(cfg)
@@ -197,7 +238,10 @@ def test_connection(cfg) -> dict:
     """发一次最小对话请求，验证 URL / Key / 模型。返回 {ok, ...}，绝不回显 key。"""
     import time
 
-    base = str(getattr(cfg, "base_url", "") or "").strip().rstrip("/")
+    try:
+        base = validate_base_url(str(getattr(cfg, "base_url", "") or "")).rstrip("/")
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
     model = str(getattr(cfg, "model", "") or "").strip()
     payload = {
         "model": model,

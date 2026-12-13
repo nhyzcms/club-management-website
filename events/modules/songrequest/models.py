@@ -466,6 +466,8 @@ class SongAIConfig(models.Model):
     )
     prompt_prefix = models.TextField("前置提示词", blank=True, default="")
     enabled = models.BooleanField("启用 AI 审核", default=False)
+    #: 单例哨兵：约束保证最多一行，避免并发首次保存生成两行互相覆盖。
+    singleton = models.BooleanField("单例", default=True, editable=False)
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
     updated_at = models.DateTimeField("更新时间", auto_now=True)
 
@@ -473,6 +475,13 @@ class SongAIConfig(models.Model):
         app_label = "events"
         verbose_name = "跑操点歌 AI 审核配置"
         verbose_name_plural = "跑操点歌 AI 审核配置"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["singleton"],
+                condition=Q(singleton=True),
+                name="songrequest_ai_config_singleton",
+            ),
+        ]
 
     def __str__(self) -> str:
         return "跑操点歌 AI 审核配置"
