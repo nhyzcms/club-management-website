@@ -3,7 +3,7 @@
 // 数据由 CI 在构建镜像前写进 build_info.json / changelog.json，运行时由
 // /version/ 与 /changelog/ 暴露。前端不猜版本号，也不读构建时间。
 
-import { createRequest } from "./shared";
+import { createRequest, setCSRFCookieName } from "./shared";
 
 const request = createRequest("");
 
@@ -21,6 +21,10 @@ export interface BuildInfo {
   source: string;
   /** 运行环境：production / test。test 时前端显示横幅；旧后端没有这个字段。 */
   environment?: string;
+  /** 本环境真正的 CSRF cookie 名（生产 csrftoken / test test_csrftoken）。
+   *  两个环境同主机名、cookie 不按端口隔离，前端必须按名字精确读取，
+   *  否则会拿到另一环境的 token 而让所有 POST 403。旧后端没有这个字段。 */
+  csrf_cookie_name?: string;
 }
 
 export interface ChangelogSection {
@@ -43,7 +47,13 @@ export interface ChangelogHistory {
 }
 
 export const versionApi = {
-  get: () => request("/version/") as Promise<BuildInfo>,
+  get: async () => {
+    const info = (await request("/version/")) as BuildInfo;
+    // 拿到环境就知道该读哪个 CSRF cookie（见 shared.setCSRFCookieName 的注释）。
+    // 放在这里而不是各个页面：所有调用方共用同一次请求，不会漏。
+    setCSRFCookieName(info.csrf_cookie_name);
+    return info;
+  },
   changelog: () => request("/changelog/") as Promise<ChangelogEntry>,
   /** 页脚「更新日志」：最近 limit 次发版（后端上限 20）。 */
   changelogHistory: (limit = 5) =>
