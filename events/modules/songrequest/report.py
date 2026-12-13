@@ -130,7 +130,8 @@ def finalize_week(week: SongWeek) -> dict | None:
         report = build_report(locked)
         locked.report_sent_at = timezone.now()
         locked.save(update_fields=["report_sent_at"])
-    if report["counts"]["slots"]:
+    # 只有「真的抽到歌」才发通知；整周空缺只落已发标记，避免每周「0 首」噪音。
+    if report["counts"]["selected"]:
         _notify(report)
     report["reported_at"] = locked.report_sent_at.isoformat()
     return report

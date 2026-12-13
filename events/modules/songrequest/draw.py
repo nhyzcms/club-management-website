@@ -18,7 +18,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from . import lifecycle
-from .models import SongDraw, SongGrade, SongSubmission, SongWeek
+from .models import SongDayStop, SongDraw, SongGrade, SongSubmission, SongWeek
 
 
 def _iso(day) -> tuple[int, int]:
@@ -39,29 +39,40 @@ def ensure_week(season, day) -> SongWeek:
         created = False
 
     grades = list(SongGrade.objects.filter(season=season).order_by("sort", "id"))
-    if week.grade_order and len(week.grade_order) == len(grades):
-        return week
-
-    if grades:
-        shift = (iso_week - 1) % len(grades)
-        order = grades[shift:] + grades[:shift]
+    by_id = {grade.pk: grade for grade in grades}
+    order = [by_id[pk] for pk in (week.grade_order or []) if pk in by_id]
+    if len(order) != len(grades):
+        if grades:
+            shift = (iso_week - 1) % len(grades)
+            order = grades[shift:] + grades[:shift]
+        else:
+            order = []
         week.grade_order = [grade.pk for grade in order]
         week.save(update_fields=["grade_order"])
-    else:
-        week.grade_order = []
-        week.save(update_fields=["grade_order"])
 
-    for index, grade in enumerate(grades):
-        SongDraw.objects.get_or_create(
+    # slot_index 必须跟随「本周轮转后的年级顺序」，否则每天永远先排同一个年级。
+    # 循环始终执行：即使 grade_order 已存在，也要补建上次崩溃 / 中途改配置缺的名额。
+    for index, grade in enumerate(order):
+        row, created = SongDraw.objects.get_or_create(
             week=week, grade=grade,
             defaults={"slot_index": index + 1, "status": SongDraw.STATUS_PENDING},
         )
+        if (
+            not created
+            and row.status == SongDraw.STATUS_PENDING
+            and row.scheduled_date is None
+            and row.slot_index != index + 1
+        ):
+            row.slot_index = index + 1
+            row.save(update_fields=["slot_index"])
     return week
 
 
 def ensure_day(season, day) -> list[SongDraw]:
     """确保今天最多排一首；返回今天的播放单（已播放 / 链接失效也一并返回）。"""
     if not season.is_running_on(day):
+        return []
+    if SongDayStop.objects.filter(season=season, date=day).exists():
         return []
     ensure_week(season, day)
 
@@ -117,49 +128,54 @@ def _mark_class_used(grade, klass) -> None:
 
 
 def pick_class(season, grade) -> object | None:
-    """按轮换规则选一个班级；没有可用班级返回 None。"""
-    classes = list(grade.classes.order_by("sort", "id"))
-    if not classes:
+    """按轮换规则选一个班级；没有可用班级返回 None。
+
+    锁年级行：学生首屏自动抽取与管理端重抽 / 补位并发时，round_no / cursor
+    的读改写必须串行化，否则同一轮可能重复消费或跳过班级。
+    """
+    with transaction.atomic():
+        grade = SongGrade.objects.select_for_update().get(pk=grade.pk)
+        classes = list(grade.classes.order_by("sort", "id"))
+        if not classes:
+            return None
+        n = len(classes)
+
+        # 本轮所有班级都已消费 / 轮空 → 进入下一轮。
+        if all(klass.last_round >= grade.round_no for klass in classes):
+            grade.round_no += 1
+            grade.cursor = 0
+            grade.save(update_fields=["round_no", "cursor"])
+
+        # 1) 上一轮轮空的班级优先补（本轮轮空的要等到下一轮）。
+        for klass in classes:
+            if not klass.makeup_due or klass.last_round >= grade.round_no:
+                continue
+            if _has_candidates(season, klass):
+                klass.makeup_due = False
+                klass.last_round = grade.round_no
+                klass.save(update_fields=["makeup_due", "last_round"])
+                grade.cursor = (classes.index(klass) + 1) % n
+                grade.save(update_fields=["cursor"])
+                return klass
+
+        # 2) 从游标开始扫一圈：跳过本轮已消费的，空班标记轮空。
+        start = grade.cursor % n
+        for offset in range(n):
+            klass = classes[(start + offset) % n]
+            if klass.last_round >= grade.round_no:
+                continue
+            if _has_candidates(season, klass):
+                klass.makeup_due = False
+                klass.last_round = grade.round_no
+                klass.save(update_fields=["makeup_due", "last_round"])
+                grade.cursor = (start + offset + 1) % n
+                grade.save(update_fields=["cursor"])
+                return klass
+            # 轮到但无稿件：本轮不再抽，下一轮优先补。
+            klass.last_round = grade.round_no
+            klass.makeup_due = True
+            klass.save(update_fields=["last_round", "makeup_due"])
         return None
-    n = len(classes)
-
-    # 本轮所有班级都已消费 / 轮空 → 进入下一轮。
-    if all(klass.last_round >= grade.round_no for klass in classes):
-        grade.round_no += 1
-        grade.cursor = 0
-        grade.save(update_fields=["round_no", "cursor"])
-
-    # 1) 上一轮轮空的班级优先补（本轮轮空的要等到下一轮）。
-    for klass in classes:
-        if not klass.makeup_due or klass.last_round >= grade.round_no:
-            continue
-        if _has_candidates(season, klass):
-            klass.makeup_due = False
-            klass.last_round = grade.round_no
-            klass.save(update_fields=["makeup_due", "last_round"])
-            grade.cursor = (classes.index(klass) + 1) % n
-            grade.save(update_fields=["cursor"])
-            return klass
-
-    # 2) 从游标开始扫一圈：跳过本轮已消费的，空班标记轮空。
-    start = grade.cursor % n
-    for offset in range(n):
-        klass = classes[(start + offset) % n]
-        if klass.last_round >= grade.round_no:
-            continue
-        if _has_candidates(season, klass):
-            klass.makeup_due = False
-            klass.last_round = grade.round_no
-            klass.save(update_fields=["makeup_due", "last_round"])
-            grade.cursor = (start + offset + 1) % n
-            grade.save(update_fields=["cursor"])
-            return klass
-        # 轮到但无稿件：本轮不再抽，下一轮优先补。
-        klass.last_round = grade.round_no
-        klass.makeup_due = True
-        klass.save(update_fields=["last_round", "makeup_due"])
-    return None
-
 
 def _assign_song(draw: SongDraw, klass, season, *, exclude_ids=None) -> bool:
     """从指定班级的 approved 池随机抽一首，写回 draw。返回是否抽到。"""

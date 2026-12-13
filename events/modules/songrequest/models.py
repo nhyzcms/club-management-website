@@ -346,6 +346,34 @@ class SongWeek(models.Model):
         return f"{self.season.name} · {self.iso_year}-W{self.iso_week:02d}"
 
 
+class SongDayStop(models.Model):
+    """停跑日：当天不再排任何新歌；「本日继续播放」删除记录后重新排期。"""
+
+    season = models.ForeignKey(
+        SongSeason, verbose_name="学期", on_delete=models.CASCADE, related_name="day_stops",
+    )
+    date = models.DateField("停跑日期")
+    stopped_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="操作人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="song_day_stops",
+    )
+    created_at = models.DateTimeField("记录时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌停跑日"
+        verbose_name_plural = "跑操点歌停跑日"
+        ordering = ["-date", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["season", "date"], name="songrequest_unique_day_stop",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.season.name} · {self.date} 停跑"
+
+
 class SongDraw(models.Model):
     """抽取记录：周名额 + 班级 + 歌曲 + 广播操作状态。"""
 

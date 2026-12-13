@@ -67,4 +67,5 @@ urlpatterns = [
         name="song-broadcast-draw",
     ),
     path("broadcast/stop/", views.BroadcastStopView.as_view(), name="song-broadcast-stop"),
+    path("broadcast/resume/", views.BroadcastResumeView.as_view(), name="song-broadcast-resume"),
 ]
