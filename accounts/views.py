@@ -1677,6 +1677,7 @@ def _capabilities(user):
         "can_broadcast_songrequest": user.has_perm("events.broadcast_songrequest")
         or user.has_perm("events.manage_songrequest")
         or user.is_superuser,
+        "can_unarchive_songrequest": user.has_perm("events.unarchive_songrequest"),
     }
 
 
@@ -1771,7 +1772,6 @@ def _profile_response(user, profile):
             "id": user.id,
             "username": user.username,
             "email": user.email,
-            "is_superuser": user.is_superuser,
             "permissions": _capabilities(user),
         },
         # 管理员重置后的强制改密标记（前端启动 / 登录后据此跳转改密页）。

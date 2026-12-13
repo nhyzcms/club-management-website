@@ -991,8 +991,12 @@ class AdminSeasonActionView(APIView):
             if season is None:
                 return Response({"detail": "当前没有学期"}, status=400)
         if action == "unarchive":
-            if not request.user.is_superuser:
-                return Response({"detail": "只有超级管理员可以取消归档"}, status=403)
+            # 超管 has_perm 恒为 True，作为兜底；日常可把该权限授给管理员。
+            if not request.user.has_perm("events.unarchive_songrequest"):
+                return Response(
+                    {"detail": "没有取消归档权限（events.unarchive_songrequest）"},
+                    status=403,
+                )
             if season.status != SongSeason.STATUS_ARCHIVED:
                 return Response({"season": _season_payload(season)})
             season.status = SongSeason.STATUS_DRAFT

@@ -158,7 +158,7 @@ export default function SongManagePage() {
   const [grades, setGrades] = useState<GradeDraft[]>([]);
   const [inactiveGrades, setInactiveGrades] = useState<InactiveGrade[]>([]);
   const [inheritedFrom, setInheritedFrom] = useState<{ id: number; name: string } | null>(null);
-  const [isSuperuser, setIsSuperuser] = useState(false);
+  const [canUnarchive, setCanUnarchive] = useState(false);
   const [rule, setRule] = useState({ ...EMPTY_RULE });
   const [rejectNotes, setRejectNotes] = useState<Record<number, string>>({});
 
@@ -225,7 +225,7 @@ export default function SongManagePage() {
       const perms = me?.user?.permissions || me?.permissions || {};
       const manage = Boolean(perms.can_manage_songrequest);
       const review = Boolean(perms.can_review_songrequest);
-      setIsSuperuser(Boolean(me?.user?.is_superuser));
+      setCanUnarchive(Boolean(perms.can_unarchive_songrequest));
       setCanManage(manage);
       setAllowed(Boolean(manage || review));
       if (review && !manage) setTab("review");
@@ -688,7 +688,7 @@ export default function SongManagePage() {
                       <button className="btn btn-ghost btn-sm" type="button"
                         onClick={() => void changeSeason("archive")}>归档学期</button>
                     )}
-                    {selectedSeason.status === "archived" && isSuperuser && (
+                    {selectedSeason.status === "archived" && canUnarchive && (
                       <button className="btn btn-secondary btn-sm" type="button"
                         onClick={() => void changeSeason("unarchive")}>取消归档</button>
                     )}

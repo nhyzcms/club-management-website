@@ -63,6 +63,8 @@ class SongSeason(models.Model):
             ("manage_songrequest", "可管理跑操点歌（配置/审核/广播）"),
             ("review_songrequest", "可审核跑操点歌"),
             ("broadcast_songrequest", "可操作跑操点歌广播台"),
+            #: 敏感动作单独授权：超管仍有隐式权限作为兜底，日常可授给管理员。
+            ("unarchive_songrequest", "可取消归档跑操点歌学期"),
         ]
         constraints = [
             # 同一时间只能有一个进行中的学期：开学时先归档旧的，再激活新的。
