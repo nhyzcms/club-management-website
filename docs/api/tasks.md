@@ -149,7 +149,7 @@
   "attachments": [
     {
       "id": 88,
-      "file_url": "http://localhost:8000/media/attachments/6f1c9a2e.mp4",
+      "file_url": "http://localhost:8000/attachments/41/file/",
       "file_type": "video",
       "file_name": "招新粗剪.mp4",
       "file_size": 52428800,

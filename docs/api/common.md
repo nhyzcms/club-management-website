@@ -1,16 +1,16 @@
 # 公共 API（站点策略与站点级行为）
 
-`common` app 提供的站点级公共能力：运行时策略的**公开子集**（`GET /site-policy/`）、运行版本与发行说明（`GET /version/`、`GET /changelog/`）、维护模式 503 拦截、`media/file/` 固定目录的公开服务，以及旋钮的 admin 编辑路径。`common` 自身没有 `urls.py`——这几个路径均由 `config/urls.py` 直接挂载。
+`common` app 提供的站点级公共能力：运行时策略的**公开子集**（`GET /site-policy/`）、运行版本与发行说明（`GET /version/`、`GET /changelog/`、`GET /changelog/history/`）、维护模式 503 拦截、`media/file/` 固定目录的公开服务，以及旋钮的 admin 编辑路径。`common` 自身没有 `urls.py`——这几个路径均由 `config/urls.py` 直接挂载。
 
 > 全局约定（认证 / 错误 / 分页 / CSRF）见 [API 总览](README.md)。相关设计记录：[ADR-0010](../adr/0010-runtime-site-policy.md)
 
 ## 模块约定
 
-- **挂载位置**：`GET /site-policy/`（`SitePolicyView`）、`GET /version/`（`VersionView`）、`GET /changelog/`（`ChangelogView`），均无 app 前缀；`GET /file/{path}`（`re_path` + `django.views.static.serve`，`document_root = BASE_DIR/media/file`）。
+- **挂载位置**：`GET /site-policy/`（`SitePolicyView`）、`GET /version/`（`VersionView`）、`GET /changelog/`（`ChangelogView`）、`GET /changelog/history/`（`ChangelogHistoryView`），均无 app 前缀；`GET /file/{path}`（`re_path` + `django.views.static.serve`，`document_root = BASE_DIR/media/file`）。
 - **策略快照（`common/policy.py`）**：运营旋钮住四张单例领域表（`AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy`，各 `pk` 恒 1，[ADR-0046](../adr/0046-site-settings-split.md)），调用方一律经 `get_policy()` 读，**不查模型**；快照按缓存键 `common.site_policy` 缓存（`timeout=None`，任一策略表 `save()` 时失效），四张表无行 / DB 不可用时回退到代码内默认值（与字段默认值一致，行为中立）。加旋钮 = 对应领域表的新字段 + 迁移 + 快照字段，不做通用 KV 袋。`UpdaterPolicy` 已随旧更新器删除（2026-11-21，迁移 `common/0023`）。
-- **版本与发行说明（`common/version.py` / `common/changelog.py`）**：`build_info.json` / `changelog.json` 由 CI 在 `docker build` 前生成、随镜像分发（两者都不进仓库）；本地开发没有构建产物时，版本回落到已安装包元数据（`source="pyproject"`），发行说明回落到仓库里的 `CHANGELOG.md`。两个端点都 `AllowAny`、`Cache-Control: no-store`。
+- **版本与发行说明（`common/version.py` / `common/changelog.py`）**：`build_info.json` / `changelog.json` / `changelog_history.json` 由 CI 在 `docker build` 前生成、随镜像分发（都不进仓库）；本地开发没有构建产物时，版本回落到已安装包元数据（`source="pyproject"`），发行说明回落到仓库里的 `CHANGELOG.md`。三个端点都 `AllowAny`、`Cache-Control: no-store`。
+- **认证**：`/site-policy/`、`/version/`、`/changelog/`、`/changelog/history/` 均为 `AllowAny` 且 `authentication_classes = []`——匿名 GET，不碰 session / CSRF；`/file/{path}` 亦无鉴权。
 - **密钥与基础设施**（`SECRET_KEY`、SMTP、Turnstile secret、`FRONTEND_URL`、MEDIA 路径）仍在 `config/settings.py` + `.env`，改完需重启；**secret 永不下发**。
-- **认证**：`/site-policy/`、`/version/`、`/changelog/` 均为 `AllowAny` 且 `authentication_classes = []`——匿名 GET，不碰 session / CSRF；`/file/{path}` 亦无鉴权。
 - **写入路径**：旋钮只走 Django admin（`is_staff` + 对应领域表的 `change_*` 权限，四张单例、禁增删、changelist 直接跳表单）；无产品侧写接口。维护旗标走 `manage.py maintenance on|off`。
 
 ## 端点一览
@@ -21,6 +21,7 @@
 | GET | `/healthz/` | 公开 | — | 进程探活：不查库、不读 session，只回 `{"status": "ok"}`；test 环境的 Basic 闸门豁免 |
 | GET | `/version/` | 公开 | — | 运行版本快照（镜像内 `build_info.json`；本地回落到源码版本） |
 | GET | `/changelog/` | 公开 | — | 当前版本的发行说明（前端更新弹窗数据源） |
+| GET | `/changelog/history/` | 公开 | — | 最近 N 次发版（`?limit=`，默认 5、上限 20；页脚「更新日志」数据源） |
 | GET | `/file/{path}` | 公开 | — | `media/file/` 目录静态服务 |
 
 ## 端点详情
@@ -135,6 +136,25 @@ curl -I http://localhost:8000/file/ClassIsland快速使用指南.pdf
 
 没有对应版本小节时返回空壳 `{"version": null, "released": null, "summary": null, "sections": []}`（不是 404 / 204，前端只需判断 `sections` 是否为空）。`summary` 取自该版本小节开头的引用块——自动生成的是 commit 原文，只有人写的这一句是「和你有什么关系」。前端按**发行说明版本**判弹窗（不看 `/version/` 的 `channel`）：本地记录的上次版本与这里的 `version` 不同、且 `sections` 非空才弹；首次访问只记录不弹，同一版的多个 dev 构建之间不会重复弹。`changelog.json` 只在发版时变，而生产通常跑 tag 之后的 dev 构建——按 `channel=release` 判会让弹窗在线上永不出现（2026-11-22 修复）。`ci` / `test` / `chore` / `build` 类改动不进给社员的这份。
 
+### 更新日志（最近几次发版）
+
+`GET /changelog/history/`
+
+**认证**：公开；**权限**：—。数据源是镜像里的 `changelog_history.json`（CI 由 `CHANGELOG.md` 生成）；缺失时退回当前一版，再退回本地 `CHANGELOG.md`。`?limit=` 默认 5、上限 20，非法值按默认处理（公开端点不做 400）。
+
+**响应 `200 OK`**
+
+```json
+{
+  "entries": [
+    {"version": "1.6.0", "released": "2026-12-12", "summary": "…", "sections": [{"title": "新增", "items": ["…"]}]},
+    {"version": "1.5.0", "released": "2026-12-04", "summary": "…", "sections": []}
+  ]
+}
+```
+
+与 `/changelog/` 分开而不是加参数：后者是「这一版改了什么」的固定形状，前端弹窗与 CI 冒烟按它断言。页脚版本号按钮仍只弹当前一版；「更新日志」入口用本接口按版分节展示最近 5 次发版，并给出版本号跳转。只包含有 `sections` 的版本（空小节跳过），`ci` / `test` / `chore` / `build` 类改动不进给社员的这份。
+
 ### `media/file/` 静态服务
 
 `GET /file/{path}`
@@ -162,7 +182,7 @@ curl -I http://localhost:8000/file/ClassIsland快速使用指南.pdf
 
 生产升级不再由应用进程完成。`common/updater.py` / `scripts/updater.py` 与 `UpdaterPolicy` 表已于 2026-11-21 彻底删除（迁移 `common/0023`），应用内没有任何自动更新路径。
 
-- **构建**：`image.yml` 在 push `main` / `develop` 或手动 dispatch 时构建镜像、跑冒烟（布局守卫 / `migrate` / `/site-policy/` 返回 JSON / `/changelog/` 内容一致 / SPA 入口含 `id="root"`），推 `ghcr.io/nhyzcms/club-management-website:sha-<sha>` 与 `:latest`（手动 dispatch 也推，供发布收尾补镜像）；`release.yml` 另给镜像补 `vX.Y.Z` tag。
+- **构建**：`image.yml` 在 push `main` / `develop` 或手动 dispatch 时构建镜像、跑冒烟（布局守卫 / `migrate` / `/site-policy/` 返回 JSON / `/changelog/` 内容一致 / **`/changelog/history/` 形状正确且第一条等于当前版本** / SPA 入口含 `id="root"`），推 `ghcr.io/nhyzcms/club-management-website:sha-<sha>` 与 `:latest`（手动 dispatch 也推，供发布收尾补镜像）；`release.yml` 另给镜像补 `vX.Y.Z` tag。
 - **版本发布**：`release.yml` 在 `main` 上版本变化时打 tag、建 Release、滚动 Milestone，并附 `club-<version>-debug.tar.gz` 调试包（源码 + 便携 test 编排）；`ci.yml` 的 `release` job 在该提交带 `v*` tag 时把 `club-<sha>.tar.gz` + `.sha256` 挂到对应 Release（每个版本一份，供裸机 / 离线安装）。合并后若一条 check-run 都没有，用 `gh workflow run release.yml --ref main -f finish=1` 补收尾、再 `gh workflow run image.yml --ref main` 补镜像。
 - **版本可见性**：判断「部署到底生效没」看 `/version/` 的 `base_version` 是否等于刚发布的 `vX.Y.Z`（`commits_since_tag` = 发布之后又进了几个提交）。`channel=release` 只表示这次构建的正是 tag 或改版本号的那次提交；发布之后 `main` 上还有 hotfix / 回流提交，所以**线上常见 `channel=dev`**，不能拿它当「还没切」的判据。
 - **登记**：`deploy.yml` 只在 `main` 的 Image 成功后 SSH 执行 `deploy.sh stage`——只拉镜像并写 `run/pending-release`，不切换。

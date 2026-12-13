@@ -88,7 +88,7 @@ frontend/
 
 `components/` 分组职责（不逐个穷举）：
 
-- **布局与守卫**：`AppShell`（全站顶栏/移动抽屉/用户菜单/未认证提醒/横幅公告/回顶/页脚）、`UserMenu`（顶栏头像菜单：`个人中心 / 私信 / 通知 / 待办 / 任务 / 活动 / 反馈 / 审核队列` 按能力裁剪，**「后台管理」只在 `utils/roles.ts::canAccessAdmin(role.variant)` 为真时出现**，即 `admin` / `superadmin` 两种 `is_staff` 徽章）、`PageChrome`（AppShell 的 embed 变体）、`ProtectedRoute`、`SessionGuard`、`LoginModal` + `LoginModalProvider`、`SessionSupersedeModal`、`ShellVersionGate`（App 壳版本闸门：版本码过低时提示下载新版 APK，可暂时跳过）、`AnnouncementHost`（全站弹窗公告宿主：进入站点后拉 `/announcements/active/` 逐条弹，关闭即记已读）、`ChangelogHost`（页脚版本号 + 发版更新弹窗：读 `/version/` 与 `/changelog/`，按**发行说明版本**判——本地记录的上次版本与 `/changelog/` 的 `version` 不同且有说明时弹一次，首次访问只记录不弹，不再看 `channel`（生产常跑 tag 之后的 dev 构建）；页脚发布版显示 `vX.Y.Z`、开发版显示 `v<base_version>+<距 tag 提交数>`（如 `v1.1.0+3`），悬停给完整版本号、提交与本地时区构建时间）。
+- **布局与守卫**：`AppShell`（全站顶栏/移动抽屉/用户菜单/未认证提醒/横幅公告/回顶/页脚）、`UserMenu`（顶栏头像菜单：`个人中心 / 私信 / 通知 / 待办 / 任务 / 活动 / 反馈 / 审核队列` 按能力裁剪，**「后台管理」只在 `utils/roles.ts::canAccessAdmin(role.variant)` 为真时出现**，即 `admin` / `superadmin` 两种 `is_staff` 徽章）、`PageChrome`（AppShell 的 embed 变体）、`ProtectedRoute`、`SessionGuard`、`LoginModal` + `LoginModalProvider`、`SessionSupersedeModal`、`ShellVersionGate`（App 壳版本闸门：版本码过低时提示下载新版 APK，可暂时跳过）、`AnnouncementHost`（全站弹窗公告宿主：进入站点后拉 `/announcements/active/` 逐条弹，关闭即记已读）、`ChangelogHost`（页脚版本号 + 发版更新弹窗：读 `/version/` 与 `/changelog/`，按**发行说明版本**判——本地记录的上次版本与 `/changelog/` 的 `version` 不同且有说明时弹一次，首次访问只记录不弹，不再看 `channel`（生产常跑 tag 之后的 dev 构建）；页脚「更新日志」入口另读 `/changelog/history/?limit=5`，按版分节展示最近 5 次发版；页脚发布版显示 `vX.Y.Z`、开发版显示 `v<base_version>+<距 tag 提交数>`（如 `v1.1.0+3`），悬停给完整版本号、提交与本地时区构建时间）。
 - **内容与活动**：`CommentSection`（评论树，含协管 UI）、`MessageThread`（私信/任务讨论线程）、`Avatar`、`ReportButton`、`AuthorReviewBanner`（作者视角审核状态横幅）、`Pagination`、`ArticleToc`（正文目录）、`ClubFeed` + `feed/FeedCards`（首页动态流）。
 - **表单与编辑器**：`RichTextEditor`（Tiptap 封装）、`DocxPreview`、`UserSearchSelect`（用户搜索选择器）、`MentionField`（@ 提及）、`CommentThreadStatusField`（评论线程开关）、`PasswordInput`、`SurveyFill`。
 - **视图部件**：`TaskGantt`（frappe-gantt 甘特）、`TaskTimeline`（任务时间线）。
@@ -118,10 +118,14 @@ frontend/
 |------|--------------|:---:|------|
 | `/` | `HomePage` |  | 首页；`HomeRoute` 对手机 UA 渲染 `<Navigate to="/m" replace />` |
 | `/m` | `MobileHomePage` |  | 手机版首页 |
-| `/m/news` | `MobileNewsPage` |  | 手机版新闻列表 |
-| `/m/news/:id` | `MobileNewsDetailPage` |  | 手机版新闻详情 |
-| `/m/activity` | `MobileActivityPage` |  | 手机版活动列表 |
-| `/m/activity/:id` | `MobileActivityDetailPage` |  | 手机版活动详情（众议投票 / 调研作答 / 展示画廊） |
+| `/m/news` | `MobileNewsPage` |  | 手机版新闻列表（有 `news.manage_news` 时顶栏「写新闻」） |
+| `/m/news/new` | `NewsFormPage`（`mobile`） | ✅ | 手机版写新闻（复用桌面撰写页的移动布局） |
+| `/m/news/:id` | `MobileNewsDetailPage` |  | 手机版新闻详情（有权限时顶栏「编辑」） |
+| `/m/news/:id/edit` | `NewsFormPage`（`mobile`） | ✅ | 手机版编辑新闻 |
+| `/m/activity` | `MobileActivityPage` |  | 手机版活动列表（登录后顶栏「发起活动」） |
+| `/m/activity/new` | `ActivityFormPage`（`mobile`） | ✅ | 手机版发起活动 |
+| `/m/activity/:id` | `MobileActivityDetailPage` |  | 手机版活动详情（众议投票 / 调研作答 / 展示画廊；发起人可「编辑」） |
+| `/m/activity/:id/edit` | `ActivityFormPage`（`mobile`） | ✅ | 手机版编辑活动（仅待开始 / 发起人或管理权限） |
 | `/m/tutorials` | `MobileTutorialsPage` |  | 手机版教程列表 |
 | `/m/tutorials/:id` | `MobileTutorialDetailPage` |  | 手机版教程详情（视频 / 文档 / 收藏） |
 | `/m/join` | `MobileJoinPage` |  | 手机版加入（公告 + 阅读确认） |
@@ -334,11 +338,11 @@ try {
 | 路由 | 页面 | 内容 |
 |------|------|------|
 | `/m` | `MobileHomePage` | 顶栏 + hero + 四宫格快捷入口 + 新闻/活动卡片流 |
-| `/m/news` · `/m/news/:id` | `MobileNewsPage` · `MobileNewsDetailPage` | 新闻列表与详情（头图 / 正文 / 相关阅读 / 图片大图） |
-| `/m/activity` · `/m/activity/:id` | `MobileActivityPage` · `MobileActivityDetailPage` | 活动列表与详情（信息徽章 / 众议投票 / 调研作答 / 展示画廊；受限活动给登录入口） |
+| `/m/news` · `/m/news/new` · `/m/news/:id` · `/m/news/:id/edit` | `MobileNewsPage` · `NewsFormPage` 等 | 新闻列表与详情（头图 / 正文 / 相关阅读 / 图片大图）；有 `news.manage_news` 时列表可写新闻、详情可编辑（复用桌面撰写页的移动布局） |
+| `/m/activity` · `/m/activity/new` · `/m/activity/:id` · `/m/activity/:id/edit` | `MobileActivityPage` · `ActivityFormPage` 等 | 活动列表与详情（信息徽章 / 众议投票 / 调研作答 / 展示画廊；受限活动给登录入口）；登录后可发起活动，发起人 / 管理权限在待开始时可从详情进入编辑 |
 | `/m/tutorials` · `/m/tutorials/:id` | `MobileTutorialsPage` · `MobileTutorialDetailPage` | 教程列表与详情（视频播放 / 文档下载 / 收藏） |
 | `/m/join` · `/m/join/form` | `MobileJoinPage` · `MobileJoinFormPage` | 加入公告（阅读确认）与自我介绍问卷（SurveyJS） |
-| `/m/me` | `MobileMePage` | 「我的」：资料卡 + 工作 / 常用服务入口 + 外观切换 + 登录/退出 |
+| `/m/me` | `MobileMePage` | 「我的」：资料卡 + 工作 / 常用服务入口 + 外观切换 + 登录/退出；生产环境另有「测试环境」站外入口（与页脚同一判据，仅 production 显示） |
 | `/m/review` · `/m/inbox` · `/m/notifications` · `/m/tasks` · `/m/tasks/:id` | `MobileReviewPage` 等 | 工作台：审核台 / 待办 / 通知 / 任务列表与详情（见「手机版工作台」） |
 
 - 手机版内闭环：首页快捷格、列表卡片与「更多」一律指向 `/m/*`——列表进详情、教程、加入都不跳出手机版。

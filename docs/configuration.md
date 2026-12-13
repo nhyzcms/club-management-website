@@ -34,6 +34,7 @@
 | `RISK_BAN` | 风控封禁总开关（ADR-0053）：默认 `1` 即拦；`0` 应急一键停用（中间件整体跳过，一个请求都不判） | 否 | `1`。线上异常时临时置 `0`，需重建容器生效 |
 | `ADMIN_ALLOWED_IPS` | `/admin/` 的 IP 白名单（issue #382）：逗号分隔；非白名单来源一律 404 | 否 | 空 = 不限制（行为零变化）。示例 `8.153.145.175,10.0.0.8` |
 | `CLUB_DATA_DIR` | 统一数据根：媒体等持久数据的存放位置（`MEDIA_ROOT` / `PRIVATE_MEDIA_ROOT` 由它派生） | 否 | 空 = 安装目录（历史布局，行为不变）；示例 `<安装目录>/data`。见[统一数据根](operations/data-root.md) |
+| `ATTACHMENT_X_ACCEL` | 附件发文件方式（#437）：`1` = 只回 `X-Accel-Redirect`，字节与 Range 交给 nginx 的 internal location；`0` = Django `FileResponse`（仅无 nginx 的开发环境） | 生产填 `1` | 模板默认 `1`；代码默认 `0`。依赖 nginx 里 `/media/attachments/` 为 `internal`（`scripts/install.sh` 模板已含） |
 
 注意事项：
 
@@ -59,6 +60,9 @@
 | `TEST_BASIC_AUTH_USER` / `TEST_BASIC_AUTH_PASSWORD` | `common/middleware.py: BasicAuthGateMiddleware` | test 环境整站 HTTP Basic 凭据；**两项都配置才启用**，生产不配即 no-op（只配一半也按未启用）。`/healthz/` 豁免。凭据只放服务器 `/opt/club-test/.env` |
 | `SURVEY_UPLOAD_DEVICE_DAILY_BYTES` | `config/settings.py` | 问卷附件上传的**单设备**滚动 24h 字节配额，默认 `20971520`（20MB）；与全局 `survey_upload_daily_bytes`、IP 配额同时生效（issue #381） |
 | `SURVEY_UPLOAD_IP_DAILY_BYTES` | `config/settings.py` | 问卷附件上传的**单 IP** 滚动 24h 字节配额，默认 `104857600`（100MB） |
+| `SONGREQUEST_METADATA_FETCH` | `config/settings.py` | 跑操点歌投稿时是否抓平台元数据做交叉校验；默认 `1`（测试环境默认 `0`）。置 `0` 紧急关闭：投稿只按学生填写的信息校验，不拦投稿 |
+| `LEGACY_HTTP_PRODUCTION_URL` | `config/settings.py` | 旧浏览器只读版的**明文**生产入口，默认 `http://8.153.145.175/legacy/`；只在 `request.is_secure()` 为 False 时使用（HTTPS 页面继续用固定 HTTPS 地址） |
+| `LEGACY_HTTP_TEST_URL` | `config/settings.py` | 旧浏览器只读版的明文 test 入口，默认 `http://8.153.145.175:52604/legacy/`；口径同上 |
 
 ## 二、Django settings（`config/settings.py`）
 

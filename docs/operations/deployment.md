@@ -66,6 +66,17 @@ server {
         alias /opt/club/staticfiles/;
         expires 7d;
     }
+    location /media/attachments/ {
+        # 附件读取必须过 Django 鉴权（#437）：外部直链一律 404，只允许
+        # AttachmentFileView 判定通过后经 X-Accel-Redirect 进入。
+        internal;
+        alias /opt/club/media/attachments/;
+        add_header Cache-Control "private, no-store" always;
+        add_header Referrer-Policy "no-referrer" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options SAMEORIGIN always;
+        add_header Content-Security-Policy "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox" always;
+    }
     location /media/ {
         alias /opt/club/media/;
         expires 7d;
@@ -73,6 +84,7 @@ server {
         add_header X-Content-Type-Options nosniff always;
         add_header X-Frame-Options SAMEORIGIN always;
         add_header Content-Security-Policy "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox" always;
+        add_header Referrer-Policy "no-referrer" always;
     }
 
     # 413 走站点自己的中文 JSON（审计 #272）：默认是 nginx 英文 HTML 页
@@ -142,7 +154,7 @@ sudo -u club /opt/club/.venv/bin/python /opt/club/manage.py nginx_doctor
 python manage.py nginx_doctor --nginx-conf /etc/nginx/conf.d/club.conf --json
 ```
 
-它比对 `nginx -T` 里所有 `client_max_body_size` 的最小值与策略最大值，并检查 `/media/` 是否带齐三个安全头。nginx 兜底明显过宽（> 策略 4×）只提醒不报错。
+它比对 `nginx -T` 里所有 `client_max_body_size` 的最小值与策略最大值，并检查 `/media/` 是否带齐四个安全头（`X-Content-Type-Options` / `X-Frame-Options` / `Content-Security-Policy` / `Referrer-Policy`）。若存在 `location /media/attachments/`，还会检查它是否满足附件鉴权口径（`internal` / `Cache-Control: no-store` / `Referrer-Policy`）；缺一项就非零退出。nginx 兜底明显过宽（> 策略 4×）只提醒不报错。
 
 #### 静态文件缓存
 
@@ -151,6 +163,7 @@ python manage.py nginx_doctor --nginx-conf /etc/nginx/conf.d/club.conf --json
 - **哈希构建产物**（webpack `[contenthash]`，文件名含 20 位十六进制，如 `main.461273a96dc7c5b5be62.js`）→ `Cache-Control: public, max-age=31536000, immutable`。文件名与内容一一对应，长缓存安全。
 - **其余 `/static/`**（`admin/`、`surveyjs/`、`live2d/` 等无哈希文件）→ `expires 7d`：换版后最长 7 天陈旧窗口，过期由浏览器带 `If-None-Match` / `If-Modified-Since` 发起协商（304）。
 - **`/media/` 用户上传**（UUID / `user_<id>` 命名，URL 与内容一一对应）→ `expires 7d`。
+- **`/media/attachments/` 附件** → `internal`（外部直链 404）+ `Cache-Control: private, no-store` + `Referrer-Policy: no-referrer`；只允许 `AttachmentFileView` 判定通过后经 `X-Accel-Redirect` 进入。生产 `.env` 必须 `ATTACHMENT_X_ACCEL=1`，否则 Django 会自己发字节（功能可用但大文件与 Range 会拖住 worker）。`scripts/install.sh` 模板已含该 location。
 
 注意：带 `add_header` 的 `location`（哈希产物块）会**覆盖 server 级 `add_header` 的继承**——在 443 使用且 server 级配了 HSTS / Alt-Svc 时，需在该块内重复声明这两个头，否则哈希产物的响应会缺失它们。
 
@@ -517,7 +530,7 @@ sudo journalctl -u club-deploy.timer -n 50 --no-pager      # 定时器
 `:test-<sha12>` 镜像、同步编排到服务器并部署（默认关闭，仓库变量 `TEST_ENV_ENABLED=true`
 才跑；开关顺序必须是「先合并应用层闸门 → 再建 `test-env` 分支 → 配服务器 → 最后开变量」）。
 
-**结构**：应用 + PostgreSQL 在独立 compose 项目 `club-test` 里（bridge 网络，只发布 `52603`），
+**结构**：应用 + PostgreSQL 在独立 compose 项目 `club-test` 里（bridge 网络，容器只绑 `127.0.0.1:18003`，由**宿主 nginx** 在 52603 上做 TLS 终结——复用与生产同一张 IP 证书——再反代过去；页面入口 <https://8.153.145.175:52603/>），
 不碰宿主机的 PG / pgbouncer / nginx，数据在 `/opt/club-test/`（`data/`、`staticfiles/`、`pgdata/`）。
 **Redis 不再单独起容器**（2026-12-05 起）：复用宿主机同一实例的 **DB 1**（生产用 DB 0），容器经
 `host.docker.internal` 访问；宿主机 `/etc/redis.conf` 必须 `bind 127.0.0.1 172.17.0.1`，只绑回环时容器连不上。
@@ -528,7 +541,7 @@ sudo journalctl -u club-deploy.timer -n 50 --no-pager      # 定时器
 Basic 首次通过后会种 30 天签名 Cookie `club_test_gate`（HttpOnly / SameSite=Lax，改 Basic 密码即失效），
 之后不再反复弹框；浏览器仍反复弹 = Cookie 没种上（看首个 200 的 `Set-Cookie`）。
 `SITE_ENV=test` 让页面顶部常驻 **TEST 横幅**，并把 `csrftoken` / `sessionid` / `device_token`
-三个 Cookie 名加 `test_` 前缀（与同主机名下的生产隔离，issue #415）；生产页脚的版本条另有「测试环境」入口。
+三个 Cookie 名加 `test_` 前缀（与同主机名下的生产隔离，issue #415）；生产页脚的版本条另有「测试环境」入口，手机版「我的」也有同名入口。
 
 **服务器运维**（`test-env` 分支的 `deploy/test/` 是这套环境的唯一真源）：
 
@@ -549,8 +562,11 @@ sudo -u clubdeploy /opt/club-test/scripts/deploy.sh down           # 停栈，�
 再 `cp deploy/test/.env.example .env` 填 `SECRET_KEY` / `DB_PASSWORD` / Basic 凭据；
 便携 compose 的命令**必须带 `--env-file .env`**（compose 只在编排文件所在目录找 `.env`）。
 
-> 这是 `DEBUG=1` 的环境：Basic 只决定「谁能看」，**HTTP 明文不加密凭据**；只给内部测试用，
+> 这是 `DEBUG=1` 的环境：错误页会带 traceback 与 settings 片段。Basic 登录只决定
+> 「谁能看」；传输层由宿主 nginx 的 TLS 保护（与生产同一张 IP 证书），但页面里仍是测试数据，
 > 别放真实敏感数据。`e2e` 只在 PR→`main` / push `main` 真跑，develop 的集成验证就靠这套环境。
+
+**legacy 明文入口（52604）**：旧浏览器只读版另有独立的 HTTP 入口，生产为 `http://8.153.145.175/legacy/`、test 为 `http://8.153.145.175:52604/legacy/`；52604 只服务 `/legacy/`（其余路径 404），需要安全组与主机防火墙同时放行。生产 80 只放行 `/legacy/`、`/static/legacy/`、`/media/`，其余仍 301 到 HTTPS；完整 nginx 配置、HSTS 注意事项与自检命令见仓库 [`deploy/legacy-http.md`](https://github.com/nhyzcms/club-management-website/blob/main/deploy/legacy-http.md)。测试环境的 Basic 在 52604 上保留，凭据在 HTTP 下是明文，只用于内部测试，验完轮换密码。
 
 ## 7. 备份与恢复
 

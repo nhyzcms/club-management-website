@@ -4,13 +4,15 @@
 
 ## 是什么
 
-给不支持现代 JS / CSS 的浏览器（设计基线 IE8）留一个**只读**入口：首页、关于、新闻、活动、教程。
+给不支持现代 JS / CSS 的浏览器留一个**只读**入口：首页、关于、新闻、活动、教程、更新日志。目标浏览器分三档：现代浏览器观感优先；**IE8 是旧浏览器的设计基线**（CSS 2.1、媒体查询不可用）；**IE6 是实际验收下限**——2026-12 起按 XP/IE6 真机截图逐页修到可读，不再是「象征性兼容」。
 
 - 主站 SPA 在旧浏览器上会落到「请更换浏览器」提示页，提示下方新增「仍然进入精简版（只读，排版从简）」链接（`frontend/template.html`）；也可以直接访问 `/legacy/`。
+- **双入口（2026-12）**：HTTPS 保留给现代浏览器；IE6/7 走明文 HTTP——生产 `http://8.153.145.175/legacy/`，test `http://8.153.145.175:52604/legacy/`（52604 只服务 `/legacy/`）。HTTP 只给只读页，不是整站明文；nginx、HSTS 与防火墙细节见仓库 [`deploy/legacy-http.md`](https://github.com/nhyzcms/club-management-website/blob/main/deploy/legacy-http.md)。
 - 不是第二套前端：不复制数据、不建缓存表、不写库、不碰账号。每个请求直接查主站同一个数据库，内容永远是活的。
 - `/legacy` 少尾斜杠会 **301** 到 `/legacy/`（少了这条会掉进 SPA 兜底变成白屏）；`/legacy/` 下未匹配的路径回 legacy 自己的中文 404 页。
 - 只接受 `GET` / `HEAD`，其余方法 405；浏览器直接 POST 还会先被 CSRF 中间件挡成 403。
 - 站点维护模式（`run/MAINTENANCE`）期间与其他路径一样回 503。
+- **环境标识**：`SITE_ENV=test` 时页面最顶部挂 TEST 横幅（含「返回生产」链），404 页也挂；生产页脚给「测试环境」入口，test 不显示。页脚每个环境都有版本 chip 与「更新日志」入口（数据源与主站同一个 `common.changelog.changelog_entry()`；无内容时给空状态，不是 404）。HTTP 页面会按 `request.is_secure()` 改用 `LEGACY_HTTP_*` 地址，避免从 HTTP 点「返回生产」又跳回 HTTPS。
 
 ## 页面
 
@@ -21,6 +23,7 @@
 | `/legacy/news/` · `/legacy/news/<id>/` | 新闻列表（搜索 `?q=`、分页 `?page=`）与详情 |
 | `/legacy/activities/` · `/legacy/activities/<id>/` | 活动列表（`?type=deliberation|exhibition|survey`）与详情（展示选项与作品，不提供投票 / 投稿） |
 | `/legacy/tutorials/` · `/legacy/tutorials/<id>/` | 教程列表与详情（文档下载走同源链接，不做内嵌预览） |
+| `/legacy/changelog/` | 当前版本的更新日志（与主站同一份发行说明；无内容时给空状态） |
 
 ## 硬约束（改这个 app 前先读）
 
@@ -32,6 +35,7 @@
    - 跨域 → 「未自动加载 + 新窗口打开」的占位块，服务端不代理，也不泄露访客 IP；
    - 同源 WebP / AVIF → `<picture><source>` + `/legacy/img/<token>.jpg` JPEG 兜底：现代浏览器看原图，IE 全系落到兜底图（`legacy/images.py`）；
    - 同源 SVG / HEIC 等连兜底都转不了的格式 → 文字说明，不输出破图标。
+   **2026-12 起图片尺寸由服务端先定**：封面 / 列表缩略图走服务端居中裁切（`crop_url()`，如头条 960×480、列表 440×280），正文图 / 头图 / 教程封面只限宽不放大（`scaled_url()`，≤700 / ≤520）；每个 `<img>` 都写真实 `width` / `height`（IE6 只认属性像素），兜底格式统一基线 JPEG（`/legacy/img/<token>.jpg`），格式一律按文件头判断、不看扩展名。数据库有路径但磁盘原图已丢时，正文换「原图已丢失」文字、封面类换「暂无封面 / 暂无配图」，不把 404 地址交给 `<img>`。完整角色表与四条不变量见仓库 `legacy/README.md`。
 5. **响应头固定**：CSP `default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`，外加 `X-Robots-Tag: noindex, nofollow`、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`。`Cache-Control` **按状态给**：200 / 404 是 `public, max-age=60`；**400 / 429 必须 `no-store`**——否则限流页 / 错误页会被缓存分发给别的访客。兜底图端点单独设头：200 是 `public, max-age=604800`（7 天），404 是 `no-store` + `noindex`。
 6. **限流分两条额度**：所有页面先过 `common.throttles.PublicReadThrottle`，与 `/about/`、`/panorama/` **共用同一份按 IP 的读额度**（300 次/分）；超出回 legacy 自己的 429 提示页并带 `Retry-After`。兜底图按 `LegacyImageThrottle` 独立计额度（1200 次/分）——一页可能十几张图，与页面共用 300 次/分会把正常浏览打成 429；但也不能不限（那是无上限的磁盘读 + 首次同步转码入口）。
 
@@ -45,7 +49,7 @@
 4. **正文清洗有 CPU 上限、结果复用**：入口按 `MAX_HTML_CHARS`（256KB）在标签边界截断并补一行说明；4KB 以上的结果按「正文 + 本站主机名」哈希缓存 7 天。**改清洗逻辑时把 `CACHE_TAG` 一起改**，否则旧结果还会被命中。整块删除（script / style / …）是线性扫描，不是可能超线性的正则。
 5. **兜底图先判像素再解码**：`MAX_PIXELS`（40MP）在 `Image.open()` 之后、`load()` 之前判掉——12000×12000 的 WebP 只有几百 KB，解码却要 GB 级内存，而转码发生在请求线程；`MAX_SOURCE_BYTES`（24MB）只挡体积。临时文件用 `tempfile.mkstemp` 唯一名，多 worker 并发转码不会互相覆写。
 
-缓存文件在 `CLUB_DATA_DIR/legacy-cache/`：token 含源图 mtime + size（源图换了 URL 就换），目录超过 400 张按最旧清理。**它是可重建缓存，不是站点数据**——别挪进 `MEDIA_ROOT` 当内容发；生产用 Redis 时给缓存后端设 `allkeys-lru`，避免正文缓存把内存顶死。
+缓存文件在 `CLUB_DATA_DIR/legacy-cache/`：token 含源图 mtime + size（源图换了 URL 就换），按年龄保留 7 天 + 1 天余量（不按张数淘汰；页面命中与图片请求会刷新 mtime，仍被引用的图不会进删除窗口）。**它是可重建缓存，不是站点数据**——别挪进 `MEDIA_ROOT` 当内容发；生产用 Redis 时给缓存后端设 `allkeys-lru`，避免正文缓存把内存顶死。
 
 ## IE8 兼容性基线
 

@@ -50,7 +50,7 @@
 | 挂载 | 内容 | 文档 |
 |---|---|---|
 | `/admin/` | Django Admin 管理后台 | [管理后台指南](../operations/admin-guide.md) |
-| `/site-policy/` `/version/` `/changelog/` `/healthz/` | 站点策略公开投影、运行版本与发行说明、进程探活 | [common](../api/common.md) |
+| `/site-policy/` `/version/` `/changelog/` `/changelog/history/` `/healthz/` | 站点策略公开投影、运行版本与发行说明、进程探活 | [common](../api/common.md) |
 | `/auth/` | 账号、登录、认证、资料 | [accounts](../api/accounts.md) |
 | `/tasks/` `/messaging/` `/activities/` `/events/` `/exam_board/` `/news/` `/reviews/` `/about/` `/tutorials/` `/recruitment/` `/attachments/` | 各业务模块 API | 各模块文档 |
 | `/uploads/` | TUS 断点续传端点 | [attachments](../api/attachments.md) |
@@ -67,7 +67,7 @@
 | App | 职责 | 关键概念 | 参考 |
 |---|---|---|---|
 | `accounts` | 账号、登录 / 会话、身份认证、社员身份编号、安全验证、账号安全中心、资料与头像 | 多端登录（3 台）、登录保护、陌生设备挑战、滚动密钥、登录事件、能力投影 `can_*` | [API](../api/accounts.md) · [访问控制](../guides/access-control.md) · [账号与安全](../guides/account-security.md) |
-| `common` | 站点策略、版本信息、维护模式、跨模块公共模型 | 四张领域策略表（认证 / 频控 / 上传 / 内容）、`/version/` 与 `/changelog/`；`Tag`（表名沿用 `tasks_tag`）；`ContentTarget` 内容锚点（评论 / 审核 / 举报 / 附件的宿主定位） | [API](../api/common.md) |
+| `common` | 站点策略、版本信息、维护模式、跨模块公共模型 | 四张领域策略表（认证 / 频控 / 上传 / 内容）、`/version/`、`/changelog/` 与 `/changelog/history/`；`Tag`（表名沿用 `tasks_tag`）；`ContentTarget` 内容锚点（评论 / 审核 / 举报 / 附件的宿主定位） | [API](../api/common.md) |
 | `news` | 社团新闻 | 发布审核门控 | [API](../api/news.md) |
 | `activities` | 活动（众议 / 征集 / 展示 / 调研） | 生命周期（`state.calc_state` 判定）、复审、问卷绑定 | [API](../api/activities.md) · [问卷指南](../guides/surveys.md) |
 | `events` | 活动壳 / 重大活动宿主（明信片互寄、跑操点歌） | 惰性流转（`lifecycle.touch`）、到点自动关闭、形态模块 `module_key`；通用活动 CRUD 已下线 | [明信片 API](../api/postcard.md) · [点歌 API](../api/songrequest.md) |

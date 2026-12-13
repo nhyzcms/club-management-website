@@ -147,7 +147,7 @@ CI 配置见 `.github/workflows/`：`ci.yml`（测试）、`image.yml`（镜像�
 
 `e2e` 的闸门在 **step 层**（job 总会启动并报 success，避免必需检查停在 skipped）：**只有 PR→`main` 与 push `main` 真跑**。其余（PR→`develop`、push `develop`、`ci:full` 标签）一律 no-op（约 8 秒仍报 success）——develop 的集成验证交给预演环境（`test-env.yml`），不再每次推 develop 都烧一遍浏览器全量。**必需检查 + 条件闸门 = 假保护**：改闸门后先列清「哪些 PR 目标 / 分支会落到 else」，再对照 ruleset 的必需检查清单，差额就是空闸门。
 
-镜像与部署是独立工作流：`image.yml` 在 push `main` / `develop` 或手动 dispatch 时构建镜像并推 `ghcr.io`（develop 的镜像供预演环境拉取；dispatch 也推，供发布收尾补镜像）；`deploy.yml` 只在 `main` 的 Image 成功后执行 `deploy.sh stage` 登记，真正的切换在夜间窗口内；`test-env.yml` 在 push `develop` 时自动更新 `test-env` 分支、构建 `:test-<sha12>` 并部署预演环境（默认关闭，仓库变量 `TEST_ENV_ENABLED=true` 才跑）；版本与发行说明走 `release.yml`（`GET /version/` / `GET /changelog/`，合并后没触发 workflow 时用 `-f finish=1` 补收尾，见 `RELEASING.md`），版本 Release 另附 `club-<version>-debug.tar.gz` 调试包（源码 + 便携 test 编排）。
+镜像与部署是独立工作流：`image.yml` 在 push `main` / `develop` 或手动 dispatch 时构建镜像并推 `ghcr.io`（develop 的镜像供预演环境拉取；dispatch 也推，供发布收尾补镜像）；冒烟含 `/site-policy/`、`/changelog/`、`/changelog/history/` 与 SPA 入口断言；`deploy.yml` 只在 `main` 的 Image 成功后执行 `deploy.sh stage` 登记，真正的切换在夜间窗口内；`test-env.yml` 在 push `develop` 时自动更新 `test-env` 分支、构建 `:test-<sha12>` 并部署预演环境（默认关闭，仓库变量 `TEST_ENV_ENABLED=true` 才跑）；版本与发行说明走 `release.yml`（`GET /version/` / `GET /changelog/` / `GET /changelog/history/`，合并后没触发 workflow 时用 `-f finish=1` 补收尾，见 `RELEASING.md`），版本 Release 另附 `club-<version>-debug.tar.gz` 调试包（源码 + 便携 test 编排）。
 
 各 job 会把关键结果（测试统计、构建摘要等）写入运行页的 Step Summary，便于快速浏览。
 

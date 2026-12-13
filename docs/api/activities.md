@@ -217,7 +217,7 @@
 
 **请求体**：`{"option_ids": [31, 32], "turnstile_token": "..."}`——选项 id 数组：至少 1 项、不得重复、不得超过 `max_choices_per_voter`，且都须属于本活动。一人一张选票，投出后不可更改；全部已认证成员投完时众议自动结算（转 `closed`；公开受众下游客票不参与结算）。`turnstile_token` 仅在站点启用了 Turnstile 且请求来自未登录游客时必填（每次投票一个、单次有效）；成员投票不需要。
 
-**判重与留痕**：登录用户按账号一人一张；`audience=public` 的游客按 `device_token` 一设备一张，本次请求新签发的令牌不算数（400「请刷新页面后重试」）；游客票记录 IP（取 `X-Forwarded-For` 末段，即 Nginx 追加的真实来源）与设备标识备查。`device_token` 可丢弃（清 Cookie / 无痕即「新设备」），因此游客票另按 **（IP + 活动）每小时 N 票**限流兜底（站点策略 `public_vote_per_ip_per_hour`，默认 120）；超出返回 `429`。
+**判重与留痕**：登录用户按账号一人一张；`audience=public` 的游客按 `device_token` 一设备一张，本次请求新签发的令牌不算数（400「请刷新页面后重试」）。**2026-12 起登录票也记设备号**（判重仍只看账号）：登录侧额外挡「这台设备上已有游客票」（先游客后登录不能翻倍）；游客侧则把该设备上**任何**记录（含登录票）都算上——登录投完退登再以游客身份投会被 400「该设备已投过票，不能重复投票」挡住；同一设备上的两个账号各投各的、互不影响。游客票记录 IP（取 `X-Forwarded-For` 末段，即 Nginx 追加的真实来源）与设备标识备查。`device_token` 可丢弃（清 Cookie / 无痕即「新设备」），因此游客票另按 **（IP + 活动）每小时 N 票**限流兜底（站点策略 `public_vote_per_ip_per_hour`，默认 120）；超出返回 `429`。
 
 **响应 `200 OK`**：活动详情（`options[].vote_count`、`ballots`、`my_selections`、`total_ballots` 随票数更新；游客的 `my_selections` 按设备标识回显）。
 
@@ -231,7 +231,7 @@
 
 **请求体**：`{"answers": {"grade": "高一", "intro": "你好"}}`——`answers` 须为 JSON 对象（问卷题目的 `name` → 作答值，有 `valueName` 时以 `valueName` 为准）。服务端按 `Questionnaire.schema` 校验：必填题、题型（单值 / 多值 / 布尔 / 评分）、选项归属与总体积（64KB）；合法键按 SurveyJS 规则完整枚举（`valueName`、选项内子题、`<key>-Comment`、`calculatedValues`、trigger `setToName`、`other` / `none`），认不出的键保留并记 warning、不再整份拒绝；空 Schema 的历史问卷保持原行为。
 
-**判重**：已登录用户每份调研一次；访客按 `device_token` 一次，本次请求新签发的令牌不算数（400「请刷新页面后重试」）。DB 级 `QuestionnaireResponse.dedupe_key` 唯一约束兜底并发窗口（加入问卷允许 5 次，不写该键）。
+**判重**：已登录用户每份调研一次；访客按 `device_token` 一次，本次请求新签发的令牌不算数（400「请刷新页面后重试」）。**2026-12 起登录作答也记设备号**（判重仍只看账号）：登录侧额外挡「这台设备上已有游客作答」，游客侧把该设备上的任何记录（含登录记录）都算上——登录提交后退登再以游客身份提交会被 400「你已经提交过了」挡住；同一设备上的两个账号各答各的、互不影响。DB 级 `QuestionnaireResponse.dedupe_key` 唯一约束兜底并发窗口（加入问卷允许 5 次，不写该键）。
 
 **响应 `201 Created`**：活动详情（`my_response` 为本次作答）。
 

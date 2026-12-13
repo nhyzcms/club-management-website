@@ -120,7 +120,7 @@
 
 可见性：匿名与非作者登录用户只能取「已发布 + 已过审」；作者可取自己的全部条目（作者预览）；持 `reviews.moderate` 可取全部。不满足时返回 `404`。
 
-计数：每个新读者阅读量 +1——登录按 `user:{pk}`、匿名按 `ip:{sha256(IP)}` 去重，同一读者重复打开只计一次。
+计数：每个新读者阅读量 +1——登录按 `user:{pk}`、匿名按 `device:{device_token}` 去重，同一读者重复打开只计一次。**登录读者会额外登记一条 `device:` 占位记录**（不计数）：退登后同设备再读不再 +1；同一设备上的另一个账号仍可按自己的 `user:` 记录计一次。
 
 **响应 `200 OK`**
 
@@ -160,7 +160,7 @@
   "created_at": "2026-09-11T10:20:00Z",
   "updated_at": "2026-09-12T01:00:00Z",
   "attachments": [
-    {"id": 7, "file_url": "https://8.153.145.175/media/attachments/a9c1.png",
+    {"id": 7, "file_url": "https://8.153.145.175/attachments/7/file/",
      "file_type": "image", "file_name": "poster.png", "file_size": 204800}
   ],
   "comment_thread": {"id": 15, "status": "open", "can_manage": false}

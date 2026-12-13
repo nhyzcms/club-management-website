@@ -1,6 +1,6 @@
 # 附件与上传 API
 
-统一附件子系统：一张 `Attachment` 表可挂在**恰好一个**父级（任务 / 意见反馈 / 新闻 / 作品 / 展品）上；小文件走同步 `POST /attachments/`，大图 / 视频走 tus 可续传 `/uploads/files/`。附件无独立列表端点——列表随父级详情返回；删除统一走 `DELETE /attachments/{id}/`。
+统一附件子系统：一张 `Attachment` 表可挂在**恰好一个**父级（任务 / 意见反馈 / 新闻 / 作品 / 展品）上；小文件走同步 `POST /attachments/`，大图 / 视频走 tus 可续传 `/uploads/files/`。附件无独立列表端点——列表随父级详情返回；**读取统一走 `GET /attachments/{id}/file/`（按宿主受众鉴权）**，删除统一走 `DELETE /attachments/{id}/`。
 
 > 全局约定（认证 / 错误 / 分页 / CSRF）见 [API 总览](README.md)。相关设计记录：[ADR-0001](../adr/0001-unified-attachment-nullable-fks.md)、[ADR-0002](../adr/0002-unified-attachment-endpoint-and-permission.md)、[ADR-0004](../adr/0004-feedback-media-tus-resumable-upload.md)、[ADR-0012](../adr/0012-attachment-create-seam.md)
 
@@ -18,6 +18,9 @@
   | 作品 | —（注册表无创建者字段） | 无 | 活动发起人，或 `activities.manage_activity`，或 `activities.review_collection` |
   | 展品 | —（同上） | 无 | 活动发起人（策展人），或 `activities.manage_activity` |
 
+- **读取鉴权**（#437）：附件继承**宿主受众**，`GET /attachments/{id}/file/` 按宿主详情页的读权限判定（新闻走审核轴；任务 / 反馈 / 作品 / 展品分别对齐各自详情规则）。**不存在与无权一律 404**——状态码不能当「某 id 是否存在」的探针。`file_url` 不再返回 `/media/attachments/…` 存储直链，而是反解这个端点；`/media/attachments/` 在 nginx 层是 `internal`，外部直链一律 404。
+- **发文件方式**：`ATTACHMENT_X_ACCEL=1`（生产）时 Django 只回 `X-Accel-Redirect`，字节与 Range 都由 nginx 的 internal location 处理；`0`（开发环境无 nginx）退回 `FileResponse`。附件响应固定 `Cache-Control: private, no-store`（撤权即失效）与 `Referrer-Policy: no-referrer`。
+
 - **反馈 carve-out**（[ADR-0004](../adr/0004-feedback-media-tus-resumable-upload.md)）：**上传**仅**署名创建者**且反馈仍 `pending`（持 `read_feedback` 的社长被排除）；**删除**在 `pending` 时沿用通用规则——故社长对反馈附件「能删不能传」。**审结（`closed`）后证据附件仅 `reviews.read_feedback` 持有者可删**（上传者本人也不行，`403 反馈已了结，证据附件仅处理人可删除`），防止审计链断裂；审结同时锁死上传。
 - **回收**：父级删除 → 外键 `CASCADE` 逐行删附件 → `post_delete` 信号同步删磁盘文件（无需定时任务）；删除附件行同路径。举报案不挂附件。
 - **上传分档**（站点策略，见[公共 API](common.md)）：≤`sync_upload_max_bytes`（默认 50MB）任意类型走同步；>50MB 必须图片 / 视频且 ≤`tus_media_max_bytes`（默认 500MB）走 tus。反馈附件配额：每条 ≤9 个、总量 ≤2GB（两条通路共用校验）。
@@ -28,6 +31,7 @@
 
 | 方法 | 路径 | 认证 | 权限 | 说明 |
 |---|---|---|---|---|
+| GET | `/attachments/{id}/file/` | 公开（按宿主） | 宿主受众可见性 | 读取附件字节；不存在与无权一律 404 |
 | POST | `/attachments/` | 登录 | 父级创建者 / 活跃参与者 / 管理权限（反馈另受 carve-out） | 同步上传（multipart，≤50MB） |
 | DELETE | `/attachments/{id}/` | 登录 | 上传者本人，或父级管理规则（反馈了结后仅处理人可删） | 删除附件（行 + 磁盘文件） |
 | POST | `/uploads/files/` | 登录 | 同上传（含反馈 carve-out） | 创建 tus 上传会话（校验父级 / 权限 / 尺寸 / 配额） |
@@ -38,6 +42,16 @@
 `/attachments/` 为 `SimpleRouter` 注册、仅暴露 `create` / `destroy` 两个 action——`GET /attachments/`、`PUT`、`PATCH` 均为 405（`{"detail": "Method \"…\" not allowed."}`），列表随父级详情返回。tus 详情路由注册了 `PUT`（映射到 `update`），但该 action 一律抛 405；实际只用 `HEAD` / `PATCH` / `DELETE`。
 
 ## 端点详情
+
+### 读取附件
+
+`GET /attachments/{id}/file/`
+
+**认证**：公开（`AllowAny`）——公开新闻 / 公开展示的附件对匿名开放，其余按宿主受众判定；**权限**：`attachments.visibility.can_view`。判定口径逐宿主对齐详情页：新闻走审核轴（已过审匿名可读、待审只有作者 / 审核员）；任务按创建者 / 活跃参与者 / `tasks.manage_tasks`；意见反馈按署名创建者 / `reviews.read_feedback`；作品按提交者 / 活动发起人 / `manage_activity` / `review_collection`（已录用对登录成员开放）；展品跟随活动可见性。
+
+**响应 `200 OK`**：附件字节。生产（`ATTACHMENT_X_ACCEL=1`）只回 `X-Accel-Redirect: /media/attachments/…`，字节与 `Range` 由 nginx 的 `internal` location 发送；开发（`0`）走 Django `FileResponse`。固定响应头：`Content-Disposition`（按 `file_name`）、`Cache-Control: private, no-store`、`Referrer-Policy: no-referrer`。
+
+**错误**：`404` 附件不存在、文件为空、路径异常，或当前身份无权读取——**不存在与无权同为 404**，避免用状态码探测 id。
 
 ### 同步上传附件
 
@@ -61,7 +75,7 @@
 ```json
 {
   "id": 41,
-  "file_url": "http://localhost:8000/media/attachments/9f1c2ab3d4e5f6a7b8c9d0e1f2a3b4c5.png",
+  "file_url": "http://localhost:8000/attachments/41/file/",
   "file_type": "image",
   "file_name": "evidence.png",
   "file_size": 204800,
@@ -70,7 +84,7 @@
 }
 ```
 
-`file_url` 为绝对 URL（`request.build_absolute_uri`；无 request 上下文时退化为相对路径，无文件时为 `null`）。`uploaded_by` 复用全站 `SimpleUserSerializer`（`id` / `username` / `nickname` / `avatar`；仅查看自己时额外带 `email`）。`file_size` 为字节数（`BigInteger`）。
+`file_url` 为鉴权读取端点 `/attachments/{id}/file/` 的绝对 URL（`request.build_absolute_uri`；无 request 上下文时退化为相对路径，无文件时为 `null`）。**不再返回 `/media/attachments/…` 存储直链**——直链会绕过宿主受众鉴权。`uploaded_by` 复用全站 `SimpleUserSerializer`（`id` / `username` / `nickname` / `avatar`；仅查看自己时额外带 `email`）。`file_size` 为字节数（`BigInteger`）。
 
 **错误**
 
@@ -175,6 +189,7 @@
 | 统一模型与约束 | `attachments/models.py`（`Attachment`、`TusUpload`；CheckConstraint「恰好一个父级」） |
 | 创建接缝 | `attachments/create.py`（`PARENTS` / `create_attachment` / `copy_attachment` / `parent_of`） |
 | 权限谓词 | `attachments/permissions.py`（`can_upload_to_parent` / `can_manage_parent_attachments`） |
+| 读取鉴权 | `attachments/visibility.py`（`can_view`，按宿主受众）；`AttachmentFileView`（X-Accel-Redirect / FileResponse） |
 | 校验与配额 | `attachments/validation.py`（`upload_error` / `classify_file_type` / `feedback_quota_error`） |
 | tus 集成 | `attachments/tus.py`（`TusUploadViewSet` / `finished` 接收器 / `sweep_stale_tus_uploads`） |
 | 磁盘回收 | `attachments/signals.py`（`post_delete`） |
