@@ -50,10 +50,27 @@
     transform: scale(.34);
     transform-origin: top left;
     margin-bottom: calc(-1 * clamp(40px, 9vw, 100px));
+    animation: bc-clock-dock .6s var(--ease) both;
 }
 
 .bc-stage.is-list .bc-clock {
     color: var(--ink-700);
+}
+
+/* 时钟归位（进入提醒/考试态）：从左上小钟放大回中央 */
+.bc-stage.is-alert .bc-clock-wrap,
+.bc-stage.is-active .bc-clock-wrap {
+    animation: bc-clock-undock .5s var(--ease) both;
+}
+
+@keyframes bc-clock-dock {
+    from { transform: scale(1) translate(-18%, 12%); }
+    to   { transform: scale(.34) translate(0, 0); }
+}
+
+@keyframes bc-clock-undock {
+    from { transform: scale(.34); }
+    to   { transform: scale(1); }
 }
 
 /* ── 水波（考前 15 分钟提醒）── */
@@ -220,6 +237,14 @@
         animation: none !important;
         transition: none !important;
         opacity: 1;
+    }
+
+    .bc-stage.is-list .bc-clock-wrap {
+        transform: scale(.34);
+    }
+
+    .bc-stage.is-alert .bc-clock-wrap,
+    .bc-stage.is-active .bc-clock-wrap {
         transform: none;
     }
 
