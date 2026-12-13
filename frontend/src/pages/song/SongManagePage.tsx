@@ -133,6 +133,9 @@ export default function SongManagePage() {
 
   const [config, setConfig] = useState<SongConfig | null>(null);
   const [queue, setQueue] = useState<SongSubmission[]>([]);
+  const [recentDecisions, setRecentDecisions] = useState<
+    { id: number; title: string; artist: string; action: "approve" | "reject" }[]
+  >([]);
   const [reviewWritable, setReviewWritable] = useState(true);
   const [pool, setPool] = useState<SongSubmission[]>([]);
   const [week, setWeek] = useState<{ draws: SongDraw[]; carry: SongDraw[] }>({ draws: [], carry: [] });
@@ -466,6 +469,13 @@ export default function SongManagePage() {
     setError("");
     try {
       await songApi.review(id, action, note);
+      const target = queue.find((item) => item.id === id);
+      if (target) {
+        setRecentDecisions((prev) => [
+          { id, title: target.title, artist: target.artist, action },
+          ...prev.filter((item) => item.id !== id),
+        ].slice(0, 3));
+      }
       setRejectNotes((prev) => ({ ...prev, [id]: "" }));
       await loadTab("review", seasonId);
     } catch (err) {
@@ -483,6 +493,39 @@ export default function SongManagePage() {
       await songApi.aiRetry(id);
       setNotice("已重新提交 AI 初审，结果会回到审核队列。");
       await loadTab("review", seasonId);
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function undoDecision(id: number) {
+    if (!window.confirm("撤销这次审核？投稿会回到待人工审核。")) return;
+    setLoading(true);
+    setError("");
+    setNotice("");
+    try {
+      await songApi.undoReview(id);
+      setRecentDecisions((prev) => prev.filter((item) => item.id !== id));
+      setNotice("已撤销审核，投稿回到待人工审核。");
+      await loadTab("review", seasonId);
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function undoRedraw(id: number) {
+    if (!window.confirm("撤销重抽？新曲会回到待播池，原班 / 原曲恢复。")) return;
+    setLoading(true);
+    setError("");
+    setNotice("");
+    try {
+      await songApi.undoRedraw(id);
+      setNotice("已撤销重抽。");
+      await loadTab("week", seasonId);
     } catch (err) {
       setError(errMessage(err));
     } finally {
@@ -814,6 +857,23 @@ export default function SongManagePage() {
 
           {tab === "review" && (
             <div className="song-review-list">
+              {recentDecisions.length > 0 && (
+                <div className="card card-pad song-review-recent">
+                  <div className="song-review-recent-head">
+                    <b>最近审核</b>
+                    <span className="muted">误点可在这里撤销</span>
+                  </div>
+                  {recentDecisions.map((item) => (
+                    <div className="song-review-recent-row" key={item.id}>
+                      <span>
+                        {item.title} — {item.artist} · {item.action === "approve" ? "已通过" : "已驳回"}
+                      </span>
+                      <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
+                        onClick={() => void undoDecision(item.id)}>撤销审核</button>
+                    </div>
+                  ))}
+                </div>
+              )}
               {!reviewWritable && (
                 <div className="song-alert song-alert-warn">该学期已归档，审核结果只读。</div>
               )}
@@ -920,6 +980,10 @@ export default function SongManagePage() {
                     {canManage && writable && row.status !== "played" && row.status !== "invalid" && (
                       <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
                         onClick={() => redraw(row.id)}>重抽</button>
+                    )}
+                    {canManage && writable && row.status !== "played" && row.undo_action === "redraw" && (
+                      <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
+                        onClick={() => void undoRedraw(row.id)}>撤销重抽</button>
                     )}
                   </div>
                 ))}

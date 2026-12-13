@@ -57,6 +57,25 @@ export default function SongBroadcastPage() {
     }
   }
 
+  async function undo(draw: SongDraw, action: "played" | "invalid") {
+    const message = action === "played"
+      ? "撤销播放标记？成功次数会退回，学生会收到更正通知。"
+      : "撤销链接失效？当前补位歌曲会回到待播池，原曲恢复待播。";
+    if (!window.confirm(message)) return;
+    setLoading(true);
+    setError("");
+    try {
+      if (action === "played") await songApi.undoPlayed(draw.id);
+      else await songApi.undoInvalid(draw.id);
+      setNotice(action === "played" ? "已撤销播放标记。" : "已撤销链接失效。");
+      await load();
+    } catch (err: any) {
+      setError(err?.message || "操作失败");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function stopToday() {
     if (!window.confirm("确认今日停跑？今天所有未播放的歌曲会顺延到下一个跑操日。")) return;
     setLoading(true);
@@ -161,6 +180,14 @@ export default function SongBroadcastPage() {
                     onClick={() => act(row, "played")}>已播放</button>
                   <button className="btn btn-ghost" type="button" disabled={loading || !row.song || row.status === "played"}
                     onClick={() => act(row, "invalid")}>链接失效，换下一首</button>
+                  {row.can_undo_played && (
+                    <button className="btn btn-ghost" type="button" disabled={loading}
+                      onClick={() => void undo(row, "played")}>撤销播放</button>
+                  )}
+                  {row.undo_action === "invalid" && (
+                    <button className="btn btn-ghost" type="button" disabled={loading}
+                      onClick={() => void undo(row, "invalid")}>撤销失效</button>
+                  )}
                 </div>
               </article>
             ))}

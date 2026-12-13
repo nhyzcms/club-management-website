@@ -328,10 +328,84 @@ def teacher_redraw(draw_id: int, actor) -> SongDraw:
         if old is not None and old.status == SongSubmission.STATUS_SCHEDULED:
             old.status = SongSubmission.STATUS_APPROVED
             old.save(update_fields=["status", "updated_at"])
+        draw.undo_state = {
+            "action": "redraw",
+            "submission": old.pk if old is not None else None,
+            "klass": draw.klass_id,
+            "scheduled_date": draw.scheduled_date.isoformat() if draw.scheduled_date else None,
+            "status": draw.status,
+            "at": timezone.now().isoformat(),
+        }
         draw.submission = None
         draw.pool_snapshot = []
-        draw.save(update_fields=["submission", "pool_snapshot"])
-    return refill_draw(draw.pk, actor=actor, reason="teacher_redraw")
+        draw.save(update_fields=["submission", "pool_snapshot", "undo_state"])
+    refilled = refill_draw(draw.pk, actor=actor, reason="teacher_redraw")
+    refreshed = SongDraw.objects.get(pk=refilled.pk)
+    state = dict(refreshed.undo_state or {})
+    state["refill_submission"] = refreshed.submission_id
+    state["refill_status"] = refreshed.status
+    refreshed.undo_state = state
+    refreshed.save(update_fields=["undo_state"])
+    return refreshed
+
+
+def undo_redraw(draw_id: int, actor) -> SongDraw:
+    """撤销教师重抽：新曲回待播池，原班 / 原曲恢复。"""
+    with transaction.atomic():
+        locked = SongDraw.objects.select_for_update().filter(pk=draw_id).first()
+        if locked is None:
+            raise SongDraw.DoesNotExist
+        draw = SongDraw.objects.select_related(
+            "grade", "klass", "submission__student__user", "week__season",
+        ).get(pk=locked.pk)
+        state = dict(draw.undo_state or {})
+        if state.get("action") != "redraw":
+            raise lifecycle.SongStateError("这条记录没有可撤销的重抽操作")
+        old_id = state.get("submission")
+        if not old_id:
+            raise lifecycle.SongStateError("这次重抽之前没有歌曲，不能撤销")
+        old = (
+            SongSubmission.objects.select_for_update()
+            .select_related("student__user")
+            .filter(pk=old_id)
+            .first()
+        )
+        if old is None:
+            raise lifecycle.SongStateError("原歌曲已不存在")
+        if old.status not in (SongSubmission.STATUS_APPROVED, SongSubmission.STATUS_SCHEDULED):
+            raise lifecycle.SongStateError("原歌曲状态已变化，不能撤销")
+        refill = draw.submission
+        if refill is not None and refill.status == SongSubmission.STATUS_PLAYED:
+            raise lifecycle.SongStateError("新歌曲已经播放，不能撤销重抽")
+        if SongSubmission.objects.filter(
+            student_id=old.student_id,
+            status__in=SongSubmission.ACTIVE_STATUSES,
+        ).exclude(pk=old.pk).exists():
+            raise lifecycle.SongStateError("该同学已有新的活跃投稿，不能恢复这首")
+        now = timezone.now()
+        if refill is not None and refill.pk != old.pk and refill.status == SongSubmission.STATUS_SCHEDULED:
+            refill.status = SongSubmission.STATUS_APPROVED
+            refill.save(update_fields=["status", "updated_at"])
+            lifecycle.notify_correction(refill, "你的歌曲回到待播池")
+        old.status = SongSubmission.STATUS_SCHEDULED
+        old.save(update_fields=["status", "updated_at"])
+        draw.submission = old
+        draw.klass_id = state.get("klass") or draw.klass_id
+        draw.status = SongDraw.STATUS_SCHEDULED if draw.scheduled_date else SongDraw.STATUS_DEFERRED
+        draw.note = "撤销重抽"
+        draw.undo_state = {}
+        draw.decided_by = actor
+        draw.decided_at = now
+        draw.save(update_fields=[
+            "submission", "klass", "status", "note", "undo_state", "decided_by", "decided_at",
+        ])
+        lifecycle.audit(
+            draw.week.season, actor, "undo_redraw",
+            target_type="draw", target_id=draw.pk,
+            detail={"submission": old.pk},
+        )
+    lifecycle.notify_correction(old, "老师撤销了重抽，你的歌曲恢复待播")
+    return draw
 
 
 def week_overview(season, day) -> dict:

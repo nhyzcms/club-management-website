@@ -6,11 +6,19 @@ from __future__ import annotations
 
 from django.db import transaction
 from django.db.models import F
+from django.db.models.functions import Greatest
 from django.utils import timezone
 
 from messaging.services import notify, notify_perm
 
-from .models import SongAuditLog, SongDayStop, SongDraw, SongStudent, SongSubmission
+from .models import (
+    SongAuditLog,
+    SongDayStop,
+    SongDraw,
+    SongSeason,
+    SongStudent,
+    SongSubmission,
+)
 
 
 class SongStateError(ValueError):
@@ -45,6 +53,11 @@ def _notify(user, event: str, submission: SongSubmission, extra: dict | None = N
         notify(user, "songrequest", event, payload=payload)
     except Exception:  # noqa: BLE001
         pass
+
+
+def notify_correction(submission: SongSubmission, note: str) -> None:
+    """状态被撤销 / 更正时给学生发一条更正通知。"""
+    _notify(submission.student.user, "correction", submission, {"note": note})
 
 
 def notify_reviewers(submission: SongSubmission, *, actor=None) -> None:
@@ -220,6 +233,148 @@ def mark_played(draw_id: int, actor) -> SongDraw:
     return draw
 
 
+def undo_played(draw_id: int, actor) -> SongDraw:
+    """撤销「已播放」：歌曲回待播、学生成功次数 -1、发更正通知。"""
+    with transaction.atomic():
+        locked = SongDraw.objects.select_for_update().filter(pk=draw_id).first()
+        if locked is None:
+            raise SongDraw.DoesNotExist
+        draw = SongDraw.objects.select_related(
+            "submission__student__user", "klass", "grade", "week__season",
+        ).get(pk=locked.pk)
+        if draw.status != SongDraw.STATUS_PLAYED:
+            raise SongStateError("只有已播放的记录可以撤销")
+        submission = draw.submission
+        if submission is None or submission.status != SongSubmission.STATUS_PLAYED:
+            raise SongStateError("这条记录没有可撤销的播放")
+        now = timezone.now()
+        submission.status = SongSubmission.STATUS_SCHEDULED
+        submission.played_at = None
+        submission.save(update_fields=["status", "played_at", "updated_at"])
+        SongStudent.objects.filter(pk=submission.student_id).update(
+            success_count=Greatest(F("success_count") - 1, 0),
+        )
+        draw.status = SongDraw.STATUS_SCHEDULED if draw.scheduled_date else SongDraw.STATUS_DEFERRED
+        draw.decided_by = actor
+        draw.decided_at = now
+        draw.note = "撤销播放"
+        draw.undo_state = {}
+        draw.save(update_fields=[
+            "status", "decided_by", "decided_at", "note", "undo_state",
+        ])
+        audit(
+            draw.week.season, actor, "undo_played",
+            target_type="draw", target_id=draw.pk,
+            detail={"title": submission.title, "artist": submission.artist},
+        )
+    notify_correction(submission, "老师撤销了播放标记，你的歌曲回到待播状态")
+    return draw
+
+
+def undo_invalid(draw_id: int, actor) -> SongDraw:
+    """撤销「链接失效」：补位曲回待播池，原曲恢复已排期。"""
+    with transaction.atomic():
+        locked = SongDraw.objects.select_for_update().filter(pk=draw_id).first()
+        if locked is None:
+            raise SongDraw.DoesNotExist
+        draw = SongDraw.objects.select_related(
+            "submission__student__user", "klass", "grade", "week__season",
+        ).get(pk=locked.pk)
+        state = dict(draw.undo_state or {})
+        if state.get("action") != "invalid":
+            raise SongStateError("这条记录没有可撤销的链接失效操作")
+        old_id = state.get("submission")
+        if not old_id:
+            raise SongStateError("当时没有可恢复的歌曲")
+        old = (
+            SongSubmission.objects.select_for_update()
+            .select_related("student__user")
+            .filter(pk=old_id)
+            .first()
+        )
+        if old is None:
+            raise SongStateError("原歌曲已不存在")
+        if old.status != SongSubmission.STATUS_INVALID:
+            raise SongStateError("原歌曲状态已变化，不能撤销")
+        refill = draw.submission
+        if refill is not None and refill.status == SongSubmission.STATUS_PLAYED:
+            raise SongStateError("补位歌曲已经播放，不能撤销")
+        if SongSubmission.objects.filter(
+            student_id=old.student_id,
+            status__in=SongSubmission.ACTIVE_STATUSES,
+        ).exclude(pk=old.pk).exists():
+            raise SongStateError("该同学已有新的活跃投稿，不能恢复这首")
+        now = timezone.now()
+        if refill is not None and refill.pk != old.pk and refill.status == SongSubmission.STATUS_SCHEDULED:
+            refill.status = SongSubmission.STATUS_APPROVED
+            refill.save(update_fields=["status", "updated_at"])
+            notify_correction(refill, "你的歌曲回到待播池")
+        old.status = SongSubmission.STATUS_SCHEDULED
+        old.save(update_fields=["status", "updated_at"])
+        draw.submission = old
+        draw.klass_id = state.get("klass") or draw.klass_id
+        draw.status = SongDraw.STATUS_SCHEDULED if draw.scheduled_date else SongDraw.STATUS_DEFERRED
+        draw.note = "撤销链接失效"
+        draw.undo_state = {}
+        draw.decided_by = actor
+        draw.decided_at = now
+        draw.save(update_fields=[
+            "submission", "klass", "status", "note", "undo_state", "decided_by", "decided_at",
+        ])
+        audit(
+            draw.week.season, actor, "undo_invalid",
+            target_type="draw", target_id=draw.pk,
+            detail={"submission": old.pk},
+        )
+    notify_correction(old, "链接失效标记已撤销，歌曲恢复待播")
+    return draw
+
+
+def undo_review(submission_id: int, reviewer) -> SongSubmission:
+    """撤销人工审核：通过 / 不通过都回到待人工审核。"""
+    with transaction.atomic():
+        submission = (
+            SongSubmission.objects.select_for_update()
+            .select_related("student__user", "season")
+            .get(pk=submission_id)
+        )
+        if submission.season.status == SongSeason.STATUS_ARCHIVED:
+            raise SongStateError("该学期已归档，不能撤销审核")
+        if submission.status not in (
+            SongSubmission.STATUS_APPROVED,
+            SongSubmission.STATUS_REJECTED,
+        ):
+            raise SongStateError("只有待播放 / 审核未通过的投稿可以撤销审核")
+        if submission.status == SongSubmission.STATUS_APPROVED and SongDraw.objects.filter(
+            submission=submission,
+            status__in=[
+                SongDraw.STATUS_SCHEDULED,
+                SongDraw.STATUS_DEFERRED,
+                SongDraw.STATUS_PLAYED,
+            ],
+        ).exists():
+            raise SongStateError("这首已经进入排期，不能撤销审核")
+        if submission.status == SongSubmission.STATUS_REJECTED and SongSubmission.objects.filter(
+            student_id=submission.student_id,
+            status__in=SongSubmission.ACTIVE_STATUSES,
+        ).exclude(pk=submission.pk).exists():
+            raise SongStateError("该同学已有新的活跃投稿，不能撤销这次驳回")
+        submission.status = SongSubmission.STATUS_MANUAL_PENDING
+        submission.review_note = ""
+        submission.reviewed_by = None
+        submission.reviewed_at = None
+        submission.save(update_fields=[
+            "status", "review_note", "reviewed_by", "reviewed_at", "updated_at",
+        ])
+        audit(
+            submission.season, reviewer, "undo_review",
+            target_type="submission", target_id=submission.pk,
+            detail={"title": submission.title, "artist": submission.artist},
+        )
+    notify_correction(submission, "审核结果已更正，请等待重新审核")
+    return submission
+
+
 def mark_invalid(draw_id: int, actor, note: str = "") -> SongDraw:
     """广播室「链接失效」：作废本首，同班再抽一首补位；同班没有 → 同年级下一班。"""
     with transaction.atomic():
@@ -235,6 +390,14 @@ def mark_invalid(draw_id: int, actor, note: str = "") -> SongDraw:
             raise SongStateError("只有已排期的歌曲可以标记为链接失效")
         now = timezone.now()
         submission = draw.submission
+        draw.undo_state = {
+            "action": "invalid",
+            "submission": submission.pk if submission is not None else None,
+            "klass": draw.klass_id,
+            "scheduled_date": draw.scheduled_date.isoformat() if draw.scheduled_date else None,
+            "status": draw.status,
+            "at": now.isoformat(),
+        }
         if submission is not None:
             submission.status = SongSubmission.STATUS_INVALID
             submission.review_note = (note or "播放当日链接失效")[:500]
@@ -244,7 +407,7 @@ def mark_invalid(draw_id: int, actor, note: str = "") -> SongDraw:
         draw.decided_by = actor
         draw.decided_at = now
         draw.note = (note or "链接失效")[:300]
-        draw.save(update_fields=["status", "decided_by", "decided_at", "note"])
+        draw.save(update_fields=["status", "decided_by", "decided_at", "note", "undo_state"])
         audit(
             draw.week.season, actor, "invalid",
             target_type="draw", target_id=draw.pk,
@@ -254,7 +417,20 @@ def mark_invalid(draw_id: int, actor, note: str = "") -> SongDraw:
     from .draw import refill_draw
 
     refill_draw(draw.pk, actor=actor, reason="invalid")
-    return SongDraw.objects.get(pk=draw.pk)
+    refreshed = SongDraw.objects.get(pk=draw.pk)
+    state = dict(refreshed.undo_state or {})
+    state.update({
+        "refill_submission": refreshed.submission_id,
+        "refill_klass": refreshed.klass_id,
+        "refill_status": refreshed.status,
+    })
+    refreshed.undo_state = state
+    refreshed.note = (
+        "原曲链接失效，已补位" if refreshed.submission_id
+        else "原曲链接失效，暂无候选"
+    )
+    refreshed.save(update_fields=["undo_state", "note"])
+    return refreshed
 
 
 def stop_day(season, day, actor) -> int:
