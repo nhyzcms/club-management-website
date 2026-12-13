@@ -768,6 +768,7 @@ class AdminConfigView(APIView):
             "grades": _grades_payload(season, include_inactive=True),
             "rule": _rule_values(rule) if rule else None,
             "inherited_from": None,
+            "previous_structure": None,
             "ai": self._ai_summary(),
         }
 
@@ -781,12 +782,31 @@ class AdminConfigView(APIView):
         else:
             rule = default_rule_values()
             inherited_from = None
+        source = _season() or SongSeason.objects.order_by("-start_date", "-id").first()
+        previous_structure = None
+        if source is not None:
+            previous_structure = {
+                "season": {"id": source.pk, "name": source.name},
+                "grades": [
+                    {
+                        "key": grade.key,
+                        "label": grade.label,
+                        "sort": grade.sort,
+                        "classes": [
+                            klass.name
+                            for klass in grade.classes.order_by("sort", "id")
+                        ],
+                    }
+                    for grade in source.grades.order_by("sort", "id")
+                ],
+            }
         return {
             "season": None,
             "writable": True,
             "grades": [],
             "rule": rule,
             "inherited_from": inherited_from,
+            "previous_structure": previous_structure,
             "ai": self._ai_summary(),
         }
 

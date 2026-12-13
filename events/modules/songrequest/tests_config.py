@@ -4,11 +4,21 @@ from __future__ import annotations
 from datetime import timedelta
 
 from django.contrib.auth.models import User
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from . import draw, services
-from .models import SongClass, SongDraw, SongGrade, SongRule, SongSeason, SongSubmission
+from .links import normalize_artist, normalize_title
+from .models import (
+    SongClass,
+    SongDraw,
+    SongGrade,
+    SongRule,
+    SongSeason,
+    SongStudent,
+    SongSubmission,
+)
 from .tests import SongFixture
 
 
@@ -180,6 +190,19 @@ class InheritanceTests(ConfigFixture):
         self.assertEqual(resp.data["rule"]["banned_artists"], ["测试艺人"])
         self.assertEqual(resp.data["grades"], [])
 
+    def test_template_includes_previous_structure(self):
+        grade = self.grades[0]
+        klass = grade.classes.order_by("sort").first()
+        SongGrade.objects.filter(pk=grade.pk).update(active=False)
+        SongClass.objects.filter(pk=klass.pk).update(active=False)
+        resp = self.client.get("/events/song/admin/config/?template=1")
+        self.assertEqual(resp.status_code, 200)
+        structure = resp.data["previous_structure"]
+        self.assertEqual(structure["season"]["id"], self.season.pk)
+        copied = next(item for item in structure["grades"] if item["key"] == grade.key)
+        self.assertIn(klass.name, copied["classes"])
+        self.assertNotIn("active", copied)
+
     def test_new_season_inherits_previous_rule(self):
         self.rule.banned_artists = ["测试艺人"]
         self.rule.custom_prompt = "测试规则"
@@ -242,3 +265,37 @@ class UnarchiveTests(ConfigFixture):
         self.assertEqual(resp.status_code, 200)
         season.refresh_from_db()
         self.assertEqual(season.status, SongSeason.STATUS_DRAFT)
+
+
+class SeasonScopedDedupeTests(ConfigFixture):
+    @override_settings(SONGREQUEST_METADATA_FETCH=False)
+    def test_previous_season_played_song_does_not_block_new_season(self):
+        from . import services as song_services
+
+        previous = SongSeason.objects.create(
+            name="旧学期", start_date=self.today - timedelta(days=400),
+            end_date=self.today - timedelta(days=300),
+            status=SongSeason.STATUS_ARCHIVED,
+        )
+        old_user = User.objects.create_user("old-season-student", password="p")
+        old_student = SongStudent.objects.create(
+            season=previous, user=old_user, real_name="旧同学",
+        )
+        SongSubmission.objects.create(
+            season=previous, student=old_student, title="晴天", artist="周杰伦",
+            platform=SongSubmission.PLATFORM_NETEASE,
+            url="https://music.163.com/song?id=777",
+            url_key="netease:777",
+            title_norm=normalize_title("晴天"), artist_norm=normalize_artist("周杰伦"),
+            status=SongSubmission.STATUS_PLAYED, played_at=timezone.now(),
+        )
+        song_services.set_profile(
+            self.season, self.student_user, real_name="张三",
+            grade_key=self.grades[0].key,
+            class_name=self.grades[0].classes.order_by("sort").first().name,
+        )
+        submission = song_services.create_submission(
+            self.season, self.student_user, title="晴天", artist="周杰伦",
+            url="https://music.163.com/song?id=777",
+        )
+        self.assertEqual(submission.season_id, self.season.pk)

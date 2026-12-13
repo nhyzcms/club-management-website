@@ -161,6 +161,10 @@ export interface SongConfig {
   } | null;
   ai: { configured: boolean; enabled: boolean; model: string };
   inherited_from?: { id: number; name: string } | null;
+  previous_structure?: {
+    season: { id: number; name: string };
+    grades: { key: string; label: string; sort: number; classes: string[] }[];
+  } | null;
 }
 
 export interface SongStats {

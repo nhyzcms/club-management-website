@@ -99,8 +99,11 @@ def _duplicate_reason(season, *, url_key: str, title_norm: str, artist_norm: str
         return "这首歌已经在待播池 / 审核队列里了"
     if active.filter(title_norm=title_norm, artist_norm=artist_norm).exists():
         return "同一首歌（歌名 + 演唱者）已经在待播池 / 审核队列里了"
+    # 只和本学期的播放记录去重：新学期不继承旧学期的点歌记录。
     recent = SongSubmission.objects.filter(
-        status=SongSubmission.STATUS_PLAYED, played_at__gte=cutoff,
+        season=season,
+        status=SongSubmission.STATUS_PLAYED,
+        played_at__gte=cutoff,
     )
     if recent.filter(url_key=url_key).exists():
         return "这首歌近 30 天内在全校播放过"

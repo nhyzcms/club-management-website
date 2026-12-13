@@ -398,3 +398,11 @@
   margin-top: 16px;
   flex-wrap: wrap;
 }
+
+.song-copy-structure {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: var(--s-3);
+}

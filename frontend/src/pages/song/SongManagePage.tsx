@@ -410,6 +410,25 @@ export default function SongManagePage() {
     }
   }
 
+  function copyStructure() {
+    const structure = config?.previous_structure;
+    if (!structure) return;
+    if (
+      grades.length > 0
+      && !window.confirm(`将用《${structure.season.name}》的年级班级替换当前列表，确定？`)
+    ) {
+      return;
+    }
+    setGrades(structure.grades.map((grade) => ({
+      key: grade.key,
+      label: grade.label,
+      classesText: grade.classes.join("、"),
+      inactiveClasses: [],
+    })));
+    setInactiveGrades([]);
+    setNotice(`已复制《${structure.season.name}》的年级班级结构。`);
+  }
+
   function restoreGrade(key: string) {
     const target = inactiveGrades.find((grade) => grade.key === key);
     if (!target) return;
@@ -617,7 +636,7 @@ export default function SongManagePage() {
               </div>
               {!seasonId && inheritedFrom && (
                 <p className="song-alert song-alert-ok">
-                  已从《{inheritedFrom.name}》继承准入规则，可修改；年级 / 班级不会继承。
+                  已从《{inheritedFrom.name}》继承准入规则，可修改；年级 / 班级不会自动继承，可用下方「复制上学期年级班级」按需复制。
                 </p>
               )}
               {!writable && (
@@ -675,6 +694,16 @@ export default function SongManagePage() {
                 <p className="muted">
                   班级用「、」或逗号分隔。删除年级 / 从班级列表移除 = 停用，历史投稿与排期保留，可在下方恢复。
                 </p>
+                {!seasonId && config?.previous_structure && (
+                  <div className="song-copy-structure">
+                    <button className="btn btn-secondary btn-sm" type="button" onClick={copyStructure}>
+                      复制上学期年级班级（{config.previous_structure.season.name}）
+                    </button>
+                    <span className="muted">
+                      只复制名称与顺序，不带投稿、播放记录或停用状态。
+                    </span>
+                  </div>
+                )}
                 {grades.map((grade, index) => (
                   <div className="song-grade-block" key={index}>
                     <div className="song-grade-row">
