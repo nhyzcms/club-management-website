@@ -129,14 +129,17 @@ def ensure_day(season, day) -> list[SongDraw]:
     )
 
 
-def _has_candidates(season, klass) -> bool:
+def _has_candidates(season, klass, *, exclude_ids=None) -> bool:
     """该班是否还有「可播」的歌：approved + 学生本学期未成功播放。"""
-    return SongSubmission.objects.filter(
+    qs = SongSubmission.objects.filter(
         season=season,
         student__klass=klass,
         status=SongSubmission.STATUS_APPROVED,
         student__success_count=0,
-    ).exists()
+    )
+    if exclude_ids:
+        qs = qs.exclude(pk__in=exclude_ids)
+    return qs.exists()
 
 
 def _mark_class_used(grade, klass) -> None:
@@ -144,7 +147,7 @@ def _mark_class_used(grade, klass) -> None:
     klass.save(update_fields=["last_round"])
 
 
-def pick_class(season, grade) -> object | None:
+def pick_class(season, grade, *, exclude_ids=None) -> object | None:
     """按轮换规则选一个班级；没有可用班级返回 None。
 
     锁年级行：学生首屏自动抽取与管理端重抽 / 补位并发时，round_no / cursor
@@ -169,7 +172,7 @@ def pick_class(season, grade) -> object | None:
         for klass in classes:
             if not klass.makeup_due or klass.last_round >= grade.round_no:
                 continue
-            if _has_candidates(season, klass):
+            if _has_candidates(season, klass, exclude_ids=exclude_ids):
                 klass.makeup_due = False
                 klass.last_round = grade.round_no
                 klass.save(update_fields=["makeup_due", "last_round"])
@@ -183,7 +186,7 @@ def pick_class(season, grade) -> object | None:
             klass = classes[(start + offset) % n]
             if klass.last_round >= grade.round_no:
                 continue
-            if _has_candidates(season, klass):
+            if _has_candidates(season, klass, exclude_ids=exclude_ids):
                 klass.makeup_due = False
                 klass.last_round = grade.round_no
                 klass.save(update_fields=["makeup_due", "last_round"])
@@ -239,10 +242,13 @@ def _assign_song(draw: SongDraw, klass, season, *, exclude_ids=None) -> bool:
 
 def populate_draw(draw: SongDraw, season) -> SongDraw:
     """给一个已排期的 draw 选班级 + 选歌；没有候选则 vacant。"""
-    # 班级被停用：把已排的歌曲放回待播池，重新从启用班级里选。
-    if draw.klass_id and not SongClass.objects.filter(
-        pk=draw.klass_id, active=True,
-    ).exists():
+    # 班级或年级被停用：把已排的歌曲放回待播池，重新从启用班级里选。
+    class_active = bool(
+        draw.klass_id
+        and SongClass.objects.filter(pk=draw.klass_id, active=True).exists()
+    )
+    grade_active = bool(draw.grade_id and draw.grade.active)
+    if draw.klass_id and (not class_active or not grade_active):
         if draw.submission_id:
             current = draw.submission
             if current is not None and current.status == SongSubmission.STATUS_SCHEDULED:
@@ -253,17 +259,25 @@ def populate_draw(draw: SongDraw, season) -> SongDraw:
         draw.pool_snapshot = []
         draw.save(update_fields=["klass", "submission", "pool_snapshot"])
 
-    # 停跑顺延的 draw 可能已经带着班级 / 歌曲；歌曲仍有效就保留。
+    # 停跑顺延的 draw 可能已经带着班级 / 歌曲；歌曲仍有效且对象仍启用就保留。
     if draw.submission_id:
         current = SongSubmission.objects.filter(pk=draw.submission_id).first()
-        if current is not None and current.status in (
-            SongSubmission.STATUS_APPROVED,
-            SongSubmission.STATUS_SCHEDULED,
+        if (
+            current is not None
+            and current.status in (SongSubmission.STATUS_APPROVED, SongSubmission.STATUS_SCHEDULED)
+            and grade_active
+            and (draw.klass_id is None or class_active)
         ):
             return draw
         draw.submission = None
         draw.pool_snapshot = []
         draw.save(update_fields=["submission", "pool_snapshot"])
+
+    if not grade_active:
+        draw.klass = None
+        draw.status = SongDraw.STATUS_VACANT
+        draw.save(update_fields=["klass", "status"])
+        return draw
 
     klass = draw.klass
     if klass is None:
@@ -312,8 +326,8 @@ def refill_draw(
             )
             return draw
 
-        # 同年级下一班。
-        klass = pick_class(season, draw.grade)
+        # 同年级下一班（排除已作废 / 撤回 / 重抽前的那首，避免选到只有它的班）。
+        klass = pick_class(season, draw.grade, exclude_ids=list(excluded))
         if klass is not None and _assign_song(
             draw, klass, season, exclude_ids=list(excluded),
         ):
@@ -361,10 +375,10 @@ def teacher_redraw(draw_id: int, actor) -> SongDraw:
         draw.submission = None
         draw.pool_snapshot = []
         draw.save(update_fields=["submission", "pool_snapshot", "undo_state"])
-    refilled = refill_draw(
-        draw.pk, actor=actor, reason="teacher_redraw",
-        exclude_ids=[old.pk] if old is not None else None,
-    )
+        refilled = refill_draw(
+            draw.pk, actor=actor, reason="teacher_redraw",
+            exclude_ids=[old.pk] if old is not None else None,
+        )
     refreshed = SongDraw.objects.get(pk=refilled.pk)
     state = dict(refreshed.undo_state or {})
     state["refill_submission"] = refreshed.submission_id

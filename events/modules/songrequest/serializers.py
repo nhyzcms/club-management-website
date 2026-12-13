@@ -132,14 +132,46 @@ class SeasonInput(serializers.Serializer):
         return attrs
 
 
+class ClassInput(serializers.Field):
+    """班级输入：兼容旧客户端的字符串，也接受 ``{id, name}``。
+
+    ``id`` 是重命名时保住 ``SongStudent.klass`` / ``SongDraw.klass`` 外键的关键；
+    旧客户端只传名称时仍按名称匹配。
+    """
+
+    default_error_messages = {"invalid": "班级格式不正确"}
+
+    def to_internal_value(self, data):
+        if isinstance(data, str):
+            data = {"name": data}
+        if not isinstance(data, dict):
+            self.fail("invalid")
+        name = str(data.get("name") or "").strip()
+        if not name:
+            raise serializers.ValidationError("班级名称不能为空")
+        if len(name) > 32:
+            raise serializers.ValidationError("班级名称不能超过 32 个字符")
+        raw_id = data.get("id")
+        class_id = None
+        if raw_id not in (None, ""):
+            try:
+                class_id = int(raw_id)
+            except (TypeError, ValueError) as exc:
+                raise serializers.ValidationError("班级 id 不正确") from exc
+            if class_id <= 0:
+                raise serializers.ValidationError("班级 id 不正确")
+        return {"id": class_id, "name": name}
+
+    def to_representation(self, value):
+        return value
+
+
 class GradeInput(serializers.Serializer):
+    id = serializers.IntegerField(required=False, min_value=1)
     key = serializers.SlugField(max_length=24)
     label = serializers.CharField(max_length=24, trim_whitespace=True)
     sort = serializers.IntegerField(required=False, default=0, min_value=0, max_value=999)
-    classes = serializers.ListField(
-        child=serializers.CharField(max_length=32, trim_whitespace=True),
-        allow_empty=True,
-    )
+    classes = serializers.ListField(child=ClassInput(), allow_empty=True)
 
 
 class RuleInput(serializers.Serializer):
@@ -165,10 +197,10 @@ class ConfigInput(serializers.Serializer):
         if len(keys) != len(set(keys)):
             raise serializers.ValidationError({"grades": "年级键不能重复"})
         for grade in grades:
-            names = [name for name in grade.get("classes", []) if name]
+            names = [item["name"] for item in grade.get("classes", [])]
             if len(names) != len(set(names)):
                 raise serializers.ValidationError(
                     {"grades": f"{grade['label']} 的班级名称不能重复"}
                 )
-            grade["classes"] = names
+            grade["classes"] = [item for item in grade.get("classes", []) if item["name"]]
         return attrs
