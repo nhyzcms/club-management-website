@@ -15,10 +15,15 @@ type Preset = {
   headers: Record<string, string>;
 };
 
+/** OpenCode-GO 用稳定会话串做路由 / prompt cache 键（缺失会 400 MissingSessionID）。 */
+function opencodeSessionId(): string {
+  return `nhyz-song-review-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 /**
  * 服务商预设只填「接入差异」，模型 ID 仍可下拉 / 手填。
- * DeepSeek 与 OpenCode-GO 的头与路径来自 2026-11 明信片模块的实测结论，
- * 点歌台只是复用同一个 OpenAI 兼容协议层。
+ * DeepSeek 与 OpenCode-GO 的头与路径来自 2026-12 实测结论：
+ * OpenCode-GO 除 Bearer 外必须带 UA + x-opencode-client + x-opencode-session。
  */
 const PRESETS: Preset[] = [
   {
@@ -147,13 +152,30 @@ export default function AITab({
   function applyPreset(key: string) {
     const preset = PRESETS.find((item) => item.key === key);
     if (!preset) return;
+    const headers: Record<string, string> = { ...preset.headers };
+    if (preset.key === "opencode-go") {
+      headers["x-opencode-session"] = opencodeSessionId();
+    }
+    const headerText = JSON.stringify(headers, null, 2);
     patch({
       base_url: preset.baseUrl,
       model: preset.model,
       timeout_seconds: preset.timeout,
-      extra_headers_text: JSON.stringify(preset.headers, null, 2),
+      extra_headers_text: headerText,
     });
     setModels([]);
+    onError("");
+    if (!draft.api_key.trim() && !cfg?.api_key_set) {
+      onNotice("已填入预设；填好 API Key 后点「拉取模型列表」确认模型可用。");
+      return;
+    }
+    onNotice(`已填入「${preset.label}」预设，正在获取模型列表…`);
+    void fetchModels({
+      base_url: preset.baseUrl,
+      ...(draft.api_key.trim() ? { api_key: draft.api_key.trim() } : {}),
+      extra_headers: headers,
+      timeout_seconds: preset.timeout,
+    });
   }
 
   async function save() {
@@ -191,22 +213,18 @@ export default function AITab({
     }
   }
 
-  async function loadModels() {
+  async function fetchModels(input: SongAIConfigInput) {
     setLoadingModels(true);
     onError("");
     onNotice("");
     try {
-      const input = toInput(draft);
-      const result = await songApi.aiModels({
-        base_url: input.base_url,
-        api_key: input.api_key,
-        extra_headers: input.extra_headers,
-        timeout_seconds: input.timeout_seconds,
-      });
+      const result = await songApi.aiModels(input);
       if (result.ok) {
-        setModels(result.models || []);
-        onNotice(`已从服务商获取 ${result.models?.length ?? 0} 个模型。`);
+        const list = result.models || [];
+        setModels(list);
+        onNotice(`已从服务商获取 ${list.length} 个模型。`);
       } else {
+        setModels([]);
         onError(result.error || "获取模型列表失败");
       }
     } catch (err) {
@@ -214,6 +232,57 @@ export default function AITab({
     } finally {
       setLoadingModels(false);
     }
+  }
+
+  async function loadModels() {
+    const input = toInput(draft);
+    await fetchModels({
+      base_url: input.base_url,
+      api_key: input.api_key,
+      extra_headers: input.extra_headers,
+      timeout_seconds: input.timeout_seconds,
+    });
+  }
+
+  let parsedHeaders: Record<string, string> = {};
+  let headersError = "";
+  try {
+    parsedHeaders = parseHeaders(draft.extra_headers_text);
+  } catch (err: any) {
+    headersError = err?.message || "请求头 JSON 不合法";
+  }
+  const opencodeBase = draft.base_url.toLowerCase().includes("opencode.ai");
+  const opencodeRequired = ["user-agent", "x-opencode-client", "x-opencode-session"];
+  const missingOpencode = opencodeBase
+    ? opencodeRequired.filter((key) => !Object.keys(parsedHeaders)
+      .some((item) => item.trim().toLowerCase() === key))
+    : [];
+  const healthChecks = [
+    { ok: draft.enabled, label: "启用 AI 初审" },
+    { ok: Boolean(draft.base_url.trim()), label: "Base URL" },
+    { ok: Boolean(draft.model.trim()), label: "模型 ID" },
+    { ok: Boolean(draft.api_key.trim() || cfg?.api_key_set), label: "API Key" },
+    ...(opencodeBase
+      ? [{ ok: missingOpencode.length === 0 && !headersError, label: "OpenCode 请求头（UA / client / session）" }]
+      : []),
+  ];
+  const modelMissing = Boolean(
+    models.length > 0 && draft.model.trim() && !models.includes(draft.model.trim()),
+  );
+
+  function fillOpencodeHeaders() {
+    const defaults: Record<string, string> = {
+      "User-Agent": "nhyz-song-review/1.0",
+      "x-opencode-client": "nhyz-song-review",
+      "x-opencode-session": opencodeSessionId(),
+    };
+    const merged: Record<string, string> = { ...parsedHeaders };
+    Object.entries(defaults).forEach(([key, value]) => {
+      const existing = Object.keys(merged).find((item) => item.toLowerCase() === key.toLowerCase());
+      if (!existing) merged[key] = value;
+      else if (!merged[existing]) merged[existing] = value;
+    });
+    patch({ extra_headers_text: JSON.stringify(merged, null, 2) });
   }
 
   const busy = loading || saving || testing || loadingModels;
@@ -234,6 +303,32 @@ export default function AITab({
         文本初审使用 OpenAI 兼容协议：只发歌名、演唱者与链接，不上传音频。
         测试连接与模型列表都用当前填写的草稿参数，不会改动已保存配置。
       </p>
+
+      {cfg?.warnings?.map((item) => (
+        <div className="song-alert song-alert-warn" key={item}>{item}</div>
+      ))}
+
+      <div className="song-ai-health">
+        <div className="song-ai-health-head">
+          <b>配置体检</b>
+          <span className={`badge ${healthChecks.every((item) => item.ok) ? "badge-success" : "badge-warning"}`}>
+            {healthChecks.every((item) => item.ok) ? "全部就绪" : "有缺项"}
+          </span>
+        </div>
+        <ul>
+          {healthChecks.map((item) => (
+            <li key={item.label} className={item.ok ? "ok" : "bad"}>
+              <span>{item.ok ? "✓" : "!"}</span> {item.label}
+            </li>
+          ))}
+        </ul>
+        {headersError && <p className="song-hint-error">{headersError}</p>}
+        {opencodeBase && missingOpencode.length > 0 && (
+          <button className="btn btn-secondary btn-sm" type="button" onClick={fillOpencodeHeaders}>
+            补全 OpenCode 请求头（缺 {missingOpencode.join("、")}）
+          </button>
+        )}
+      </div>
 
       <fieldset className="song-fieldset" disabled={busy}>
         <div className="song-form-grid">
@@ -298,6 +393,11 @@ export default function AITab({
             <small className="muted">
               可选模型列表只从服务商 /models 获取，不内置写死清单。
             </small>
+            {modelMissing && (
+              <small className="song-hint-error">
+                当前模型不在服务商返回的列表里，可能不可用。
+              </small>
+            )}
           </label>
           <div className="field song-ai-actions">
             <span>连接检查</span>

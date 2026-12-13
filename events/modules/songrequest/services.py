@@ -7,6 +7,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from . import ai, lifecycle, metadata as metadata_module
+from .defaults import default_rule_values
 from .links import LinkError, normalize_artist, normalize_title, parse_song_url
 from .models import SongClass, SongGrade, SongRule, SongStudent, SongSubmission
 
@@ -281,6 +282,15 @@ def quotas(season, user) -> dict:
     }
 
 
-def default_rule(season) -> SongRule:
-    rule, _ = SongRule.objects.get_or_create(season=season)
+def ensure_rule(season) -> SongRule:
+    """取/建学期规则；新建时填入默认黑名单（老师随后可在配置页增删）。"""
+    rule, created = SongRule.objects.get_or_create(season=season)
+    if created:
+        for field, value in default_rule_values().items():
+            setattr(rule, field, value)
+        rule.save()
     return rule
+
+
+def default_rule(season) -> SongRule:
+    return ensure_rule(season)
