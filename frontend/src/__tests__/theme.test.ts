@@ -90,8 +90,8 @@ describe("App 壳内的深色默认值（2026-10-17）", () => {
     expect(getTheme()).toBe("light");
   });
 
-  it("普通浏览器仍默认浅色（不受影响）", () => {
+  it("普通浏览器也默认跟随系统（2026-12 统一口径）", () => {
     setUA("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36");
-    expect(getTheme()).toBe("light");
+    expect(getTheme()).toBe("system");
   });
 });
