@@ -3,8 +3,10 @@ import {
   songApi,
   songDownload,
   type SongGradeOption,
+  type SongSubmission,
   type SongSubmissionPage,
 } from "../../../api/song";
+import ConfirmModal from "../../ConfirmModal";
 import { errMessage, fmtTime } from "./pure";
 
 const STATUS_OPTIONS = [
@@ -46,6 +48,20 @@ export default function SubmissionsTab({
   const [applied, setApplied] = useState<Filters>(EMPTY_FILTERS);
   const [data, setData] = useState<SongSubmissionPage | null>(null);
   const [loading, setLoading] = useState(false);
+  const [editing, setEditing] = useState<SongSubmission | null>(null);
+  const [profileForm, setProfileForm] = useState({
+    real_name: "", grade_key: "", class_name: "", unlock: false,
+  });
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const activeGrades = useMemo(
+    () => grades.filter((grade) => grade.active !== false),
+    [grades],
+  );
+  const profileClasses = useMemo(() => {
+    const grade = grades.find((item) => item.key === profileForm.grade_key);
+    return grade?.classes.filter((item) => item.active !== false).map((item) => item.name) || [];
+  }, [grades, profileForm.grade_key]);
 
   const classes = useMemo(() => {
     const grade = grades.find((item) => item.key === filters.grade);
@@ -95,6 +111,73 @@ export default function SubmissionsTab({
     setFilters(EMPTY_FILTERS);
     setApplied(EMPTY_FILTERS);
     void load(1, EMPTY_FILTERS);
+  }
+
+  function openProfile(sub: SongSubmission) {
+    if (!sub.student) return;
+    const gradeKey = sub.student.grade_key
+      || grades.find((grade) => grade.label === sub.student?.grade)?.key
+      || "";
+    const grade = grades.find((item) => item.key === gradeKey);
+    const firstClass = grade?.classes.find((item) => item.active !== false)?.name || "";
+    setProfileForm({
+      real_name: sub.student.real_name,
+      grade_key: gradeKey,
+      class_name: sub.student.class_name || firstClass,
+      unlock: false,
+    });
+    setEditing(sub);
+  }
+
+  async function saveProfile() {
+    if (!editing?.student) return;
+    setSavingProfile(true);
+    onError("");
+    try {
+      await songApi.studentProfile(editing.student.id, {
+        real_name: profileForm.real_name.trim(),
+        ...(profileForm.grade_key ? {
+          grade_key: profileForm.grade_key,
+          class_name: profileForm.class_name,
+        } : {}),
+        unlock: profileForm.unlock,
+      });
+      setEditing(null);
+      onNotice("学生资料已更正。");
+      await load(data?.page || 1);
+    } catch (err) {
+      onError(errMessage(err));
+    } finally {
+      setSavingProfile(false);
+    }
+  }
+
+  async function refundQuota() {
+    if (!editing?.student) return;
+    setSavingProfile(true);
+    onError("");
+    try {
+      await songApi.studentRefund(editing.student.id);
+      setEditing(null);
+      onNotice("已退还 1 次提交次数。");
+      await load(data?.page || 1);
+    } catch (err) {
+      onError(errMessage(err));
+    } finally {
+      setSavingProfile(false);
+    }
+  }
+
+  async function restoreSubmission(sub: SongSubmission) {
+    if (!window.confirm("恢复这篇已撤回的投稿？会回到待播池 / 待人工审核，不会回到原排期。")) return;
+    onError("");
+    try {
+      await songApi.restoreSubmission(sub.id);
+      onNotice("已恢复投稿。");
+      await load(data?.page || 1);
+    } catch (err) {
+      onError(errMessage(err));
+    }
   }
 
   async function exportExcel() {
@@ -205,13 +288,27 @@ export default function SubmissionsTab({
                   <tr key={sub.id}>
                     <td className="muted">{fmtTime(sub.created_at)}</td>
                     <td>{sub.student?.grade} {sub.student?.class_name}</td>
-                    <td>{sub.student?.real_name}</td>
+                    <td>
+                      <span className="song-student-cell">
+                        {sub.student?.real_name}
+                        {sub.student && (
+                          <button className="btn btn-ghost btn-sm" type="button"
+                            onClick={() => openProfile(sub)}>编辑</button>
+                        )}
+                      </span>
+                    </td>
                     <td>
                       <b>{sub.title}</b>
                       <span className="muted"> — {sub.artist}</span>
                     </td>
                     <td>{sub.platform_label}</td>
-                    <td>{sub.status_label}</td>
+                    <td>
+                      {sub.status_label}
+                      {sub.can_restore && (
+                        <button className="btn btn-ghost btn-sm" type="button"
+                          onClick={() => void restoreSubmission(sub)}>恢复投稿</button>
+                      )}
+                    </td>
                     <td className="song-cell-clip" title={sub.ai_comment}>
                       {sub.ai_comment || "—"}
                     </td>
@@ -246,6 +343,58 @@ export default function SubmissionsTab({
             </button>
           </div>
         </>
+      )}
+      {editing?.student && (
+        <ConfirmModal
+          title="更正学生点歌资料"
+          confirmLabel="保存"
+          busy={savingProfile}
+          onConfirm={() => void saveProfile()}
+          onCancel={() => setEditing(null)}
+        >
+          <div className="song-profile-form">
+            <label className="field">
+              <span>姓名</span>
+              <input className="input" value={profileForm.real_name}
+                onChange={(e) => setProfileForm({ ...profileForm, real_name: e.target.value })} />
+            </label>
+            <label className="field">
+              <span>年级</span>
+              <select className="select" value={profileForm.grade_key}
+                onChange={(e) => {
+                  const grade = activeGrades.find((item) => item.key === e.target.value);
+                  setProfileForm({
+                    ...profileForm,
+                    grade_key: e.target.value,
+                    class_name: grade?.classes.find((item) => item.active !== false)?.name || "",
+                  });
+                }}>
+                <option value="">只改姓名（不动年级 / 班级）</option>
+                {activeGrades.map((grade) => (
+                  <option key={grade.key} value={grade.key}>{grade.label}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>班级</span>
+              <select className="select" value={profileForm.class_name}
+                disabled={!profileForm.grade_key}
+                onChange={(e) => setProfileForm({ ...profileForm, class_name: e.target.value })}>
+                {profileClasses.map((name) => <option key={name} value={name}>{name}</option>)}
+              </select>
+            </label>
+            <label className="song-check">
+              <input type="checkbox" checked={profileForm.unlock}
+                onChange={(e) => setProfileForm({ ...profileForm, unlock: e.target.checked })} />
+              解锁班级（允许学生重新登记）
+            </label>
+            <button className="btn btn-secondary btn-sm" type="button" disabled={savingProfile}
+              onClick={() => void refundQuota()}>退还 1 次提交次数</button>
+            <p className="muted">
+              更正会写审计并通知学生；撤回投稿恢复后不回到原排期。
+            </p>
+          </div>
+        </ConfirmModal>
       )}
     </div>
   );

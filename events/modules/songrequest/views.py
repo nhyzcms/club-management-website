@@ -53,6 +53,7 @@ from .serializers import (
     MetadataPreviewInput,
     ProfileInput,
     ReviewInput,
+    StudentProfileInput,
     SeasonActionInput,
     SubmissionInput,
 )
@@ -350,6 +351,7 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
             "id": sub.student_id,
             "real_name": sub.student.real_name,
             "grade": sub.student.grade.label if sub.student.grade_id else "",
+            "grade_key": sub.student.grade.key if sub.student.grade_id else "",
             "class_name": sub.student.klass.name if sub.student.klass_id else "",
         }
         data["ai_verdict"] = sub.ai_verdict
@@ -368,6 +370,7 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
             SongSubmission.STATUS_APPROVED,
             SongSubmission.STATUS_REJECTED,
         )
+        data["can_restore"] = sub.status == SongSubmission.STATUS_WITHDRAWN
     return data
 
 
@@ -1486,6 +1489,105 @@ def _page_params(request, *, default_size=30):
     return page, min(100, max(10, size))
 
 
+class AdminStudentProfileView(APIView):
+    """管理端更正学生姓名 / 年级 / 班级；可解锁让本人重新登记。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request, pk: int):
+        student = (
+            SongStudent.objects.filter(pk=pk)
+            .select_related("season", "grade", "klass", "user")
+            .first()
+        )
+        if student is None:
+            return Response({"detail": "学生档案不存在"}, status=404)
+        blocked = _archived_guard(student.season)
+        if blocked:
+            return blocked
+        serializer = StudentProfileInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        grade = None
+        klass = None
+        if data.get("grade_key"):
+            grade = SongGrade.objects.filter(
+                season=student.season, key=data["grade_key"], active=True,
+            ).first()
+            if grade is None:
+                return Response({"detail": "年级不存在或已停用"}, status=400)
+            klass = SongClass.objects.filter(
+                grade=grade, name=data["class_name"], active=True,
+            ).first()
+            if klass is None:
+                return Response({"detail": "班级不存在或已停用"}, status=400)
+        if not data.get("real_name") and grade is None and not data.get("unlock"):
+            return Response({"detail": "没有要修改的内容"}, status=400)
+        student = services.update_student_profile(
+            student,
+            real_name=data.get("real_name", ""),
+            grade=grade,
+            klass=klass,
+            unlock=bool(data.get("unlock")),
+            actor=request.user,
+        )
+        return Response({"student": {
+            "id": student.pk,
+            "real_name": student.real_name,
+            "grade": student.grade.label if student.grade_id else "",
+            "grade_key": student.grade.key if student.grade_id else "",
+            "class_name": student.klass.name if student.klass_id else "",
+            "class_locked": student.class_locked_at is not None,
+        }})
+
+
+class AdminStudentRefundView(APIView):
+    """管理端退还 1 次提交次数。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request, pk: int):
+        student = (
+            SongStudent.objects.filter(pk=pk)
+            .select_related("season", "user")
+            .first()
+        )
+        if student is None:
+            return Response({"detail": "学生档案不存在"}, status=404)
+        blocked = _archived_guard(student.season)
+        if blocked:
+            return blocked
+        student = services.refund_submission_quota(student, request.user)
+        return Response({"student": {
+            "id": student.pk,
+            "submit_count": student.submit_count,
+            "day_submit_count": student.day_submit_count,
+        }})
+
+
+class AdminSubmissionRestoreView(APIView):
+    """恢复学生已撤回的投稿：回到待播池 / 待人工审核，不恢复原排期。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request, pk: int):
+        submission = (
+            SongSubmission.objects.filter(pk=pk).select_related("season").first()
+        )
+        if submission is None:
+            return Response({"detail": "投稿不存在"}, status=404)
+        blocked = _archived_guard(submission.season)
+        if blocked:
+            return blocked
+        try:
+            submission = lifecycle.restore_withdrawn(pk, request.user)
+        except SongSubmission.DoesNotExist:
+            return Response({"detail": "投稿不存在"}, status=404)
+        except lifecycle.SongStateError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response({"submission": _submission_payload(submission, teacher=True)})
+
+
 class AdminSubmissionListView(APIView):
     permission_classes = [CanManageSong]
 
@@ -1526,6 +1628,9 @@ _AUDIT_ACTION_LABELS = {
     "undo_invalid": "撤销链接失效",
     "undo_redraw": "撤销重抽",
     "undo_review": "撤销审核",
+    "student_profile": "更正学生资料",
+    "quota_refund": "退还提交次数",
+    "restore_withdrawn": "恢复撤回投稿",
     "redraw": "重抽",
     "season_activate": "启用学期",
     "season_archive": "归档学期",

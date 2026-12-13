@@ -33,6 +33,21 @@ urlpatterns = [
         views.AdminAISubmissionRetryView.as_view(),
         name="song-admin-ai-retry",
     ),
+    path(
+        "admin/submissions/<int:pk>/restore/",
+        views.AdminSubmissionRestoreView.as_view(),
+        name="song-admin-submission-restore",
+    ),
+    path(
+        "admin/students/<int:pk>/profile/",
+        views.AdminStudentProfileView.as_view(),
+        name="song-admin-student-profile",
+    ),
+    path(
+        "admin/students/<int:pk>/refund/",
+        views.AdminStudentRefundView.as_view(),
+        name="song-admin-student-refund",
+    ),
     path("admin/audit/", views.AdminAuditView.as_view(), name="song-admin-audit"),
     path(
         "admin/export/submissions.xlsx",

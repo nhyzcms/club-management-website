@@ -228,45 +228,55 @@ class SongSeasonAdmin(admin.ModelAdmin):
         permissions=["delete"],
     )
     def delete_season(self, request, queryset):
-        if request.POST.get("post") != "yes":
-            rows = []
-            for season in queryset:
-                rows.append({
-                    "pk": season.pk,
-                    "title": season.name,
-                    "status": season.get_status_display(),
+        seasons = list(queryset)
+        names = [season.name for season in seasons]
+        required = names[0] if len(names) == 1 else "DELETE"
+        if request.POST.get("post") == "yes" and request.POST.get("confirm_name", "").strip() == required:
+            for season in seasons:
+                title = season.name
+                counts = {
                     "students": season.students.count(),
                     "submissions": season.submissions.count(),
                     "draws": SongDraw.objects.filter(week__season=season).count(),
-                })
-            return TemplateResponse(
+                }
+                season.delete()
+                self.message_user(
+                    request,
+                    f"已删除「{title}」：学生档案 {counts['students']} 条、投稿 "
+                    f"{counts['submissions']} 条、抽取记录 {counts['draws']} 条；"
+                    "审计日志保留（学期字段置空）。",
+                    level=messages.WARNING,
+                )
+            return None
+        if request.POST.get("post") == "yes":
+            self.message_user(
                 request,
-                "admin/events/songseason/delete_season_confirmation.html",
-                {
-                    **self.admin_site.each_context(request),
-                    "title": "确认删除点歌学期",
-                    "rows": rows,
-                    "action": "delete_season",
-                    "action_checkbox_name": ACTION_CHECKBOX_NAME,
-                    "opts": self.model._meta,
-                },
+                f"确认文字不正确，未删除。请输入「{required}」。",
+                level=messages.ERROR,
             )
-        for season in queryset:
-            title = season.name
-            counts = {
+        rows = []
+        for season in seasons:
+            rows.append({
+                "pk": season.pk,
+                "title": season.name,
+                "status": season.get_status_display(),
                 "students": season.students.count(),
                 "submissions": season.submissions.count(),
                 "draws": SongDraw.objects.filter(week__season=season).count(),
-            }
-            season.delete()
-            self.message_user(
-                request,
-                f"已删除「{title}」：学生档案 {counts['students']} 条、投稿 "
-                f"{counts['submissions']} 条、抽取记录 {counts['draws']} 条；"
-                "审计日志保留（学期字段置空）。",
-                level=messages.WARNING,
-            )
-        return None
+            })
+        return TemplateResponse(
+            request,
+            "admin/events/songseason/delete_season_confirmation.html",
+            {
+                **self.admin_site.each_context(request),
+                "title": "确认删除点歌学期",
+                "rows": rows,
+                "required_name": required,
+                "action": "delete_season",
+                "action_checkbox_name": ACTION_CHECKBOX_NAME,
+                "opts": self.model._meta,
+            },
+        )
 
 
 @admin.register(SongGrade)

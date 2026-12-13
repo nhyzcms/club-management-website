@@ -24,6 +24,10 @@
     {% for row in rows %}
       <input type="hidden" name="{{ action_checkbox_name }}" value="{{ row.pk }}">
     {% endfor %}
+    <p>
+      请输入 <code>{{ required_name }}</code> 以确认：
+      <input type="text" name="confirm_name" autocomplete="off" required>
+    </p>
     <input type="submit" class="default" value="确认删除">
     <a href="{% url 'admin:events_songseason_changelist' %}" class="button cancel-link">取消</a>
   </form>

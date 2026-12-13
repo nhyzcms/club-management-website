@@ -424,3 +424,6 @@
   border-top: 1px solid var(--line);
   font-size: 14px;
 }
+
+.song-student-cell { display: inline-flex; align-items: center; gap: 6px; }
+.song-profile-form { display: flex; flex-direction: column; gap: 12px; text-align: left; }

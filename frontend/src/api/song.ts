@@ -93,12 +93,14 @@ export interface SongSubmission {
     id: number;
     real_name: string;
     grade: string;
+    grade_key?: string;
     class_name: string;
   };
   ai_verdict?: Record<string, unknown>;
   ai_confidence?: number | null;
   ai_retryable?: boolean;
   can_undo_review?: boolean;
+  can_restore?: boolean;
   appeal_requested?: boolean;
 }
 
@@ -477,6 +479,13 @@ export const songApi = {
     request(`/admin/week/${drawId}/undo-redraw/`, { method: "POST" }),
   undoReview: (id: number) =>
     request(`/admin/review/${id}/undo/`, { method: "POST" }),
+  studentProfile: (id: number, data: {
+    real_name?: string; grade_key?: string; class_name?: string; unlock?: boolean;
+  }) => request(`/admin/students/${id}/profile/`, { method: "POST", body: JSON.stringify(data) }),
+  studentRefund: (id: number) =>
+    request(`/admin/students/${id}/refund/`, { method: "POST" }),
+  restoreSubmission: (id: number) =>
+    request(`/admin/submissions/${id}/restore/`, { method: "POST" }),
   broadcastStop: (): Promise<{ count: number; stopped: boolean }> =>
     request("/broadcast/stop/", { method: "POST" }),
   broadcastResume: (): Promise<{ count: number; stopped: boolean }> =>
