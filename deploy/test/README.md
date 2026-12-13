@@ -89,6 +89,7 @@ sudo -u clubdeploy /opt/club-test/scripts/deploy.sh down
 # 安装 / 更新（先备份旧文件，nginx -t 不过就别 reload）
 sudo cp /etc/nginx/conf.d/club-test.conf /etc/nginx/conf.d/club-test.conf.bak.$(date +%Y%m%d-%H%M%S) 2>/dev/null || true
 sudo install -m 644 nginx.conf /etc/nginx/conf.d/club-test.conf
+sudo ./check-nginx.sh /etc/nginx/conf.d/club-test.conf   # 静态校验：Host 带端口等
 sudo nginx -t && sudo systemctl reload nginx
 
 # 看 52603 实际在说什么协议、证书是哪张
@@ -98,6 +99,25 @@ echo | openssl s_client -connect 127.0.0.1:52603 2>/dev/null | openssl x509 -noo
 
 **顺序有讲究**：52603 同一时刻只能有一个监听者。容器还在占 52603 时 reload 会报
 `address already in use`，所以要先让新 compose（绑 `127.0.0.1:18003`）部署上去，再 reload。
+
+**Host 必须带端口**（2026-12-13 事故）：server 块里必须是
+`proxy_set_header Host $http_host;`，不能是 `$host`。`$host` 会丢掉 `:52603`，而 Django 4+ 的
+CSRF Origin 校验拿浏览器 `Origin` 和「scheme + `request.get_host()`」做**精确字符串比对**，
+少一个端口就是 403。生产在 443 默认端口，所以同一行在生产看不出问题、在 test 全站写操作瘫痪。
+
+| 现象 | 真因 |
+|---|---|
+| 登录提示失败 / 一直登录不上 | POST 被 CSRF 403 |
+| 点「退出登录」毫无反应（刷新后仍是登录态） | 退出是 POST，403 被前端吞掉 |
+| 保存活动配置、AI 配置报「您没有权限执行此操作」 | 403 被前端统一映射成权限文案，超管也会中招 |
+| 服务端日志 `Origin checking failed - https://…:52603 does not match any trusted origins` | 就是这一行 |
+
+自检：`sudo ./check-nginx.sh /etc/nginx/conf.d/club-test.conf`；线上复验（应返回 401 而不是 403）：
+
+```bash
+curl -sk -o /dev/null -w '%{http_code}\n' -H 'Origin: https://8.153.145.175:52603' \
+  -H 'Content-Type: application/json' -d '{}' https://8.153.145.175:52603/auth/login/
+```
 
 **回滚**：`sudo rm /etc/nginx/conf.d/club-test.conf && sudo nginx -t && sudo systemctl reload nginx`，
 再把 compose 的 `ports` 改回 `0.0.0.0:52603:8000` 重新 deploy；没有任何数据动作。
