@@ -263,7 +263,9 @@ def populate_draw(draw: SongDraw, season) -> SongDraw:
     return draw
 
 
-def refill_draw(draw_id: int, *, actor=None, reason: str = "") -> SongDraw:
+def refill_draw(
+    draw_id: int, *, actor=None, reason: str = "", exclude_ids=None,
+) -> SongDraw:
     """作废 / 撤回后的补位：同班下一首 → 同年级下一班 → 空缺。"""
     with transaction.atomic():
         locked = SongDraw.objects.select_for_update().filter(pk=draw_id).first()
@@ -275,15 +277,17 @@ def refill_draw(draw_id: int, *, actor=None, reason: str = "") -> SongDraw:
         if draw.status == SongDraw.STATUS_PLAYED:
             return draw
         season = draw.week.season
-        old_id = draw.submission_id
+        excluded = {int(item) for item in (exclude_ids or []) if item}
+        if draw.submission_id:
+            excluded.add(draw.submission_id)
 
-        # 同班下一首（排除刚作废 / 撤回的那首）；停用班级不再补位。
+        # 同班下一首（排除刚作废 / 撤回 / 重抽前的那首）；停用班级不再补位。
         same_class_active = bool(
             draw.klass_id
             and SongClass.objects.filter(pk=draw.klass_id, active=True).exists()
         )
         if draw.klass_id and same_class_active and _assign_song(
-            draw, draw.klass, season, exclude_ids=[old_id] if old_id else None
+            draw, draw.klass, season, exclude_ids=list(excluded),
         ):
             lifecycle.audit(
                 season, actor, "redraw",
@@ -294,7 +298,9 @@ def refill_draw(draw_id: int, *, actor=None, reason: str = "") -> SongDraw:
 
         # 同年级下一班。
         klass = pick_class(season, draw.grade)
-        if klass is not None and _assign_song(draw, klass, season, exclude_ids=[old_id] if old_id else None):
+        if klass is not None and _assign_song(
+            draw, klass, season, exclude_ids=list(excluded),
+        ):
             lifecycle.audit(
                 season, actor, "redraw",
                 target_type="draw", target_id=draw.pk,
@@ -339,7 +345,10 @@ def teacher_redraw(draw_id: int, actor) -> SongDraw:
         draw.submission = None
         draw.pool_snapshot = []
         draw.save(update_fields=["submission", "pool_snapshot", "undo_state"])
-    refilled = refill_draw(draw.pk, actor=actor, reason="teacher_redraw")
+    refilled = refill_draw(
+        draw.pk, actor=actor, reason="teacher_redraw",
+        exclude_ids=[old.pk] if old is not None else None,
+    )
     refreshed = SongDraw.objects.get(pk=refilled.pk)
     state = dict(refreshed.undo_state or {})
     state["refill_submission"] = refreshed.submission_id
