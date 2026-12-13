@@ -15,9 +15,11 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 
 #: `/models` 响应读取上限（防异常大响应吃内存）。
@@ -28,11 +30,52 @@ MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,127}$")
 
 
 class AIClientError(Exception):
-    """单次调用失败（网络 / 超时 / 响应形状 / JSON 解析）——可重试。"""
+    """单次调用失败（网络 / 超时 / 响应形状 / JSON 解析）。
+
+    ``retryable`` 为 False 时（4xx 鉴权 / 参数错误等）调用方不应重试，
+    避免 3 次无效请求把失败窗口拉长。
+    """
+
+    def __init__(self, message: str, *, retryable: bool = True):
+        super().__init__(message)
+        self.retryable = retryable
 
 
 class AIModelsError(Exception):
     """拉取服务商模型列表失败；``str(exc)`` 是可直接展示的中文结论。"""
+
+
+def validate_base_url(raw: str) -> str:
+    """校验 AI Base URL，挡住明显的内网 / 本机地址（SSRF 防护）。
+
+    只检查字面主机名，不做 DNS 解析：避免保存配置时依赖服务器出网 / DNS，
+    也避免测试环境使用不可解析域名时误伤。字面 IP 的私网、回环、链路本地、
+    保留地址以及 ``localhost`` / ``*.local`` 会被拒绝。
+    """
+    value = str(raw or "").strip()
+    if not value:
+        return ""
+    parts = urllib.parse.urlsplit(value)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("Base URL 必须是 http(s) 地址")
+    host = parts.hostname.lower()
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
+        raise ValueError("Base URL 不能指向本机或内网地址")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return value
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+        or ip in ipaddress.ip_network("100.64.0.0/10")
+    ):
+        raise ValueError("Base URL 不能指向内网 / 本机地址")
+    return value
 
 
 def request_headers(cfg) -> dict:
@@ -72,7 +115,10 @@ def temperature(cfg) -> float:
 
 def chat(cfg, messages: list, max_tokens: int | None = None) -> str:
     """单次对话调用，返回模型回复正文。任何失败 raise AIClientError。"""
-    base = str(getattr(cfg, "base_url", "") or "").strip().rstrip("/")
+    try:
+        base = validate_base_url(str(getattr(cfg, "base_url", "") or "")).rstrip("/")
+    except ValueError as exc:
+        raise AIClientError(f"config: {exc}") from exc
     if not base:
         raise AIClientError("config: base_url empty")
     model = str(getattr(cfg, "model", "") or "").strip()
@@ -97,6 +143,9 @@ def chat(cfg, messages: list, max_tokens: int | None = None) -> str:
             request, timeout=int(getattr(cfg, "timeout_seconds", 20) or 20)
         ) as resp:
             body = json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        retryable = exc.code in (408, 425, 429) or 500 <= exc.code < 600
+        raise AIClientError(http_error_text(exc.code), retryable=retryable) from exc
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
         raise AIClientError(f"network: {type(exc).__name__}") from exc
     try:
@@ -112,6 +161,8 @@ def http_error_text(code: int) -> str:
     """把厂商 HTTP 状态码收敛成一句可操作的中文（不回显响应体）。"""
     if code in (401, 403):
         return "鉴权失败：API Key 无效或没有该模型的权限"
+    if code == 400:
+        return "请求被拒绝（HTTP 400）：请检查请求头、模型 ID 是否被服务商支持"
     if code == 404:
         return "接口不存在：请检查 Base URL 是否包含 /v1"
     if code == 429:
@@ -123,12 +174,15 @@ def http_error_text(code: int) -> str:
 
 def list_models(cfg) -> list[str]:
     """拉取服务商模型列表（``GET {base_url}/models``）。失败 raise AIModelsError。"""
-    base = str(getattr(cfg, "base_url", "") or "").strip().rstrip("/")
+    try:
+        base = validate_base_url(str(getattr(cfg, "base_url", "") or "")).rstrip("/")
+    except ValueError as exc:
+        raise AIModelsError(str(exc)) from exc
     if not base:
         raise AIModelsError("请先填写 Base URL")
     headers = request_headers(cfg)
     headers["Accept"] = "application/json"
-    timeout = max(5, min(int(getattr(cfg, "timeout_seconds", 20) or 20), 20))
+    timeout = max(5, min(int(getattr(cfg, "timeout_seconds", 20) or 20), 120))
     request = urllib.request.Request(base + "/models", headers=headers, method="GET")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as resp:
@@ -152,10 +206,23 @@ def list_models(cfg) -> list[str]:
     models: list[str] = []
     seen: set[str] = set()
     for item in items if isinstance(items, list) else []:
-        model_id = item.get("id") if isinstance(item, dict) else item
+        item_type = ""
+        if isinstance(item, dict):
+            model_id = item.get("id")
+            item_type = str(item.get("type") or "").strip().lower()
+        else:
+            model_id = item
         if not isinstance(model_id, str):
             continue
         model_id = model_id.strip()
+        # 只排掉明确的非对话类型；不认识的 type（language/text 等）照常保留。
+        if item_type and (
+            item_type in {"embedding", "image", "audio", "video", "rerank"}
+            or "embed" in item_type
+        ):
+            continue
+        if not item_type and "embedding" in model_id.lower():
+            continue
         if model_id in seen or not MODEL_ID_RE.match(model_id):
             continue
         seen.add(model_id)
@@ -171,12 +238,15 @@ def test_connection(cfg) -> dict:
     """发一次最小对话请求，验证 URL / Key / 模型。返回 {ok, ...}，绝不回显 key。"""
     import time
 
-    base = str(getattr(cfg, "base_url", "") or "").strip().rstrip("/")
+    try:
+        base = validate_base_url(str(getattr(cfg, "base_url", "") or "")).rstrip("/")
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
     model = str(getattr(cfg, "model", "") or "").strip()
     payload = {
         "model": model,
         "messages": with_prefix(cfg, [{"role": "user", "content": "只回复两个字：正常"}]),
-        "max_tokens": 8,
+        "max_tokens": 64,
         "temperature": temperature(cfg),
     }
     request = urllib.request.Request(
@@ -188,7 +258,7 @@ def test_connection(cfg) -> dict:
     started = time.monotonic()
     try:
         with urllib.request.urlopen(
-            request, timeout=min(int(getattr(cfg, "timeout_seconds", 20) or 20), 20)
+            request, timeout=max(5, min(int(getattr(cfg, "timeout_seconds", 20) or 20), 120))
         ) as resp:
             body = json.loads(resp.read().decode("utf-8", "replace"))
         text = body["choices"][0]["message"]["content"]
@@ -204,3 +274,42 @@ def test_connection(cfg) -> dict:
         return {"ok": False, "error": "网络不可达或超时：请检查 Base URL 与服务器出网"}
     except (KeyError, IndexError, TypeError, ValueError):
         return {"ok": False, "error": "响应不是 OpenAI 兼容格式（缺 choices[0].message.content）"}
+
+
+# ---------------------------------------------------------------------------
+# OpenCode-GO 专属请求头（2026-12 实测：缺 x-opencode-session 会 400）
+# ---------------------------------------------------------------------------
+
+OPENCODE_HOST = "opencode.ai"
+OPENCODE_DEFAULT_HEADERS = {
+    "User-Agent": "nhyz-song-review/1.0",
+    "x-opencode-client": "nhyz-song-review",
+    "x-opencode-session": "nhyz-song-review",
+}
+
+
+def is_opencode_base(base_url: str) -> bool:
+    return OPENCODE_HOST in str(base_url or "").lower()
+
+
+def missing_opencode_headers(extra_headers) -> list[str]:
+    """返回缺失的 OpenCode 必需头（大小写不敏感）；非 OpenCode 地址返回空。"""
+    headers = {
+        str(key).strip().lower(): str(value)
+        for key, value in (extra_headers or {}).items()
+        if str(key or "").strip()
+    }
+    return [
+        key for key in OPENCODE_DEFAULT_HEADERS
+        if not headers.get(key.lower())
+    ]
+
+
+def with_opencode_headers(extra_headers) -> dict:
+    """只补缺失的 OpenCode 头，不覆盖用户已填的值。"""
+    merged = dict(extra_headers or {})
+    existing = {str(key).strip().lower() for key in merged if str(key or "").strip()}
+    for key, value in OPENCODE_DEFAULT_HEADERS.items():
+        if key.lower() not in existing:
+            merged[key] = value
+    return merged

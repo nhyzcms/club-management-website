@@ -1,14 +1,18 @@
 """学生档案、配额、去重与投稿创建（视图层只做参数 / 权限）。"""
 from __future__ import annotations
 
+import hashlib
 from datetime import timedelta
 
-from django.db import transaction
+from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
 from . import ai, lifecycle, metadata as metadata_module
+from .defaults import default_rule_values
 from .links import LinkError, normalize_artist, normalize_title, parse_song_url
 from .models import SongClass, SongGrade, SongRule, SongStudent, SongSubmission
+from .timeutils import song_today
+
 
 
 class SubmissionError(ValueError):
@@ -48,7 +52,7 @@ def set_profile(season, user, *, real_name: str, grade_key: str, class_name: str
     """首次登记姓名 / 年级 / 班级；登记即锁定，本学期不能再改。"""
     if season.status != season.STATUS_ACTIVE:
         raise SubmissionError("当前学期未开放")
-    today = timezone.localdate()
+    today = song_today()
     if today < season.start_date or today > season.end_date:
         raise SubmissionError("当前不在学期时间范围内")
     real_name = (real_name or "").strip()[:64]
@@ -67,26 +71,56 @@ def set_profile(season, user, *, real_name: str, grade_key: str, class_name: str
         )
         if student is not None and student.class_locked_at is not None:
             raise SubmissionError("班级已在首次登记时锁定，下学期才会自动解锁")
-        grade = SongGrade.objects.filter(season=season, key=grade_key).first()
+        grade = SongGrade.objects.filter(season=season, key=grade_key, active=True).first()
         if grade is None:
-            raise SubmissionError("年级不存在，请刷新页面后重选")
-        klass = SongClass.objects.filter(grade=grade, name=class_name).first()
+            raise SubmissionError("年级不存在或已停用，请刷新页面后重选")
+        klass = SongClass.objects.filter(grade=grade, name=class_name, active=True).first()
         if klass is None:
-            raise SubmissionError("班级不存在，请刷新页面后重选")
+            raise SubmissionError("班级不存在或已停用，请刷新页面后重选")
         if student is None:
-            student = SongStudent.objects.create(
-                season=season, user=user, real_name=real_name, grade=grade, klass=klass,
-                class_locked_at=timezone.now(),
-            )
-        else:
-            student.real_name = real_name
-            student.grade = grade
-            student.klass = klass
-            student.class_locked_at = timezone.now()
-            student.save(update_fields=[
-                "real_name", "grade", "klass", "class_locked_at", "updated_at",
-            ])
+            try:
+                with transaction.atomic():
+                    student = SongStudent.objects.create(
+                        season=season, user=user, real_name=real_name,
+                        grade=grade, klass=klass, class_locked_at=timezone.now(),
+                    )
+            except IntegrityError:
+                # 并发首次登记：另一请求已插入，重新加锁后再走更新分支。
+                student = (
+                    SongStudent.objects.select_for_update()
+                    .filter(season=season, user=user)
+                    .first()
+                )
+                if student is None:
+                    raise
+                if student.class_locked_at is not None:
+                    raise SubmissionError("班级已在首次登记时锁定，下学期才会自动解锁")
+        student.real_name = real_name
+        student.grade = grade
+        student.klass = klass
+        student.class_locked_at = timezone.now()
+        student.save(update_fields=[
+            "real_name", "grade", "klass", "class_locked_at", "updated_at",
+        ])
     return student
+
+
+def _lock_duplicate_keys(season, *, url_key: str, title_norm: str, artist_norm: str) -> None:
+    """PostgreSQL 事务级咨询锁：同曲并发提交时串行化去重判断。
+
+    SQLite 测试库没有 advisory lock；生产 PostgreSQL 生效。按排序后的 key
+    依次加锁，避免不同请求锁顺序相反造成死锁。
+    """
+    if connection.vendor != "postgresql":
+        return
+    keys = sorted({
+        f"url:{url_key}",
+        f"meta:{title_norm}|{artist_norm}",
+    })
+    with connection.cursor() as cursor:
+        for key in keys:
+            digest = int(hashlib.sha256(key.encode("utf-8")).hexdigest()[:16], 16)
+            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [digest % (2**63)])
 
 
 def _duplicate_reason(season, *, url_key: str, title_norm: str, artist_norm: str) -> str:
@@ -98,8 +132,11 @@ def _duplicate_reason(season, *, url_key: str, title_norm: str, artist_norm: str
         return "这首歌已经在待播池 / 审核队列里了"
     if active.filter(title_norm=title_norm, artist_norm=artist_norm).exists():
         return "同一首歌（歌名 + 演唱者）已经在待播池 / 审核队列里了"
+    # 只和本学期的播放记录去重：新学期不继承旧学期的点歌记录。
     recent = SongSubmission.objects.filter(
-        status=SongSubmission.STATUS_PLAYED, played_at__gte=cutoff,
+        season=season,
+        status=SongSubmission.STATUS_PLAYED,
+        played_at__gte=cutoff,
     )
     if recent.filter(url_key=url_key).exists():
         return "这首歌近 30 天内在全校播放过"
@@ -155,7 +192,7 @@ def create_submission(
     """
     if season.status != season.STATUS_ACTIVE:
         raise SubmissionError("当前学期未开放点歌")
-    today = timezone.localdate()
+    today = song_today()
     if today < season.start_date or today > season.end_date:
         raise SubmissionError("当前不在学期时间范围内")
 
@@ -183,6 +220,10 @@ def create_submission(
         )
         if student is None or student.klass_id is None:
             raise SubmissionError("请先登记点歌人姓名、年级和班级")
+        if (student.grade_id and not student.grade.active) or (
+            student.klass_id and not student.klass.active
+        ):
+            raise SubmissionError("你的年级 / 班级已停用，请联系老师更正后再提交")
         if student.success_count >= SUCCESS_LIMIT:
             raise SubmissionError("你本学期已经有一首歌被播放过了，名额让给其他同学吧")
         if student.submit_count >= SUBMIT_LIMIT:
@@ -195,6 +236,12 @@ def create_submission(
         ).exists():
             raise SubmissionError("你已有一首歌在审核中 / 待播放，等它播完、撤回或被打回后再提交")
 
+        _lock_duplicate_keys(
+            season,
+            url_key=parsed.url_key,
+            title_norm=title_norm,
+            artist_norm=artist_norm,
+        )
         reason = _duplicate_reason(
             season,
             url_key=parsed.url_key,
@@ -232,7 +279,7 @@ def create_submission(
 def quotas(season, user) -> dict:
     """前端口径的剩余次数。"""
     student = get_student(season, user)
-    today = timezone.localdate()
+    today = song_today()
     if student is None:
         return {
             "registered": False,
@@ -247,14 +294,21 @@ def quotas(season, user) -> dict:
         student=student, status__in=SongSubmission.ACTIVE_STATUSES,
     ).first()
     remaining = max(0, SUBMIT_LIMIT - student.submit_count)
+    inactive = bool(
+        (student.grade_id and not student.grade.active)
+        or (student.klass_id and not student.klass.active)
+    )
     can = (
-        student.success_count < SUCCESS_LIMIT
+        not inactive
+        and student.success_count < SUCCESS_LIMIT
         and remaining > 0
         and day_used < DAILY_LIMIT
         and active is None
     )
     reason = ""
-    if student.success_count >= SUCCESS_LIMIT:
+    if inactive:
+        reason = "你的年级 / 班级已停用，请联系老师更正"
+    elif student.success_count >= SUCCESS_LIMIT:
         reason = "本学期名额已用"
     elif remaining <= 0:
         reason = "本学期提交次数已用完"
@@ -281,6 +335,94 @@ def quotas(season, user) -> dict:
     }
 
 
-def default_rule(season) -> SongRule:
-    rule, _ = SongRule.objects.get_or_create(season=season)
+def ensure_rule(season) -> SongRule:
+    """取/建学期规则；新建时填入默认黑名单（老师随后可在配置页增删）。"""
+    rule, created = SongRule.objects.get_or_create(season=season)
+    if created:
+        for field, value in default_rule_values().items():
+            setattr(rule, field, value)
+        rule.save()
     return rule
+
+
+def default_rule(season) -> SongRule:
+    return ensure_rule(season)
+
+
+def update_student_profile(
+    student: SongStudent, *, real_name: str, grade=None, klass=None,
+    unlock: bool, actor,
+) -> SongStudent:
+    """管理端更正学生姓名 / 年级 / 班级；可选解锁，让本人重新登记。"""
+    before = {
+        "real_name": student.real_name,
+        "grade": student.grade.label if student.grade_id else "",
+        "class_name": student.klass.name if student.klass_id else "",
+        "class_locked": student.class_locked_at is not None,
+    }
+    old_grade_id = student.grade_id
+    old_klass_id = student.klass_id
+    if real_name:
+        student.real_name = real_name[:64]
+    if grade is not None:
+        student.grade = grade
+    if klass is not None:
+        student.klass = klass
+    class_changed = student.grade_id != old_grade_id or student.klass_id != old_klass_id
+    if unlock:
+        student.class_locked_at = None
+    elif class_changed:
+        student.class_locked_at = timezone.now()
+    # 只改姓名时保持原锁定状态；否则管理员「只改姓名」会把刚解锁的学生又锁上。
+    student.save(update_fields=[
+        "real_name", "grade", "klass", "class_locked_at", "updated_at",
+    ])
+    lifecycle.audit(
+        student.season, actor, "student_profile",
+        target_type="student", target_id=student.pk,
+        detail={
+            "before": before,
+            "after": {
+                "real_name": student.real_name,
+                "grade": student.grade.label if student.grade_id else "",
+                "class_name": student.klass.name if student.klass_id else "",
+                "class_locked": student.class_locked_at is not None,
+            },
+        },
+    )
+    lifecycle.notify_correction_user(
+        student.user,
+        title="点歌资料已更正",
+        note="老师更正了你的点歌姓名 / 年级 / 班级。",
+        group=f"student:{student.pk}",
+    )
+    return student
+
+
+def refund_submission_quota(student: SongStudent, actor) -> SongStudent:
+    """管理端退还 1 次提交次数（含当日次数）。"""
+    before = {
+        "submit_count": student.submit_count,
+        "day_submit_count": student.day_submit_count,
+    }
+    student.submit_count = max(0, student.submit_count - 1)
+    if student.last_submit_date == song_today():
+        student.day_submit_count = max(0, student.day_submit_count - 1)
+    student.save(update_fields=[
+        "submit_count", "day_submit_count", "updated_at",
+    ])
+    lifecycle.audit(
+        student.season, actor, "quota_refund",
+        target_type="student", target_id=student.pk,
+        detail={"before": before, "after": {
+            "submit_count": student.submit_count,
+            "day_submit_count": student.day_submit_count,
+        }},
+    )
+    lifecycle.notify_correction_user(
+        student.user,
+        title="点歌提交次数已退还",
+        note="老师退还了 1 次点歌提交次数。",
+        group=f"student:{student.pk}",
+    )
+    return student

@@ -984,6 +984,7 @@ class CapabilityKeysContractTest(TestCase):
             "can_manage_songrequest",
             "can_review_songrequest",
             "can_broadcast_songrequest",
+            "can_unarchive_songrequest",
         }
         user = User.objects.create_user(username="cap", password="p")
         keys = set(_capabilities(user).keys())

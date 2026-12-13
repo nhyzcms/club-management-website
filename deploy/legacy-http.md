@@ -2,23 +2,42 @@
 
 旧浏览器只读版（`/legacy/`）保留原有 HTTPS 地址，同时增加明文入口：
 
-| 环境 | HTTPS（保留） | HTTP（新增） |
+| 环境 | HTTPS（保留，页脚用这个） | HTTP（新增） |
 | --- | --- | --- |
 | 生产 | `https://8.153.145.175/legacy/` | `http://8.153.145.175/legacy/` |
-| 测试 | `https://8.153.145.175:52603/legacy/` | `http://8.153.145.175:52604/legacy/` |
+| 测试 | `https://8.153.145.175:52603/legacy/` | `http://8.153.145.175:52604/legacy/`（仅手工/IE6 直连） |
 
 主站不变：生产 `https://8.153.145.175/`，测试 `https://8.153.145.175:52603/`。
-HTTP 只给 legacy 只读页，不是整站明文。
+HTTP 只给 legacy 只读页，不是整站明文。测试的明文入口**不再出现在页面上**：生产 IP 带
+HSTS，页脚挂 `http://…:52604/` 会被浏览器升级成 `https://…:52604/`，而 52604 只监听
+明文 → 400（2026-12 线上实测）。
 
 ## 生产 nginx:80
 
-现有 80 的默认 server 通常是 `return 301 https://...`。要把这个 301 收进
-`location /`，否则 server 级 return 会抢在 location 之前，`/legacy/` 到不了应用。
+80 现在承担两件事：给旧浏览器一个能打开的落地页，给现代浏览器 301 到 HTTPS。
+**这一节只动明文 80，443 一个字都不改。**
+
+先在 `http` 上下文（`conf.d/*.conf` 顶部即可）定义老浏览器判定。只认确定的旧 UA，
+其余一律默认 0——现代浏览器、机器人、App 壳都必须继续走 HTTPS 301：
+
+```nginx
+map $http_user_agent $club_old_browser {
+    default 0;
+    "~*MSIE [2-8]\."    1;   # IE6/7/8 及更早
+    "~*Trident/[4-7]\." 1;   # IE9/10/11 的兼容模式（能握手，但跑不了 ES2020）
+    "~*Opera/[89]\."    1;
+    "~*Firefox/3\."     1;
+}
+```
+
+server 里 `/` 按 UA 分流；`/legacy/` 与 `/static/legacy/` 用 `^~` 前缀先命中，
+老浏览器在去 legacy 的路上不会被这个 302 拦回来：
 
 ```nginx
 server {
     listen 80 default_server;
     server_name 8.153.145.175;
+    charset utf-8;
 
     # 少了斜杠也要进 legacy，否则会落进 SPA 兜底。
     location = /legacy { return 301 /legacy/; }
@@ -31,14 +50,38 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 
+    # 老浏览器落地页：static/legacy/old-browser.html 的 collectstatic 产物。
+    # alias 指单个文件，gunicorn 挂了也能回；页面零外部请求，断网也能显示。
+    location = /old-browser/ {
+        alias /opt/club/staticfiles/legacy/old-browser.html;
+        default_type text/html;
+    }
+
     # 这两段照抄现有 443 server 的静态/媒体配置（生产是 nginx alias，
     # 不能 proxy 给 gunicorn，DEBUG=0 时应用不代静态文件）。
-    # location ^~ /static/legacy/ { alias /opt/club/staticfiles/legacy/; }
-    # location ^~ /media/         { alias /opt/club/data/media/; }
+    location ^~ /static/legacy/ { alias /opt/club/staticfiles/legacy/; }
+    location ^~ /media/         { alias /opt/club/data/media/; }
 
-    location / { return 301 https://$host$request_uri; }
+    location / {
+        # 同一 URL 按 UA 给不同状态码，必须声明变体头：少了它，301 可能被
+        # 缓存给所有 UA，现代浏览器也会被拖进落地页。
+        add_header Vary User-Agent always;
+        add_header Cache-Control "no-store" always;
+
+        # if 里只放 return（nginx 官方认可的唯一安全用法），别写 proxy_pass。
+        if ($club_old_browser) { return 302 /old-browser/; }
+        return 301 https://$host$request_uri;
+    }
 }
 ```
+
+为什么必须在 80 分流：IE6/7 连 TLS 1.2 都开不了——2026-12 实测 443 只收 TLS 1.2+
+（强制 TLS 1.0/1.1 直接 `tlsv1 alert protocol version`），而 XP 最高只到 TLS 1.0，
+握手阶段就被拒，服务器一个字节的 HTTP 都发不出去。所以「在 HTTPS 页面里给旧浏览器
+提示再跳 legacy」对它们等于不存在。IE6 唯一能到的是明文 80（地址栏默认补 `http://`）。
+
+IE6 的实际路径：输入 `8.153.145.175` → 80 → `302 /old-browser/` → 看说明 →
+点「进入精简版」→ `/legacy/`，全程不碰 TLS。
 
 生产 443 的 `location /legacy/` **不要**改成 301 到 HTTP：生产 IP 有 HSTS，
 现代浏览器会 HTTP→HTTPS→301→HTTP 循环。HTTPS legacy 保留给现代浏览器，
@@ -93,11 +136,13 @@ Basic 在 HTTP 下是明文凭据，只用于测试，验完轮换密码。
 
 ```python
 LEGACY_HTTP_PRODUCTION_URL = "http://8.153.145.175/legacy/"
-LEGACY_HTTP_TEST_URL = "http://8.153.145.175:52604/legacy/"
 ```
 
-也可以用同名环境变量覆盖。legacy 只在 `request.is_secure()` 为 False 时使用这两个
-HTTP 地址；HTTPS 页面继续用 `PRODUCTION_URL` / `TEST_ENV_URL`。
+也可以用同名环境变量覆盖。legacy 只在 `request.is_secure()` 为 False 时用它替换
+「返回生产」；HTTPS 页面继续用 `PRODUCTION_URL`。
+
+**测试入口没有明文配置项了**（2026-12 起，PR #460）：`TEST_ENV_URL` 固定
+`https://8.153.145.175:52603/legacy/`，明文页也照用。原因见下面 HSTS 第三条。
 `ALLOWED_HOSTS` 不用加新域名，Host 仍是 `8.153.145.175`。
 
 ## HSTS
@@ -107,17 +152,24 @@ HTTP 地址；HTTPS 页面继续用 `PRODUCTION_URL` / `TEST_ENV_URL`。
 - IE6 不支持 HSTS，访问 `http://8.153.145.175/legacy/` 真的走 80。
 - 访问过生产 HTTPS 的现代浏览器会把 `http://8.153.145.175/legacy/`
   升级到 HTTPS；因为 HTTPS legacy 保留，页面仍能打开。
-- 同一 IP 的 `http://8.153.145.175:52604/legacy/` 也带这个 Host 的 HSTS，
-  现代浏览器可能升级成 `https://...:52604` 而失败；现代用户用 52603，IE6 用 52604。
+- 同一 IP 的 `http://8.153.145.175:52604/legacy/` 带同样的 HSTS，现代浏览器会把它
+  升级成 `https://…:52604`，而那个 vhost 只监听明文 → **400**。所以页面不再挂这个
+  链接（页脚一律给 52603）；IE6 不认 HSTS，手工访问 52604 仍然可用。
 
 ## 自检
 
 ```bash
 curl -I http://8.153.145.175/legacy/          # 200
-curl -I http://8.153.145.175:52604/legacy/    # 200，无 401
+curl -I http://8.153.145.175:52604/legacy/    # 401（Basic），仅手工/IE6 入口
 curl -I https://8.153.145.175/legacy/         # 200
 curl -I https://8.153.145.175:52603/legacy/   # 200，无 401
 curl -I http://8.153.145.175:52604/admin/     # 404
+
+# 80 的 UA 分流（2026-12）
+curl -I http://8.153.145.175/                 # 301 → https，且带 Vary: User-Agent
+curl -I -A "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)" http://8.153.145.175/   # 302 → /old-browser/
+curl -I http://8.153.145.175/old-browser/     # 200 text/html
+curl -I -A "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)" http://8.153.145.175/legacy/  # 200（不在 302 名单里）
 ```
 
 生产 80 的静态/媒体路径按现有 443 配置为准；上面两个 alias 是占位注释，部署时不要

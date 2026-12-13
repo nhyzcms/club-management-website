@@ -12,6 +12,8 @@ urlpatterns = [
     path("playlist/", views.PlaylistView.as_view(), name="song-playlist"),
     path("metadata/", views.MetadataPreviewView.as_view(), name="song-metadata"),
     path("tracks/", views.TrackIndexView.as_view(), name="song-tracks"),
+    path("announcement/file/", views.AnnouncementFileView.as_view(), name="song-announcement-file"),
+    path("announcement/ack/", views.AnnouncementAckView.as_view(), name="song-announcement-ack"),
     path("profile/", views.ProfileView.as_view(), name="song-profile"),
     path("submissions/", views.SubmissionListCreateView.as_view(), name="song-submissions"),
     path("my/", views.SubmissionListCreateView.as_view(), name="song-my"),
@@ -22,12 +24,39 @@ urlpatterns = [
     ),
     # —— 教师 ——
     path("admin/config/", views.AdminConfigView.as_view(), name="song-admin-config"),
+    path(
+        "admin/announcement/",
+        views.AdminAnnouncementUploadView.as_view(),
+        name="song-admin-announcement",
+    ),
+    path("admin/config/undo/", views.AdminConfigUndoView.as_view(), name="song-admin-config-undo"),
     path("admin/seasons/", views.AdminSeasonsView.as_view(), name="song-admin-seasons"),
     path("admin/season/", views.AdminSeasonActionView.as_view(), name="song-admin-season"),
     path("admin/ai/", views.AdminAIConfigView.as_view(), name="song-admin-ai"),
+    path("admin/ai/undo/", views.AdminAIUndoView.as_view(), name="song-admin-ai-undo"),
     path("admin/ai/test/", views.AdminAITestView.as_view(), name="song-admin-ai-test"),
     path("admin/ai/models/", views.AdminAIModelsView.as_view(), name="song-admin-ai-models"),
     path("admin/submissions/", views.AdminSubmissionListView.as_view(), name="song-admin-submissions"),
+    path(
+        "admin/submissions/<int:pk>/ai-retry/",
+        views.AdminAISubmissionRetryView.as_view(),
+        name="song-admin-ai-retry",
+    ),
+    path(
+        "admin/submissions/<int:pk>/restore/",
+        views.AdminSubmissionRestoreView.as_view(),
+        name="song-admin-submission-restore",
+    ),
+    path(
+        "admin/students/<int:pk>/profile/",
+        views.AdminStudentProfileView.as_view(),
+        name="song-admin-student-profile",
+    ),
+    path(
+        "admin/students/<int:pk>/refund/",
+        views.AdminStudentRefundView.as_view(),
+        name="song-admin-student-refund",
+    ),
     path("admin/audit/", views.AdminAuditView.as_view(), name="song-admin-audit"),
     path(
         "admin/export/submissions.xlsx",
@@ -45,12 +74,22 @@ urlpatterns = [
         views.AdminReviewDecisionView.as_view(),
         name="song-admin-review-decision",
     ),
+    path(
+        "admin/review/<int:pk>/undo/",
+        views.AdminReviewUndoView.as_view(),
+        name="song-admin-review-undo",
+    ),
     path("admin/pool/", views.AdminPoolView.as_view(), name="song-admin-pool"),
     path("admin/week/", views.AdminWeekView.as_view(), name="song-admin-week"),
     path(
         "admin/week/<int:draw_id>/redraw/",
         views.AdminRedrawView.as_view(),
         name="song-admin-redraw",
+    ),
+    path(
+        "admin/week/<int:draw_id>/undo-redraw/",
+        views.AdminRedrawUndoView.as_view(),
+        name="song-admin-redraw-undo",
     ),
     path("admin/stats/", views.AdminStatsView.as_view(), name="song-admin-stats"),
     path("admin/report/", views.AdminWeekReportView.as_view(), name="song-admin-report"),
@@ -61,5 +100,11 @@ urlpatterns = [
         views.BroadcastDrawActionView.as_view(),
         name="song-broadcast-draw",
     ),
+    path(
+        "broadcast/draws/<int:draw_id>/undo/<str:action>/",
+        views.BroadcastDrawUndoView.as_view(),
+        name="song-broadcast-draw-undo",
+    ),
     path("broadcast/stop/", views.BroadcastStopView.as_view(), name="song-broadcast-stop"),
+    path("broadcast/resume/", views.BroadcastResumeView.as_view(), name="song-broadcast-resume"),
 ]

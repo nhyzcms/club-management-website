@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from rest_framework import serializers
 
+from common import ai_openai
+
 from .models import SongSeason
 
 
@@ -10,6 +12,22 @@ class ProfileInput(serializers.Serializer):
     real_name = serializers.CharField(max_length=64, trim_whitespace=True)
     grade_key = serializers.SlugField(max_length=24)
     class_name = serializers.CharField(max_length=32, trim_whitespace=True)
+
+
+class StudentProfileInput(serializers.Serializer):
+    """管理端更正学生点歌资料；年级 / 班级必须一起提交。"""
+
+    real_name = serializers.CharField(max_length=64, required=False, allow_blank=True, trim_whitespace=True)
+    grade_key = serializers.SlugField(max_length=24, required=False, allow_blank=True)
+    class_name = serializers.CharField(max_length=32, required=False, allow_blank=True, trim_whitespace=True)
+    unlock = serializers.BooleanField(required=False, default=False)
+
+    def validate(self, attrs):
+        has_grade = bool(attrs.get("grade_key"))
+        has_class = bool(attrs.get("class_name"))
+        if has_grade != has_class:
+            raise serializers.ValidationError({"class_name": "年级和班级需要一起提交"})
+        return attrs
 
 
 class SubmissionInput(serializers.Serializer):
@@ -22,6 +40,11 @@ class SubmissionInput(serializers.Serializer):
     url = serializers.CharField(max_length=500, trim_whitespace=True)
 
 
+class AnnouncementUploadInput(serializers.Serializer):
+    season = serializers.IntegerField(min_value=1)
+    file = serializers.FileField()
+
+
 class MetadataPreviewInput(serializers.Serializer):
     url = serializers.CharField(max_length=500, trim_whitespace=True)
 
@@ -32,7 +55,9 @@ class ReviewInput(serializers.Serializer):
 
 
 class SeasonActionInput(serializers.Serializer):
-    action = serializers.ChoiceField(choices=[("activate", "激活"), ("archive", "归档")])
+    action = serializers.ChoiceField(choices=[
+        ("activate", "激活"), ("archive", "归档"), ("unarchive", "取消归档"),
+    ])
     #: 管理端可切换历史学期；缺省 = 当前进行中 / 最近一个学期。
     season_id = serializers.IntegerField(required=False, min_value=1)
 
@@ -72,7 +97,10 @@ class AIConfigInput(serializers.Serializer):
         return cleaned
 
     def validate_base_url(self, value):
-        return (value or "").strip()
+        try:
+            return ai_openai.validate_base_url(value or "")
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
 
     def validate_model(self, value):
         return (value or "").strip()
@@ -98,10 +126,10 @@ class SeasonInput(serializers.Serializer):
         child=serializers.IntegerField(min_value=1, max_value=7),
         allow_empty=False,
     )
+    #: 更新已有学期时缺省 = 保持原状态；新建时才回落到 draft。
     status = serializers.ChoiceField(
         choices=[choice[0] for choice in SongSeason.STATUS_CHOICES],
         required=False,
-        default=SongSeason.STATUS_DRAFT,
     )
 
     def validate(self, attrs):
@@ -114,14 +142,46 @@ class SeasonInput(serializers.Serializer):
         return attrs
 
 
+class ClassInput(serializers.Field):
+    """班级输入：兼容旧客户端的字符串，也接受 ``{id, name}``。
+
+    ``id`` 是重命名时保住 ``SongStudent.klass`` / ``SongDraw.klass`` 外键的关键；
+    旧客户端只传名称时仍按名称匹配。
+    """
+
+    default_error_messages = {"invalid": "班级格式不正确"}
+
+    def to_internal_value(self, data):
+        if isinstance(data, str):
+            data = {"name": data}
+        if not isinstance(data, dict):
+            self.fail("invalid")
+        name = str(data.get("name") or "").strip()
+        if not name:
+            raise serializers.ValidationError("班级名称不能为空")
+        if len(name) > 32:
+            raise serializers.ValidationError("班级名称不能超过 32 个字符")
+        raw_id = data.get("id")
+        class_id = None
+        if raw_id not in (None, ""):
+            try:
+                class_id = int(raw_id)
+            except (TypeError, ValueError) as exc:
+                raise serializers.ValidationError("班级 id 不正确") from exc
+            if class_id <= 0:
+                raise serializers.ValidationError("班级 id 不正确")
+        return {"id": class_id, "name": name}
+
+    def to_representation(self, value):
+        return value
+
+
 class GradeInput(serializers.Serializer):
+    id = serializers.IntegerField(required=False, min_value=1)
     key = serializers.SlugField(max_length=24)
     label = serializers.CharField(max_length=24, trim_whitespace=True)
     sort = serializers.IntegerField(required=False, default=0, min_value=0, max_value=999)
-    classes = serializers.ListField(
-        child=serializers.CharField(max_length=32, trim_whitespace=True),
-        allow_empty=True,
-    )
+    classes = serializers.ListField(child=ClassInput(), allow_empty=True)
 
 
 class RuleInput(serializers.Serializer):
@@ -129,9 +189,21 @@ class RuleInput(serializers.Serializer):
     banned_song_keys = serializers.ListField(child=serializers.CharField(max_length=160), required=False)
     banned_artists = serializers.ListField(child=serializers.CharField(max_length=120), required=False)
     banned_title_keywords = serializers.ListField(child=serializers.CharField(max_length=120), required=False)
-    blocked_regions = serializers.ListField(child=serializers.CharField(max_length=16), required=False)
+    blocked_languages = serializers.ListField(
+        child=serializers.ChoiceField(choices=["ja", "ko", "en", "other"]),
+        required=False,
+    )
+    blocked_language_other = serializers.CharField(
+        max_length=200, required=False, allow_blank=True, default="", trim_whitespace=True,
+    )
     allow_instrumental = serializers.BooleanField(required=False, default=True)
     custom_prompt = serializers.CharField(max_length=4000, required=False, allow_blank=True, default="")
+
+    def validate_blocked_languages(self, value):
+        return list(dict.fromkeys(value or []))
+
+    def validate_blocked_language_other(self, value):
+        return " ".join(str(value or "").split())
 
 
 class ConfigInput(serializers.Serializer):
@@ -147,10 +219,10 @@ class ConfigInput(serializers.Serializer):
         if len(keys) != len(set(keys)):
             raise serializers.ValidationError({"grades": "年级键不能重复"})
         for grade in grades:
-            names = [name for name in grade.get("classes", []) if name]
+            names = [item["name"] for item in grade.get("classes", [])]
             if len(names) != len(set(names)):
                 raise serializers.ValidationError(
                     {"grades": f"{grade['label']} 的班级名称不能重复"}
                 )
-            grade["classes"] = names
+            grade["classes"] = [item for item in grade.get("classes", []) if item["name"]]
         return attrs

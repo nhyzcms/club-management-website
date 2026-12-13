@@ -87,11 +87,11 @@ export function getTheme(): ThemePreference {
   } catch {
     /* ignore */
   }
-  // 没有存过偏好时的默认值：
-  //  - App 壳内跟随系统（用户反馈「App 深色模式不能跟随系统」——壳的 WebView
-  //    会把系统的 uiMode 反映成 prefers-color-scheme，默认 light 就永远跟不上了）；
-  //  - 浏览器保持原来的浅色默认。
-  return isAppShell() ? "system" : "light";
+  // 没有存过偏好时的默认值：一律**跟随系统**。
+  // 2026-12 统一口径：浏览器与 App 壳不再分叉——看板等页面若各自判断系统偏好
+  // 而不认 data-theme，主站与内页就会出现「手动切了但内页没跟」的错位。
+  // 存过偏好的用户不受影响（上面的 localStorage 分支优先）。
+  return "system";
 }
 
 export function setTheme(pref: ThemePreference) {

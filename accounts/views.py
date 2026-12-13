@@ -1677,6 +1677,7 @@ def _capabilities(user):
         "can_broadcast_songrequest": user.has_perm("events.broadcast_songrequest")
         or user.has_perm("events.manage_songrequest")
         or user.is_superuser,
+        "can_unarchive_songrequest": user.has_perm("events.unarchive_songrequest"),
     }
 
 

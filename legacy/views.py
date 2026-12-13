@@ -22,7 +22,8 @@ from django.urls import reverse
 from django.views.decorators.http import require_http_methods
 
 from about.models import AboutBlock, AboutPage
-from common.changelog import changelog_entry
+from accounts.models import MemberIdentity
+from common.changelog import changelog_history
 from common.throttles import PublicReadThrottle
 from common.version import build_info
 
@@ -173,15 +174,17 @@ def _site_meta(request=None):
     """每页都要的站点元信息：环境、版本、两个入口。
 
     ``build_info()`` 自带 lru_cache，这里不再包一层；一次调用就是取缓存 + 拼串。
-    HTTP 页面必须把页脚/横幅的入口切成明文地址，否则 IE6 点一下又回到 HTTPS。
+    明文 HTTP 页面只把「返回生产」切成明文地址：生产 80 是给 IE6 的，从 HTTP 页
+    点回 HTTP 才不跳 TLS。测试入口没有明文版本——测试环境自 PR #460 起只开
+    HTTPS（52603 复用生产 IP 证书），而生产 IP 带 HSTS：页脚若再挂
+    ``http://…:52604/``，浏览器会先升级成 ``https://…:52604/``，那个 vhost 只监听
+    明文，于是 400（2026-12 线上实测）。
     """
     info = build_info()
     env = _site_env()
     production_url = PRODUCTION_URL
-    test_env_url = TEST_ENV_URL
     if request is not None and not request.is_secure():
         production_url = settings.LEGACY_HTTP_PRODUCTION_URL or production_url
-        test_env_url = settings.LEGACY_HTTP_TEST_URL or test_env_url
     return {
         "site_env": env,
         "is_test_env": env == "test",
@@ -189,7 +192,7 @@ def _site_meta(request=None):
         "version_title": _version_title(info),
         "changelog_url": reverse("legacy:changelog"),
         "production_url": production_url,
-        "test_env_url": test_env_url,
+        "test_env_url": TEST_ENV_URL,
     }
 
 
@@ -280,13 +283,14 @@ def not_found(request, *args, **kwargs):
 @readonly
 @require_http_methods(["GET", "HEAD"])
 def changelog(request):
-    """当前这一版的发行说明。
+    """最近几次发版的发行说明（默认 5 次，与主站「更新日志」一致）。
 
-    数据源与主站 `/changelog/` 是同一个 ``common.changelog.changelog_entry()``：
-    不复制内容、不另开数据表。镜像里只有当前版本，历史版本不在这里展开。
+    数据源与主站是同一个 ``common.changelog.changelog_history()``：不复制内容、
+    不另开数据表。老镜像里还没有 ``changelog_history.json`` 时它退回「当前一版」，
+    页面照常能开，只是少几行。
     没有内容时给空状态而不是 404——「这一版没写说明」不该看起来像页面挂了。
     """
-    return _render("legacy/changelog.html", {"entry": changelog_entry()}, request=request)
+    return _render("legacy/changelog.html", {"entries": changelog_history()}, request=request)
 
 
 @readonly
@@ -297,6 +301,9 @@ def home(request):
     return _render("legacy/home.html", {
         "page": page,
         "intro_html": intro_html,
+        # 成员数口径与主站 /news/news/overview/ 相同：社员名册行数（ADR-0025），
+        # 一个人一个编号，与是否注册账号无关。名册是公开数字，读取不碰任何账号状态。
+        "members": MemberIdentity.objects.count(),
         "news": [news_card(n) for n in latest_news(limit=5)],
         "activities": [activity_card(a) for a in latest_activities(limit=3)],
     }, request=request)

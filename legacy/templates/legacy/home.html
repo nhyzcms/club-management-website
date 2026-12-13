@@ -18,9 +18,15 @@
     <div class="card">
       <h3><span class="bar"></span>社团概览</h3>
       <div class="stat-row"><span class="k">成立时间</span><span class="v">{{ page.founded|default:"—" }}</span></div>
-      <div class="stat-row last"><span class="k">指导教师</span><span class="v">{{ page.advisor|default:"—" }}</span></div>
+      <div class="stat-row last"><span class="k">成员</span><span class="v">{{ members }}</span></div>
       {% if intro_html %}<div class="rail-intro">{{ intro_html|safe }}</div>{% endif %}
       <p><a href="{% url 'legacy:about' %}">查看关于页全文 &raquo;</a></p>
+    </div>
+    <div class="card">
+      <h3><span class="bar"></span>小工具</h3>
+      <ul class="tool-list">
+        <li class="last"><a href="{% url 'legacy:tutorials_list' %}">教程集锦</a></li>
+      </ul>
     </div>
   </div>
   <div class="main">

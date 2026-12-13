@@ -54,54 +54,53 @@
     --modal-overlay: rgba(0, 0, 0, 0.18);
 }
 
-@media (prefers-color-scheme: dark) {
-    :root {
-        --exam-bg: #1a1a1a;
-        --exam-text: #f5f5f5;
-        --exam-heading-text: #9ca3af;
-        --exam-batch-bg: #374151;
-        --exam-tool-bg: rgba(55, 65, 81, 0.94);
-        --exam-tool-border: #4b5563;
-        --exam-guide-bg: #1f2937;
-        --exam-guide-border: #374151;
-        --exam-panel-bg: #1f2937;
-        --exam-panel-text: #e5e7eb;
-        --exam-tab-bg: #374151;
-        --exam-tab-border: #4b5563;
-        --exam-tab-active-bg: #f3f4f6;
-        --exam-tab-active-text: #111827;
-        --exam-border: #374151;
-        --exam-preview-text: #d1d5db;
-        --exam-hint-text: #9ca3af;
-        --exam-invalid-bg: #450a0a;
-        --exam-urgent-color: #f87171;
-        --exam-warn-bg: #78350f;
-        --exam-warn-text: #fcd34d;
-        --exam-errata-kicker: #fca5a5;
-        --exam-errata-compact-border: #7f1d1d;
-        --exam-errata-compact-bg: rgba(31, 41, 55, 0.94);
-        --exam-rail-bg: rgba(31, 41, 55, 0.82);
-        --exam-schedule-batch: #9ca3af;
-        --exam-schedule-head: #e5e7eb;
-        --schedule-done-color: #6b7280;
-        --schedule-active-bg: #78350f;
-        --schedule-active-text: #fbbf24;
-        --schedule-phase-done: #6b7280;
-        --schedule-phase-active: #fb923c;
-        --schedule-phase-upcoming: #60a5fa;
-        --health-bg: #1f2937;
-        --health-border: #374151;
-        --health-text: #d1d5db;
-        --health-ok-color: #4ade80;
-        --health-wait-color: #fbbf24;
-        --health-bad-color: #f87171;
-        --zoom-action-bg: #f3f4f6;
-        --zoom-action-text: #111827;
-        --zoom-hint: rgba(255, 255, 255, 0.95);
-        --zoom-dismiss-hint: rgba(255, 255, 255, 0.85);
-        --modal-overlay: rgba(0, 0, 0, 0.5);
-    }
+:root[data-theme="dark"] {
+    --exam-bg: #1a1a1a;
+    --exam-text: #f5f5f5;
+    --exam-heading-text: #9ca3af;
+    --exam-batch-bg: #374151;
+    --exam-tool-bg: rgba(55, 65, 81, 0.94);
+    --exam-tool-border: #4b5563;
+    --exam-guide-bg: #1f2937;
+    --exam-guide-border: #374151;
+    --exam-panel-bg: #1f2937;
+    --exam-panel-text: #e5e7eb;
+    --exam-tab-bg: #374151;
+    --exam-tab-border: #4b5563;
+    --exam-tab-active-bg: #f3f4f6;
+    --exam-tab-active-text: #111827;
+    --exam-border: #374151;
+    --exam-preview-text: #d1d5db;
+    --exam-hint-text: #9ca3af;
+    --exam-invalid-bg: #450a0a;
+    --exam-urgent-color: #f87171;
+    --exam-warn-bg: #78350f;
+    --exam-warn-text: #fcd34d;
+    --exam-errata-kicker: #fca5a5;
+    --exam-errata-compact-border: #7f1d1d;
+    --exam-errata-compact-bg: rgba(31, 41, 55, 0.94);
+    --exam-rail-bg: rgba(31, 41, 55, 0.82);
+    --exam-schedule-batch: #9ca3af;
+    --exam-schedule-head: #e5e7eb;
+    --schedule-done-color: #6b7280;
+    --schedule-active-bg: #78350f;
+    --schedule-active-text: #fbbf24;
+    --schedule-phase-done: #6b7280;
+    --schedule-phase-active: #fb923c;
+    --schedule-phase-upcoming: #60a5fa;
+    --health-bg: #1f2937;
+    --health-border: #374151;
+    --health-text: #d1d5db;
+    --health-ok-color: #4ade80;
+    --health-wait-color: #fbbf24;
+    --health-bad-color: #f87171;
+    --zoom-action-bg: #f3f4f6;
+    --zoom-action-text: #111827;
+    --zoom-hint: rgba(255, 255, 255, 0.95);
+    --zoom-dismiss-hint: rgba(255, 255, 255, 0.85);
+    --modal-overlay: rgba(0, 0, 0, 0.5);
 }
+
 
 .exam-board-wrapper {
     box-sizing: border-box;
@@ -126,9 +125,13 @@
 .exam-board-wrapper .board-container {
     width: 90%;
     max-width: 1200px;
+    flex: 1;
+    min-height: 0;
+    max-height: 100%;
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     gap: 30px;
 }
 
@@ -207,11 +210,9 @@
     color: #991b1b;
 }
 
-@media (prefers-color-scheme: dark) {
-    .exam-board-wrapper .time-cue-ending {
-        background: #7f1d1d;
-        color: #fecaca;
-    }
+:root[data-theme="dark"] .exam-board-wrapper .time-cue-ending {
+    background: #7f1d1d;
+    color: #fecaca;
 }
 
 .exam-board-wrapper .time-cue-approaching {
@@ -517,11 +518,9 @@
     font: inherit;
 }
 
-@media (prefers-color-scheme: dark) {
-    .exam-board-wrapper .errata-card {
-        background-color: #1f2937;
-        color: #e5e7eb;
-    }
+:root[data-theme="dark"] .exam-board-wrapper .errata-card {
+    background-color: #1f2937;
+    color: #e5e7eb;
 }
 
 .exam-board-wrapper .errata-zoom .errata-card {
@@ -696,10 +695,8 @@
     box-shadow: 0 0 0 2px #dc2626;
 }
 
-@media (prefers-color-scheme: dark) {
-    .exam-board-wrapper .errata-card.compact.is-new {
-        box-shadow: 0 0 0 2px #f87171;
-    }
+:root[data-theme="dark"] .exam-board-wrapper .errata-card.compact.is-new {
+    box-shadow: 0 0 0 2px #f87171;
 }
 
 .exam-board-wrapper .errata-card.compact.is-zoomed {
@@ -777,11 +774,9 @@
     flex-shrink: 0;
 }
 
-@media (prefers-color-scheme: dark) {
-    .exam-board-wrapper .schedule-rail-toggle {
-        background: #4b5563;
-        color: #e5e7eb;
-    }
+:root[data-theme="dark"] .exam-board-wrapper .schedule-rail-toggle {
+    background: #4b5563;
+    color: #e5e7eb;
 }
 
 .exam-board-wrapper .board-health {

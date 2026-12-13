@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import io
+import json
+import urllib.error
 from datetime import timedelta
 from unittest import mock
 
@@ -16,9 +18,13 @@ from accounts.test_helpers import grant_verification
 from accounts.testing import make_profile
 from messaging.models import Notification
 
+from common import ai_openai
+
 from . import ai, draw, lifecycle, report, services
+from . import defaults as song_defaults
 from .links import LinkError, normalize_artist, normalize_title, parse_song_url
 from .metadata import MetadataResult, TrackMetadata
+from .timeutils import song_today
 from .models import (
     SongAIConfig,
     SongAuditLog,
@@ -41,7 +47,7 @@ class SongFixture(TestCase):
     """公共夹具：一个进行中的学期 + 五个年级 + 每级两个班。"""
 
     def setUp(self):
-        self.today = timezone.localdate()
+        self.today = song_today()
         self.season = SongSeason.objects.create(
             name="2026-2027 第一学期",
             start_date=self.today - timedelta(days=30),
@@ -277,6 +283,9 @@ class RotationTests(SongFixture):
         rows = draw.ensure_day(self.season, day + timedelta(days=7))
         second = next(row for row in rows if row.grade_id == self.grade.pk)
         self.assertEqual(second.klass_id, self.class_b.pk)
+        # 测试用未来日期推进轮换；真实广播只能确认今天，所以先把排期挪到今天。
+        second.scheduled_date = self.today
+        second.save(update_fields=["scheduled_date"])
         lifecycle.mark_played(second.pk, self.teacher)
 
         # 两个班都播过 → 进入下一轮，应该又回到 A。
@@ -315,7 +324,10 @@ class RotationTests(SongFixture):
 class BroadcastTests(SongFixture):
     def setUp(self):
         super().setUp()
-        self.grade = self.grades[0]
+        # 轮转修复后「今天第一个名额」不一定是 grades[0]；跟着本周顺序走。
+        week = draw.ensure_week(self.season, self.today)
+        first_pk = week.grade_order[0]
+        self.grade = next(grade for grade in self.grades if grade.pk == first_pk)
         self.klass = self.grade.classes.order_by("sort").first()
         self.student = self.make_student("甲", self.grade, self.klass)
         self.sub = self.make_submission(self.student, title="A", artist="A")
@@ -355,17 +367,17 @@ class AITests(SongFixture):
     def test_parse_verdict(self):
         verdict = ai.parse_verdict(
             '{"decision":"reject","hard_rule_hit":false,"ip_blacklist_hit":true,'
-            '"ip_names":["某作品"],"region":"jp","morality_risk":"high",'
+            '"ip_names":["某作品"],"language":"日语","morality_risk":"high",'
             '"run_suitability":"unsuitable","confidence":0.9,"reasons":["不适合"]}'
         )
         self.assertEqual(verdict["decision"], "reject")
         self.assertTrue(verdict["ip_blacklist_hit"])
-        self.assertEqual(verdict["region"], "jp")
+        self.assertEqual(verdict["language"], "日语")
 
     def test_should_reject(self):
         verdict = {
             "decision": "pass", "hard_rule_hit": False, "ip_blacklist_hit": False,
-            "region": "jp", "morality_risk": "none", "run_suitability": "suitable",
+            "language": "日语", "morality_risk": "none", "run_suitability": "suitable",
             "confidence": 0.9, "reasons": [],
         }
         reject, _ = ai.should_reject(verdict, self.rule)
@@ -373,6 +385,19 @@ class AITests(SongFixture):
         verdict["confidence"] = 0.5
         reject, _ = ai.should_reject(verdict, self.rule)
         self.assertFalse(reject)
+
+    def test_other_language_uses_admin_filled_tokens(self):
+        self.rule.blocked_languages = ["other"]
+        self.rule.blocked_language_other = "法语 德语"
+        self.rule.save(update_fields=["blocked_languages", "blocked_language_other"])
+        verdict = {
+            "decision": "pass", "language": "法语", "hard_rule_hit": False,
+            "ip_blacklist_hit": False, "morality_risk": "none",
+            "run_suitability": "suitable", "confidence": 0.9, "reasons": [],
+        }
+        self.assertTrue(ai.should_reject(verdict, self.rule)[0])
+        verdict["language"] = "英语"
+        self.assertFalse(ai.should_reject(verdict, self.rule)[0])
 
     def test_hard_rule_rejects_without_ai(self):
         self.rule.banned_artists = ["周杰伦"]
@@ -652,7 +677,7 @@ class WeekReportTests(SongFixture):
         week.refresh_from_db()
         self.assertIsNotNone(week.report_sent_at)
         self.assertEqual(sent[0]["counts"]["selected"], 1)
-        self.assertEqual(sent[0]["rows"][0]["title"], "晴天")
+        self.assertIn("晴天", [row["title"] for row in sent[0]["rows"]])
 
         notifications = Notification.objects.filter(
             recipient=self.teacher, category="songrequest", event="week_report",
@@ -674,7 +699,7 @@ class WeekReportTests(SongFixture):
         resp = self.client.get("/events/song/admin/report/")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["report"]["counts"]["selected"], 1)
-        self.assertEqual(resp.data["report"]["rows"][0]["student_name"], "甲")
+        self.assertIn("甲", [row["student_name"] for row in resp.data["report"]["rows"]])
         self.assertTrue(resp.data["weeks"][0]["reported"])
 
 
@@ -869,6 +894,228 @@ class SongAdminSiteTests(SongFixture):
         self.assertContains(first, "确认删除")
         self.assertTrue(SongSeason.objects.filter(pk=self.season.pk).exists())
 
-        second = self.client.post(url, {**payload, "post": "yes"})
+        wrong = self.client.post(url, {**payload, "post": "yes", "confirm_name": "wrong"})
+        self.assertEqual(wrong.status_code, 200)
+        self.assertTrue(SongSeason.objects.filter(pk=self.season.pk).exists())
+
+        second = self.client.post(
+            url, {**payload, "post": "yes", "confirm_name": self.season.name},
+        )
         self.assertEqual(second.status_code, 302)
         self.assertFalse(SongSeason.objects.filter(pk=self.season.pk).exists())
+
+
+class DefaultRuleTests(SongFixture):
+    def test_ensure_rule_seeds_official_lists(self):
+        season = SongSeason.objects.create(
+            name="默认名单学期", start_date=self.today, end_date=self.today + timedelta(days=30),
+            status=SongSeason.STATUS_DRAFT,
+        )
+        rule = services.ensure_rule(season)
+        self.assertEqual(len(rule.banned_ip_keywords), 39)
+        self.assertEqual(len(rule.banned_artists), 9)
+        self.assertEqual(len(rule.banned_song_keys), 118)
+        self.assertIn("我的英雄学院", rule.banned_ip_keywords)
+        self.assertIn("张哲瀚", rule.banned_artists)
+        self.assertIn("超强XX歌", rule.banned_song_keys)
+        self.assertNotIn("败类（网络歌手）", rule.banned_song_keys)
+        self.assertNotIn("败类（宋威）", rule.banned_song_keys)
+        self.assertNotIn("网络歌手", rule.banned_artists)
+        self.assertNotIn("沈阳 mm", rule.banned_artists)
+
+    def test_missing_rule_falls_back_to_defaults(self):
+        from .models import SongStudent, SongSubmission
+        student = self.make_student("默认", self.grades[0], self.grades[0].classes.first())
+        sub = self.make_submission(student)
+        self.rule.delete()
+        rule = ai._rule_for(sub)
+        self.assertEqual(len(rule.banned_ip_keywords), 39)
+        self.assertEqual(len(rule.banned_song_keys), 118)
+
+
+class RuleMatchingTests(SongFixture):
+    def test_song_title_only_after_generic_label_removed(self):
+        self.rule.banned_song_keys = ["飞向别人的床"]
+        hit, reasons = ai.hard_rule_hit(self.rule, title="飞向别人的床", artist="任何人")
+        self.assertTrue(hit)
+        self.assertIn("官方网络音乐黑名单", reasons[0])
+
+    def test_multi_artist_song_matches_any_member(self):
+        self.rule.banned_song_keys = ["拉屎歌（小峰峰/二饼）"]
+        hit, _ = ai.hard_rule_hit(self.rule, title="拉屎歌", artist="二饼")
+        self.assertTrue(hit)
+        hit, _ = ai.hard_rule_hit(self.rule, title="拉屎歌", artist="路人")
+        self.assertFalse(hit)
+
+    def test_banned_artist_alias_matches_both_names(self):
+        self.rule.banned_artists = ["李昊石/HOUSE"]
+        self.assertTrue(ai.hard_rule_hit(self.rule, title="X", artist="李昊石")[0])
+        self.assertTrue(ai.hard_rule_hit(self.rule, title="X", artist="HOUSE")[0])
+        self.assertFalse(ai.hard_rule_hit(self.rule, title="X", artist="Glasshouse")[0])
+
+    def test_ip_longest_first_reason(self):
+        self.rule.banned_ip_keywords = ["黑礁", "黑礁第二季"]
+        hit, reasons = ai.hard_rule_hit(self.rule, title="黑礁第二季主题曲", artist="X")
+        self.assertTrue(hit)
+        self.assertIn("黑礁第二季", reasons[0])
+
+    def test_generic_artist_label_is_title_only(self):
+        self.rule.banned_song_keys = ["败类（网络歌手）"]
+        self.assertTrue(ai.hard_rule_hit(self.rule, title="败类", artist="张三")[0])
+
+
+class AISafetyTests(SongFixture):
+    class Cfg:
+        base_url = "https://example.test/v1"
+        api_key = "sk-test"
+        model = "demo"
+        extra_headers = {}
+        timeout_seconds = 20
+        temperature = 0
+        prompt_prefix = ""
+
+    def test_model_hard_rule_hit_is_not_trusted(self):
+        verdict = {
+            "decision": "pass", "hard_rule_hit": True, "ip_blacklist_hit": False,
+            "language": "华语", "morality_risk": "none", "run_suitability": "suitable",
+            "confidence": 0.1, "reasons": [],
+        }
+        reject, _ = ai.should_reject(verdict, self.rule)
+        self.assertFalse(reject)
+
+    def test_unsuitable_run_does_not_auto_reject(self):
+        verdict = {
+            "decision": "pass", "hard_rule_hit": False, "ip_blacklist_hit": False,
+            "language": "华语", "morality_risk": "none",
+            "run_suitability": "unsuitable", "confidence": 0.95, "reasons": ["慢歌"],
+        }
+        self.assertFalse(ai.should_reject(verdict, self.rule)[0])
+
+    def test_ip_hit_needs_confidence_or_name_intersection(self):
+        self.rule.banned_ip_keywords = ["进击的巨人"]
+        verdict = {
+            "decision": "reject", "hard_rule_hit": False, "ip_blacklist_hit": True,
+            "ip_names": [], "language": "华语", "morality_risk": "none",
+            "run_suitability": "suitable", "confidence": 0.5, "reasons": [],
+        }
+        self.assertFalse(ai.should_reject(verdict, self.rule)[0])
+        verdict["ip_names"] = ["进击的巨人"]
+        self.assertTrue(ai.should_reject(verdict, self.rule)[0])
+
+    def test_chat_http_error_is_actionable_and_not_retryable(self):
+        with mock.patch(
+            "common.ai_openai.urllib.request.urlopen",
+            side_effect=urllib.error.HTTPError("https://x", 401, "Unauthorized", {}, None),
+        ):
+            with self.assertRaises(ai_openai.AIClientError) as ctx:
+                ai_openai.chat(self.Cfg, [{"role": "user", "content": "hi"}])
+        self.assertIn("鉴权失败", str(ctx.exception))
+        self.assertFalse(ctx.exception.retryable)
+
+    def test_chat_server_error_is_retryable(self):
+        with mock.patch(
+            "common.ai_openai.urllib.request.urlopen",
+            side_effect=urllib.error.HTTPError("https://x", 503, "Unavailable", {}, None),
+        ):
+            with self.assertRaises(ai_openai.AIClientError) as ctx:
+                ai_openai.chat(self.Cfg, [{"role": "user", "content": "hi"}])
+        self.assertTrue(ctx.exception.retryable)
+
+    def test_list_models_filters_non_chat(self):
+        body = {
+            "data": [
+                {"id": "chat-1", "type": "chat"},
+                {"id": "embed-1", "type": "embedding"},
+                {"id": "image-1", "type": "image"},
+                {"id": "text-embedding-3-small"},
+            ]
+        }
+        reader = mock.MagicMock()
+        reader.read.return_value = json.dumps(body).encode()
+        response = mock.MagicMock()
+        response.__enter__.return_value = reader
+        with mock.patch("common.ai_openai.urllib.request.urlopen", return_value=response):
+            models = ai_openai.list_models(self.Cfg)
+        self.assertEqual(models, ["chat-1"])
+
+    def test_opencode_header_helpers(self):
+        merged = ai_openai.with_opencode_headers({"X-Custom": "1"})
+        self.assertEqual(merged["X-Custom"], "1")
+        self.assertIn("x-opencode-session", merged)
+        self.assertEqual(ai_openai.missing_opencode_headers(merged), [])
+        self.assertIn("x-opencode-session", ai_openai.missing_opencode_headers({}))
+
+    def test_sweep_stuck_moves_to_manual(self):
+        student = self.make_student("卡住", self.grades[0], self.grades[0].classes.first())
+        sub = self.make_submission(student, status=SongSubmission.STATUS_AI_PENDING)
+        SongSubmission.objects.filter(pk=sub.pk).update(
+            created_at=timezone.now() - timedelta(minutes=30),
+        )
+        moved = ai.sweep_stuck(self.season)
+        self.assertEqual(moved, [sub.pk])
+        sub.refresh_from_db()
+        self.assertEqual(sub.status, SongSubmission.STATUS_MANUAL_PENDING)
+        self.assertIn("超时", sub.ai_comment)
+
+
+class AIConfigConsoleTests(SongFixture):
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.teacher)
+        self.klass = self.grades[0].classes.first()
+        self.student = self.make_student("小明", self.grades[0], self.klass)
+
+    def test_ai_test_draft_keeps_saved_temperature(self):
+        SongAIConfig.objects.create(
+            base_url="https://saved.test/v1", model="saved", api_key="sk", enabled=True,
+            temperature="1.5",
+        )
+        with mock.patch(
+            "events.modules.songrequest.views.ai_openai.test_connection",
+            return_value={"ok": True},
+        ) as probe:
+            resp = self.client.post(
+                "/events/song/admin/ai/test/",
+                {"base_url": "https://draft.test/v1", "model": "draft"},
+                format="json",
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertAlmostEqual(probe.call_args[0][0].temperature, 1.5)
+
+    def test_ai_config_payload_warns_missing_opencode_header(self):
+        SongAIConfig.objects.create(
+            base_url="https://opencode.ai/zen/go/v1", model="m", api_key="sk", enabled=True,
+            extra_headers={"User-Agent": "x"},
+        )
+        resp = self.client.get("/events/song/admin/ai/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(any("OpenCode" in item for item in resp.data["warnings"]))
+
+    def test_ai_retry_requires_ready_config(self):
+        sub = self.make_submission(self.student, status=SongSubmission.STATUS_MANUAL_PENDING)
+        resp = self.client.post(f"/events/song/admin/submissions/{sub.pk}/ai-retry/")
+        self.assertEqual(resp.status_code, 400)
+
+    def test_ai_retry_resets_to_pending(self):
+        SongAIConfig.objects.create(
+            base_url="https://example.test/v1", model="m", api_key="sk", enabled=True,
+        )
+        sub = self.make_submission(self.student, status=SongSubmission.STATUS_MANUAL_PENDING)
+        SongSubmission.objects.filter(pk=sub.pk).update(
+            ai_comment="AI 初审暂不可用（network）", ai_checked_at=timezone.now(),
+        )
+        resp = self.client.post(f"/events/song/admin/submissions/{sub.pk}/ai-retry/")
+        self.assertEqual(resp.status_code, 200)
+        sub.refresh_from_db()
+        self.assertEqual(sub.status, SongSubmission.STATUS_AI_PENDING)
+        self.assertEqual(sub.ai_comment, "")
+
+    def test_portal_reports_ai_ready(self):
+        SongAIConfig.objects.create(
+            base_url="https://example.test/v1", model="m", api_key="sk", enabled=True,
+        )
+        guest = APIClient()
+        resp = guest.get("/events/song/portal/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.data["ai_ready"])

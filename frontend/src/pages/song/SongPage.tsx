@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import AppShell from "../../components/AppShell";
 import MobilePage from "../../components/MobilePage";
 import { useLoginModal } from "../../components/LoginModalProvider";
 import {
   songApi,
+  type SongAnnouncement,
   type SongDraw,
   type SongLinkInfo,
   type SongPortal,
@@ -11,6 +12,7 @@ import {
   type SongTrackRow,
 } from "../../api/song";
 import { detectSongLink, duplicateReason, metadataMatches } from "../../utils/songMeta";
+import SongRejectModal from "../../components/song/SongRejectModal";
 import { isMobileDevice } from "../../utils/device";
 import "../../styles/song.css";
 
@@ -25,6 +27,30 @@ const STATUS_BADGE: Record<string, string> = {
   withdrawn: "badge-neutral",
   invalid: "badge-danger",
 };
+
+const REJECTED_STATUSES = new Set(["ai_rejected", "rejected"]);
+const ACTIVE_SUBMISSION_STATUSES = new Set([
+  "ai_pending", "manual_pending", "approved", "scheduled",
+]);
+const REJECT_ACK_PREFIX = "song:rejected-ack:";
+
+function readAck(key: string): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(key);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeAck(key: string, value: Record<string, string>): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* 隐私模式 / 配额满：弹窗仍会显示，只是不能记住已读。 */
+  }
+}
 
 const WEEKDAY_LABELS: Record<number, string> = {
   1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六", 7: "周日",
@@ -76,6 +102,9 @@ function SongContent() {
   const [linkError, setLinkError] = useState("");
   const [linkBusy, setLinkBusy] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [ackedAnnouncementId, setAckedAnnouncementId] = useState<number | null>(null);
+  const [ackVersion, setAckVersion] = useState(0);
+  const mineRef = useRef<HTMLElement | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -106,6 +135,53 @@ function SongContent() {
 
   useEffect(() => { void load(); }, [load, authNonce]);
 
+  const refreshMine = useCallback(async () => {
+    try {
+      const rows = await songApi.my();
+      setMine(rows.results);
+    } catch {
+      /* 轮询失败不打扰学生；下次进页或手动操作会刷新。 */
+    }
+  }, []);
+
+  const hasActiveSubmission = mine.some((sub) => ACTIVE_SUBMISSION_STATUSES.has(sub.status));
+  useEffect(() => {
+    if (!hasActiveSubmission) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refreshMine();
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveSubmission, refreshMine]);
+
+  const ackKey = `${REJECT_ACK_PREFIX}${portal?.user_id ?? "anon"}`;
+  const pendingRejections = useMemo(() => {
+    if (!portal?.user_id) return [];
+    const ack = readAck(ackKey);
+    return mine.filter((sub) => (
+      REJECTED_STATUSES.has(sub.status)
+      && ack[String(sub.id)] !== (sub.updated_at || sub.created_at)
+    ));
+    // ackVersion 让「知道了」之后重新计算。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mine, portal?.user_id, ackKey, ackVersion]);
+
+  const ackRejections = useCallback(() => {
+    if (!portal?.user_id) return;
+    const ack = readAck(ackKey);
+    pendingRejections.forEach((sub) => {
+      ack[String(sub.id)] = sub.updated_at || sub.created_at;
+    });
+    writeAck(ackKey, ack);
+    setAckVersion((value) => value + 1);
+  }, [ackKey, pendingRejections, portal?.user_id]);
+
+  const viewMine = useCallback(() => {
+    ackRejections();
+    window.setTimeout(() => {
+      mineRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 0);
+  }, [ackRejections]);
+
   const selectedGrade = useMemo(
     () => portal?.grades.find((g) => g.key === profileForm.grade_key),
     [portal, profileForm.grade_key],
@@ -118,6 +194,34 @@ function SongContent() {
   );
   const registered = Boolean(portal?.me?.registered);
   const canSubmit = Boolean(portal?.me?.can_submit);
+  const blockedLanguageLabels = portal?.rule
+    ? [
+      ...portal.rule.blocked_language_labels,
+      ...(portal.rule.blocked_languages.includes("other")
+        ? portal.rule.blocked_language_other.split(/\s+/).filter(Boolean)
+        : []),
+    ]
+    : [];
+  const announcement = portal?.announcement || null;
+  const announcementAcknowledged = Boolean(
+    announcement?.acknowledged
+    || (announcement && ackedAnnouncementId === announcement.id),
+  );
+
+  async function acknowledgeAnnouncement() {
+    if (!announcement) return;
+    setBusy(true);
+    setError("");
+    try {
+      await songApi.acknowledgeAnnouncement();
+      setAckedAnnouncementId(announcement.id);
+      setNotice("已记录公告阅读确认。");
+    } catch (err: any) {
+      setError(err?.message || "确认失败，请重试");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const parsedLink = useMemo(
     () => (form.url.trim() ? detectSongLink(form.url) : null),
@@ -239,12 +343,39 @@ function SongContent() {
     }
   }
 
+  async function appealFromModal(id: number) {
+    await act(id, "appeal");
+  }
+
   if (loading) {
     return <div className="song-loading">正在加载点歌台…</div>;
   }
 
+  if (studentReady && announcement && !announcementAcknowledged) {
+    return (
+      <div className="song-page">
+        {error && <div className="song-alert song-alert-error">{error}</div>}
+        <SongAnnouncementGate
+          announcement={announcement}
+          busy={busy}
+          onAck={() => void acknowledgeAnnouncement()}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="song-page">
+      {pendingRejections.length > 0 && (
+        <SongRejectModal
+          items={pendingRejections.slice(0, 3)}
+          total={pendingRejections.length}
+          busy={busy}
+          onAck={ackRejections}
+          onAppeal={(id) => void appealFromModal(id)}
+          onViewMine={viewMine}
+        />
+      )}
       {error && <div className="song-alert song-alert-error">{error}</div>}
       {notice && <div className="song-alert song-alert-ok">{notice}</div>}
 
@@ -415,14 +546,15 @@ function SongContent() {
                   提交点歌
                 </button>
                 <span className="muted">
-                  链接自动识别平台，平台元数据与学生填写交叉校验；AI 初审 → 教师审核 → 进入播放池。
+                  链接自动识别平台，平台元数据与学生填写交叉校验；
+                  {portal.ai_ready ? "AI 初审 → 教师审核 → 进入播放池。" : "教师审核 → 进入播放池。"}
                 </span>
               </div>
             </form>
           )}
 
           <div className="song-columns">
-            <section className="card card-pad">
+            <section className="card card-pad" ref={mineRef}>
               <h3>我的投稿</h3>
               {mine.length === 0 && <p className="muted">还没有投稿。</p>}
               <div className="song-sub-list">
@@ -467,8 +599,8 @@ function SongContent() {
                 <div className="song-rules">
                   <h4>准入规则</h4>
                   <p className="muted">
-                    禁用地区：{portal.rule.blocked_region_labels.length
-                      ? portal.rule.blocked_region_labels.join("、")
+                    禁用歌词语言：{blockedLanguageLabels.length
+                      ? blockedLanguageLabels.join("、")
                       : "无"}
                     {" · "}
                     黑名单歌曲 {portal.rule.banned_song_count} 首 / 作品 {portal.rule.banned_ip_count} 部
@@ -511,6 +643,59 @@ export function DrawList({ rows }: { rows: SongDraw[] }) {
         </div>
       ))}
     </div>
+  );
+}
+
+function SongAnnouncementGate({
+  announcement,
+  busy,
+  onAck,
+}: {
+  announcement: SongAnnouncement;
+  busy: boolean;
+  onAck: () => void;
+}) {
+  const [remaining, setRemaining] = useState(10);
+  useEffect(() => {
+    const startedAt = Date.now();
+    const tick = () => {
+      setRemaining(Math.max(0, 10 - Math.floor((Date.now() - startedAt) / 1000)));
+    };
+    tick();
+    const timer = window.setInterval(tick, 250);
+    return () => window.clearInterval(timer);
+  }, [announcement.id]);
+
+  const disabled = remaining > 0 || busy;
+  return (
+    <section className="card card-pad song-announcement-gate">
+      <div className="song-announcement-head">
+        <span className="badge badge-brand">点歌公告</span>
+        <h2>请先阅读本学期点歌公告</h2>
+        <p className="muted">
+          {announcement.file_name} · 上传于 {fmt(announcement.uploaded_at)}
+        </p>
+      </div>
+      {announcement.text ? (
+        <div className="song-announcement-text">{announcement.text}</div>
+      ) : (
+        <p className="song-alert song-alert-warn">
+          {announcement.extract_note || "公告正文未能提取，请打开原文件阅读。"}
+        </p>
+      )}
+      <p>
+        <a className="btn btn-secondary btn-sm" href={announcement.file_url}
+          target="_blank" rel="noopener noreferrer">查看公告原文件</a>
+      </p>
+      <div className="song-announcement-ack">
+        <button className="btn btn-primary" type="button" disabled={disabled} onClick={onAck}>
+          {busy ? "确认中…" : remaining > 0 ? `我已认真阅读公告（${remaining}s）` : "我已认真阅读公告"}
+        </button>
+        <span className="muted">
+          请在公告页停留 10 秒后再确认；确认后本学期不再重复弹出。
+        </span>
+      </div>
+    </section>
   );
 }
 

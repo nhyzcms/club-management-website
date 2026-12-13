@@ -17,6 +17,8 @@ from django.utils import timezone
 
 from events.modules.songrequest import report
 from events.modules.songrequest.models import SongSeason, SongWeek
+from events.modules.songrequest.timeutils import song_today
+
 
 
 class Command(BaseCommand):
@@ -38,7 +40,7 @@ class Command(BaseCommand):
                 raise CommandError("当前没有进行中的点歌学期；可用 --season-id 指定")
 
         if options.get("dry_run"):
-            today = timezone.localdate()
+            today = song_today()
             iso = today.isocalendar()
             weeks = (
                 SongWeek.objects.filter(season=season, report_sent_at__isnull=True)

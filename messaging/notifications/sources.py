@@ -164,6 +164,7 @@ class SongRequestSource(NotificationSource):
         Event("rejected", "审核未通过"),
         Event("played", "歌曲已播放"),
         Event("invalid", "播放链接失效"),
+        Event("correction", "状态更正"),
         Event("week_report", "本周入选名单"),
     )
     default_channels = ("site",)

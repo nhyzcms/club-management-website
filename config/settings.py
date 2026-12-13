@@ -130,15 +130,14 @@ DEBUG = _parse_debug(os.environ.get("DJANGO_DEBUG"))
 SITE_ENV = os.environ.get("SITE_ENV", "production").strip().lower() or "production"
 
 # 旧浏览器只读版的明文入口。HTTPS 页面继续用 legacy/views.py 里的固定 HTTPS
-# 地址；只有 request.is_secure() 为 False 时才换成这两个 HTTP 地址，避免 IE6
-# 从 HTTP 页面点“测试环境/返回生产”又跳回 TLS。
+# 地址；只有 request.is_secure() 为 False 时才把「返回生产」换成这个明文地址，
+# 避免 IE6 从 HTTP 页面点“返回生产”又跳回 TLS。
+# 测试入口没有对应的明文地址：测试环境自 2026-12 起只开 HTTPS（52603 复用生产
+# IP 证书）。生产 IP 带 HSTS，明文页面上挂 http://…:52604/ 会被浏览器升级成
+# https://…:52604/，而那个 vhost 只监听明文 → 400（线上实测）。
 LEGACY_HTTP_PRODUCTION_URL = (
     os.environ.get("LEGACY_HTTP_PRODUCTION_URL", "").strip()
     or "http://8.153.145.175/legacy/"
-)
-LEGACY_HTTP_TEST_URL = (
-    os.environ.get("LEGACY_HTTP_TEST_URL", "").strip()
-    or "http://8.153.145.175:52604/legacy/"
 )
 # 测试运行没有 .env 也要能起：仅测试期允许公开占位密钥（测试库每次清空）。
 SECRET_KEY = _secret_key(os.environ.get("SECRET_KEY"), debug=DEBUG or TESTING)

@@ -6,16 +6,20 @@
 from __future__ import annotations
 
 import io
+import mimetypes
 from datetime import datetime, timedelta
+from urllib.parse import quote
 
-from django.db import transaction
+from django.core.cache import cache
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
-from django.http import HttpResponse
+from django.http import FileResponse, HttpResponse
 from django.utils import timezone
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from rest_framework import status as http_status
+from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import SimpleRateThrottle
@@ -24,12 +28,19 @@ from rest_framework.views import APIView
 from accounts.models import is_verified
 from common import ai_openai
 
+from . import ai as ai_mod
+from . import announcements as announcement_mod
+from . import snapshots
+from .defaults import RULE_FIELDS, default_rule_values
 from . import draw as draw_mod
 from . import lifecycle, metadata as metadata_mod, report as report_mod, services
 from .models import (
     SongAIConfig,
+    SongAnnouncement,
+    SongAnnouncementAck,
     SongAuditLog,
     SongClass,
+    SongDayStop,
     SongDraw,
     SongGrade,
     SongRule,
@@ -40,15 +51,18 @@ from .models import (
 )
 from .links import LinkError, parse_song_url
 from .permissions import CanBroadcastSong, CanManageSong, CanReviewSong
+from .timeutils import song_today
 from .rules import rule_summary
 from .serializers import (
     AIConfigInput,
     AIConfigProbeInput,
+    AnnouncementUploadInput,
     ConfigInput,
     DrawActionInput,
     MetadataPreviewInput,
     ProfileInput,
     ReviewInput,
+    StudentProfileInput,
     SeasonActionInput,
     SubmissionInput,
 )
@@ -139,7 +153,7 @@ def _archived_guard(season) -> Response | None:
 
 def _season_summary(season) -> dict:
     submissions = SongSubmission.objects.filter(season=season)
-    classes = SongClass.objects.filter(grade__season=season)
+    classes = SongClass.objects.filter(grade__season=season, grade__active=True, active=True)
     return {
         **_season_payload(season),
         "is_active": season.status == SongSeason.STATUS_ACTIVE,
@@ -153,6 +167,23 @@ def _season_summary(season) -> dict:
                 draws__status=SongDraw.STATUS_PLAYED,
             ).distinct().count(),
         },
+    }
+
+
+_AI_HEADER_MASK = "••••"
+_AI_SECRET_HEADER_HINTS = ("authorization", "api-key", "api_key", "token", "secret", "cookie")
+
+
+def _is_secret_header(name: str) -> bool:
+    low = str(name or "").strip().lower()
+    return any(hint in low for hint in _AI_SECRET_HEADER_HINTS)
+
+
+def _mask_headers(headers) -> dict:
+    return {
+        str(key): (_AI_HEADER_MASK if _is_secret_header(key) else str(value))
+        for key, value in (headers or {}).items()
+        if str(key or "").strip()
     }
 
 
@@ -195,15 +226,22 @@ class _AIDraft:
         self.base_url = text("base_url", getattr(base, "base_url", ""))
         self.model = text("model", getattr(base, "model", ""))
         self.api_key = text("api_key", getattr(base, "api_key", ""))
+        base_headers = getattr(base, "extra_headers", None) or {}
         self.extra_headers = {
-            str(key).strip(): str(value)
+            str(key).strip(): (
+                str(value)
+                if str(value) != _AI_HEADER_MASK
+                else str(base_headers.get(str(key).strip(), ""))
+            )
             for key, value in headers.items()
             if str(key).strip()
         }
         self.timeout_seconds = number(
             "timeout_seconds", int, int(getattr(base, "timeout_seconds", 20) or 20), 5, 120,
         )
-        self.temperature = number("temperature", float, 0.0, 0.0, 2.0)
+        self.temperature = number(
+            "temperature", float, float(getattr(base, "temperature", 0) or 0), 0.0, 2.0,
+        )
         self.prompt_prefix = str(
             data.get("prompt_prefix")
             if data.get("prompt_prefix") is not None
@@ -239,18 +277,27 @@ def _ai_config_payload(cfg) -> dict:
             "temperature": 0.0,
             "prompt_prefix": "",
             "api_key_set": False,
+            "warnings": [],
+            "can_undo": snapshots.has_snapshot(snapshots.SongConfigSnapshot.KIND_AI),
         }
+    warnings = []
+    if ai_openai.is_opencode_base(cfg.base_url):
+        missing = ai_openai.missing_opencode_headers(cfg.extra_headers)
+        if missing:
+            warnings.append("OpenCode-GO 缺少请求头：" + "、".join(missing) + "（点「补全请求头」）")
     return {
         "configured": bool(cfg.base_url or cfg.model or cfg.api_key),
         "enabled": bool(cfg.enabled),
         "ready": cfg.ready,
         "base_url": cfg.base_url,
         "model": cfg.model,
-        "extra_headers": cfg.extra_headers or {},
+        "extra_headers": _mask_headers(cfg.extra_headers),
         "timeout_seconds": cfg.timeout_seconds,
         "temperature": float(cfg.temperature or 0),
         "prompt_prefix": cfg.prompt_prefix or "",
         "api_key_set": bool(cfg.api_key),
+        "warnings": warnings,
+        "can_undo": snapshots.has_snapshot(snapshots.SongConfigSnapshot.KIND_AI),
     }
 
 
@@ -269,19 +316,51 @@ def _season_payload(season) -> dict | None:
     }
 
 
-def _grades_payload(season) -> list[dict]:
+def _announcement_payload(announcement, *, acknowledged: bool = False) -> dict | None:
+    if announcement is None:
+        return None
+    return {
+        "id": announcement.pk,
+        "file_name": announcement.original_name,
+        "text": announcement.extracted_text,
+        "extract_note": announcement.extract_note,
+        "uploaded_at": announcement.uploaded_at.isoformat(),
+        "file_url": f"/events/song/announcement/file/?season={announcement.season_id}",
+        "acknowledged": bool(acknowledged),
+    }
+
+
+def _grades_payload(season, *, include_inactive: bool = False) -> list[dict]:
+    """年级 / 班级选项。
+
+    学生端（默认）只返回启用中的年级与班级；管理端带 ``include_inactive``
+    返回全部，供「已停用」区恢复。
+    """
     if season is None:
         return []
+    grades = season.grades.order_by("sort", "id")
+    if not include_inactive:
+        grades = grades.filter(active=True, classes__active=True).distinct()
     rows = []
-    for grade in season.grades.order_by("sort", "id").prefetch_related("classes"):
+    for grade in grades.prefetch_related("classes"):
+        classes = grade.classes.order_by("sort", "id")
+        if not include_inactive:
+            classes = classes.filter(active=True)
         rows.append({
+            "id": grade.pk,
             "key": grade.key,
             "label": grade.label,
             "sort": grade.sort,
             "round_no": grade.round_no,
+            "active": grade.active,
             "classes": [
-                {"name": klass.name, "sort": klass.sort}
-                for klass in grade.classes.order_by("sort", "id")
+                {
+                    "id": klass.pk,
+                    "name": klass.name,
+                    "sort": klass.sort,
+                    "active": klass.active,
+                }
+                for klass in classes
             ],
         })
     return rows
@@ -300,6 +379,7 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
         "ai_comment": sub.ai_comment,
         "review_note": sub.review_note,
         "created_at": sub.created_at.isoformat(),
+        "updated_at": sub.updated_at.isoformat(),
         "played_at": sub.played_at.isoformat() if sub.played_at else None,
         # 平台元数据交叉验证结果（学生端只看布尔；教师端能看到快照详情）。
         "metadata_verified": (sub.meta_snapshot or {}).get("status") == "matched",
@@ -318,12 +398,26 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
             "id": sub.student_id,
             "real_name": sub.student.real_name,
             "grade": sub.student.grade.label if sub.student.grade_id else "",
+            "grade_key": sub.student.grade.key if sub.student.grade_id else "",
             "class_name": sub.student.klass.name if sub.student.klass_id else "",
         }
         data["ai_verdict"] = sub.ai_verdict
         data["ai_confidence"] = sub.ai_confidence
         data["appeal_requested"] = sub.appeal_requested
         data["metadata"] = sub.meta_snapshot or {}
+        data["ai_retryable"] = bool(
+            sub.status == SongSubmission.STATUS_MANUAL_PENDING
+            and sub.ai_checked_at
+            and any(
+                marker in (sub.ai_comment or "")
+                for marker in ("AI 初审暂不可用", "AI 初审超时", "AI 初审异常", "未启用")
+            )
+        )
+        data["can_undo_review"] = sub.status in (
+            SongSubmission.STATUS_APPROVED,
+            SongSubmission.STATUS_REJECTED,
+        )
+        data["can_restore"] = sub.status == SongSubmission.STATUS_WITHDRAWN
     return data
 
 
@@ -340,6 +434,11 @@ def _draw_payload(draw: SongDraw, *, public: bool = False) -> dict:
         "status_label": draw.get_status_display(),  # type: ignore[attr-defined]
         "deferred_from": draw.deferred_from.isoformat() if draw.deferred_from else None,
         "note": draw.note,
+        "undo_action": (
+            "" if draw.status == SongDraw.STATUS_PLAYED
+            else (draw.undo_state or {}).get("action", "")
+        ),
+        "can_undo_played": draw.status == SongDraw.STATUS_PLAYED,
         "song": None,
     }
     if sub is not None:
@@ -379,9 +478,9 @@ def _rule_payload(season) -> dict | None:
     rule = SongRule.objects.filter(season=season).first()
     if rule is None:
         return {
-            "blocked_regions": [], "blocked_region_labels": [],
-            "allow_instrumental": True, "banned_song_count": 0,
-            "banned_ip_count": 0, "custom_prompt": "",
+            "blocked_languages": [], "blocked_language_labels": [],
+            "blocked_language_other": "", "allow_instrumental": True,
+            "banned_song_count": 0, "banned_ip_count": 0, "custom_prompt": "",
         }
     return rule_summary(rule)
 
@@ -393,7 +492,7 @@ class PortalView(APIView):
 
     def get(self, request):
         season = _season()
-        today = timezone.localdate()
+        today = song_today()
         is_authenticated = bool(request.user and request.user.is_authenticated)
         is_admin = bool(
             is_authenticated
@@ -411,11 +510,26 @@ class PortalView(APIView):
                 or request.user.has_perm("events.manage_songrequest")
             )
         )
+        cfg = SongAIConfig.load()
+        announcement = (
+            SongAnnouncement.objects.filter(season=season).first()
+            if season is not None else None
+        )
+        acknowledged = bool(
+            announcement is not None
+            and is_authenticated
+            and SongAnnouncementAck.objects.filter(
+                announcement=announcement, user=request.user,
+            ).exists()
+        )
         payload = {
             "authenticated": is_authenticated,
             "is_admin": is_admin,
             "can_broadcast": can_broadcast,
+            "ai_ready": bool(cfg and cfg.ready),
+            "user_id": request.user.pk if is_authenticated else None,
             "season": _season_payload(season),
+            "announcement": _announcement_payload(announcement, acknowledged=acknowledged),
             "grades": _grades_payload(season),
             "rule": _rule_payload(season),
             "me": None,
@@ -423,6 +537,14 @@ class PortalView(APIView):
             "today": [],
         }
         if season is not None:
+            # 页面访问顺带把超时卡住的 AI 投稿转人工；10 分钟一次，避免每次 GET 都扫表。
+            if season.status == SongSeason.STATUS_ACTIVE and cache.add(
+                "songrequest:ai_sweep", 1, 600,
+            ):
+                try:
+                    ai_mod.sweep_stuck(season)
+                except Exception:  # noqa: BLE001 —— 兜底不影响首屏
+                    pass
             try:
                 if season.start_date <= today <= season.end_date:
                     week = draw_mod.ensure_week(season, today)
@@ -493,6 +615,13 @@ class SubmissionListCreateView(APIView):
 
     permission_classes = [IsAuthenticated]
     throttle_classes = [SongSubmitThrottle]
+
+    def get_throttles(self):
+        # 限流只针对投稿尝试；GET「我的投稿」会被前端每 30 秒轮询，不能被
+        # 30/hour 误伤，否则活跃投稿 15 分钟后列表会被 429 清空。
+        if self.request.method == "POST":
+            return [throttle() for throttle in self.throttle_classes]
+        return []
 
     def get(self, request):
         season = _season()
@@ -572,25 +701,27 @@ class PlaylistView(APIView):
         season = _season()
         if season is None:
             return Response({"week": [], "today": []})
-        today = timezone.localdate()
+        today = song_today()
         if not (season.start_date <= today <= season.end_date):
             return Response({"week": [], "today": []})
-        week = draw_mod.ensure_week(season, today)
-        if season.is_running_on(today):
-            draw_mod.ensure_day(season, today)
-        return Response({
-            "week": [
+        try:
+            week = draw_mod.ensure_week(season, today)
+            if season.is_running_on(today):
+                draw_mod.ensure_day(season, today)
+            week_rows = [
                 _draw_payload(row, public=True)
                 for row in SongDraw.objects.filter(week=week)
                 .select_related("grade", "klass", "submission", "week")
                 .order_by("slot_index")
-            ],
-            "today": [
+            ]
+            today_rows = [
                 _draw_payload(row, public=True)
                 for row in SongDraw.objects.filter(week__season=season, scheduled_date=today)
                 .select_related("grade", "klass", "submission", "week").order_by("slot_index")
-            ],
-        })
+            ]
+        except Exception:  # noqa: BLE001 —— 公开歌单不因抽取异常 500
+            return Response({"week": [], "today": []})
+        return Response({"week": week_rows, "today": today_rows})
 
 
 class MetadataPreviewView(APIView):
@@ -670,44 +801,193 @@ class TrackIndexView(APIView):
 # 教师端
 # ---------------------------------------------------------------------------
 
+def _rule_values(rule) -> dict:
+    return {field: getattr(rule, field) for field in RULE_FIELDS}
+
+
+def _previous_season(exclude_pk=None):
+    """最近一个已有规则的学期；都没有规则时退回最近学期。"""
+    seasons = SongSeason.objects.all()
+    if exclude_pk:
+        seasons = seasons.exclude(pk=exclude_pk)
+    return (
+        seasons.filter(rule__isnull=False).order_by("-start_date", "-id").first()
+        or seasons.order_by("-start_date", "-id").first()
+    )
+
+
 class AdminConfigView(APIView):
     permission_classes = [CanManageSong]
 
+    def _ai_summary(self) -> dict:
+        ai = SongAIConfig.load()
+        return {
+            "configured": bool(ai and ai.base_url and ai.model),
+            "enabled": bool(ai and ai.ready),
+            "model": ai.model if ai else "",
+        }
+
     def _payload(self, season) -> dict:
         rule = SongRule.objects.filter(season=season).first() if season else None
-        ai = SongAIConfig.load()
+        announcement = (
+            SongAnnouncement.objects.filter(season=season).first()
+            if season else None
+        )
         return {
             "season": _season_payload(season),
             "writable": bool(season and season.status != SongSeason.STATUS_ARCHIVED),
-            "grades": _grades_payload(season),
-            "rule": {
-                "banned_ip_keywords": list(getattr(rule, "banned_ip_keywords", []) or []),
-                "banned_song_keys": list(getattr(rule, "banned_song_keys", []) or []),
-                "banned_artists": list(getattr(rule, "banned_artists", []) or []),
-                "banned_title_keywords": list(getattr(rule, "banned_title_keywords", []) or []),
-                "blocked_regions": list(getattr(rule, "blocked_regions", []) or []),
-                "allow_instrumental": bool(getattr(rule, "allow_instrumental", True)),
-                "custom_prompt": str(getattr(rule, "custom_prompt", "") or ""),
-            } if rule else None,
-            "ai": {
-                "configured": bool(ai and ai.base_url and ai.model),
-                "enabled": bool(ai and ai.ready),
-                "model": ai.model if ai else "",
-            },
+            "announcement": _announcement_payload(announcement),
+            "grades": _grades_payload(season, include_inactive=True),
+            "rule": _rule_values(rule) if rule else None,
+            "inherited_from": None,
+            "previous_structure": None,
+            "can_undo": bool(season and snapshots.has_snapshot("season", season)),
+            "ai": self._ai_summary(),
+        }
+
+    def _template_payload(self) -> dict:
+        """新建学期模板：继承最近一个学期已保存的准入规则（可覆盖）。"""
+        previous = _previous_season()
+        previous_rule = SongRule.objects.filter(season=previous).first() if previous else None
+        if previous_rule is not None:
+            rule = _rule_values(previous_rule)
+            inherited_from = {"id": previous.pk, "name": previous.name}
+        else:
+            rule = default_rule_values()
+            inherited_from = None
+        source = _season() or SongSeason.objects.order_by("-start_date", "-id").first()
+        previous_structure = None
+        if source is not None:
+            previous_structure = {
+                "season": {"id": source.pk, "name": source.name},
+                "grades": [
+                    {
+                        "key": grade.key,
+                        "label": grade.label,
+                        "sort": grade.sort,
+                        "classes": [
+                            klass.name
+                            for klass in grade.classes.order_by("sort", "id")
+                        ],
+                    }
+                    for grade in source.grades.order_by("sort", "id")
+                ],
+            }
+        return {
+            "season": None,
+            "writable": True,
+            "announcement": None,
+            "grades": [],
+            "rule": rule,
+            "inherited_from": inherited_from,
+            "previous_structure": previous_structure,
+            "ai": self._ai_summary(),
         }
 
     def get(self, request):
+        if request.query_params.get("template") in ("1", "true", "yes"):
+            return Response(self._template_payload())
         season, error = _selected_season(request)
         if error:
             return error
         return Response(self._payload(season))
+
+    def _sync_grades(self, season, grades_data) -> tuple[int, int, set[int], set[int]]:
+        """把提交的年级/班级同步为「启用」，未提交的置为停用。
+
+        年级按 ``id`` 优先匹配，班级也按 ``id`` 优先匹配；这样改年级键或
+        班级名时更新原行，不会把学生 / 历史投稿甩到已停用的旧行上。
+        旧客户端不传 id 时仍按 key / name 匹配。
+        """
+        existing = list(season.grades.all())
+        by_id = {grade.pk: grade for grade in existing}
+        by_key = {grade.key: grade for grade in existing}
+        seen_grade_ids: set[int] = set()
+        deactivated_grade_ids: set[int] = set()
+        deactivated_class_ids: set[int] = set()
+
+        for index, data in enumerate(grades_data):
+            grade = by_id.get(data.get("id")) if data.get("id") else None
+            if grade is None:
+                grade = by_key.get(data["key"])
+            if grade is None:
+                grade = SongGrade.objects.create(
+                    season=season, key=data["key"], label=data["label"],
+                    sort=data.get("sort", index), active=True,
+                )
+                by_id[grade.pk] = grade
+                by_key[grade.key] = grade
+            else:
+                if grade.key != data["key"]:
+                    if SongGrade.objects.filter(
+                        season=season, key=data["key"],
+                    ).exclude(pk=grade.pk).exists():
+                        raise ValueError(f"年级键「{data['key']}」已被占用")
+                    by_key.pop(grade.key, None)
+                    grade.key = data["key"]
+                    by_key[grade.key] = grade
+                grade.label = data["label"]
+                grade.sort = data.get("sort", index)
+                grade.active = True
+                grade.save(update_fields=["key", "label", "sort", "active"])
+
+            seen_grade_ids.add(grade.pk)
+            classes = list(grade.classes.all())
+            by_class_id = {klass.pk: klass for klass in classes}
+            by_class_name = {klass.name: klass for klass in classes}
+            desired_ids: set[int] = set()
+
+            for order, item in enumerate(data.get("classes", [])):
+                name = item["name"]
+                class_id = item.get("id")
+                klass = by_class_id.get(class_id) if class_id else None
+                if klass is None:
+                    klass = by_class_name.get(name)
+                if klass is None:
+                    klass = SongClass.objects.create(
+                        grade=grade, name=name, sort=order, active=True,
+                    )
+                    by_class_id[klass.pk] = klass
+                    by_class_name[klass.name] = klass
+                else:
+                    old_name = klass.name
+                    if old_name != name:
+                        if SongClass.objects.filter(
+                            grade=grade, name=name,
+                        ).exclude(pk=klass.pk).exists():
+                            raise ValueError(f"{grade.label} 的班级名称「{name}」已被占用")
+                        by_class_name.pop(old_name, None)
+                        klass.name = name
+                        by_class_name[name] = klass
+                    klass.sort = order
+                    klass.active = True
+                    klass.save(update_fields=["name", "sort", "active"])
+                desired_ids.add(klass.pk)
+
+            for klass in classes:
+                if klass.pk not in desired_ids and klass.active:
+                    klass.active = False
+                    klass.save(update_fields=["active"])
+                    deactivated_class_ids.add(klass.pk)
+
+        for grade in existing:
+            if grade.pk not in seen_grade_ids and grade.active:
+                grade.active = False
+                grade.save(update_fields=["active"])
+                deactivated_grade_ids.add(grade.pk)
+
+        return (
+            len(deactivated_grade_ids),
+            len(deactivated_class_ids),
+            deactivated_grade_ids,
+            deactivated_class_ids,
+        )
 
     def put(self, request):
         serializer = ConfigInput(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
         season_data = data["season"]
-        target_status = season_data.get("status") or SongSeason.STATUS_DRAFT
 
         season = None
         if season_data.get("id"):
@@ -718,7 +998,29 @@ class AdminConfigView(APIView):
             if blocked:
                 return blocked
 
+        # 更新已有学期时，未显式提交 status 就保持原状态，避免静默降级。
+        target_status = season_data.get("status") or (
+            season.status if season is not None else SongSeason.STATUS_DRAFT
+        )
+        is_new = season is None
+        if target_status == SongSeason.STATUS_ACTIVE:
+            if season is None:
+                return Response(
+                    {"detail": "请先保存为草稿并上传点歌公告，再启用新学期"},
+                    status=http_status.HTTP_400_BAD_REQUEST,
+                )
+            if (
+                season.status != SongSeason.STATUS_ACTIVE
+                and not SongAnnouncement.objects.filter(season=season).exists()
+            ):
+                return Response(
+                    {"detail": "请先上传点歌公告，再启用学期"},
+                    status=http_status.HTTP_400_BAD_REQUEST,
+                )
+
         with transaction.atomic():
+            if not is_new:
+                snapshots.snapshot_season(season, request.user)
             # 唯一约束要求：先把别的 active 归档，再把目标设为 active。
             if target_status == SongSeason.STATUS_ACTIVE:
                 SongSeason.objects.filter(status=SongSeason.STATUS_ACTIVE).exclude(
@@ -744,27 +1046,46 @@ class AdminConfigView(APIView):
                     "name", "start_date", "end_date", "run_weekdays", "status", "updated_at",
                 ])
 
-            for index, grade_data in enumerate(data["grades"]):
-                grade, _ = SongGrade.objects.update_or_create(
-                    season=season, key=grade_data["key"],
-                    defaults={
-                        "label": grade_data["label"],
-                        "sort": grade_data.get("sort", index),
-                    },
+            try:
+                (
+                    deactivated_grades,
+                    deactivated_classes,
+                    deactivated_grade_ids,
+                    deactivated_class_ids,
+                ) = self._sync_grades(season, data["grades"])
+            except ValueError as exc:
+                transaction.set_rollback(True)
+                return Response({"detail": str(exc)}, status=400)
+
+            # 停用班级 / 年级后，已排期或待排期的 draw 不能再指向停用对象。
+            # 统一交给 populate_draw：班级停用会回池换班，年级停用会释放歌曲
+            # 并置空缺；这样不会出现“配置里已删掉，广播台还在播”的情况。
+            affected_draws = (
+                SongDraw.objects.filter(week__season=season)
+                .filter(
+                    Q(grade_id__in=deactivated_grade_ids)
+                    | Q(klass_id__in=deactivated_class_ids)
                 )
-                for class_index, class_name in enumerate(grade_data.get("classes", [])):
-                    SongClass.objects.update_or_create(
-                        grade=grade, name=class_name,
-                        defaults={"sort": class_index},
-                    )
+                .exclude(status__in=[SongDraw.STATUS_PLAYED, SongDraw.STATUS_INVALID])
+                .select_related("grade", "klass", "submission", "week__season")
+            )
+            reassigned_draws = 0
+            for affected in affected_draws:
+                draw_mod.populate_draw(affected, season)
+                reassigned_draws += 1
 
             rule_data = data.get("rule") or {}
-            rule, _ = SongRule.objects.get_or_create(season=season)
-            for field in (
-                "banned_ip_keywords", "banned_song_keys", "banned_artists",
-                "banned_title_keywords", "blocked_regions", "allow_instrumental",
-                "custom_prompt",
-            ):
+            if is_new:
+                previous = _previous_season(exclude_pk=season.pk)
+                previous_rule = SongRule.objects.filter(season=previous).first() if previous else None
+                baseline = (
+                    _rule_values(previous_rule) if previous_rule is not None
+                    else default_rule_values()
+                )
+                rule = SongRule.objects.create(season=season, **baseline)
+            else:
+                rule = services.ensure_rule(season)
+            for field in RULE_FIELDS:
                 if field in rule_data:
                     setattr(rule, field, rule_data[field])
             rule.updated_by = request.user
@@ -777,10 +1098,127 @@ class AdminConfigView(APIView):
                 "name": season.name,
                 "status": season.status,
                 "grades": len(data["grades"]),
+                "deactivated_grades": deactivated_grades,
+                "deactivated_classes": deactivated_classes,
+                "reassigned_draws": reassigned_draws,
                 "run_weekdays": season.run_weekdays,
             },
         )
         return Response(self._payload(season))
+
+class AdminAnnouncementUploadView(APIView):
+    """上传 / 替换学期公告；启用学期前必须有一份。"""
+
+    permission_classes = [CanManageSong]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        serializer = AnnouncementUploadInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        season = SongSeason.objects.filter(pk=serializer.validated_data["season"]).first()
+        if season is None:
+            return Response({"detail": "学期不存在"}, status=404)
+        blocked = _archived_guard(season)
+        if blocked:
+            return blocked
+
+        file = serializer.validated_data["file"]
+        extension = announcement_mod.file_extension(file.name)
+        if extension not in announcement_mod.ALLOWED_EXTENSIONS:
+            return Response(
+                {"detail": "公告只支持 PDF、Word（.docx / .doc）文件"},
+                status=http_status.HTTP_400_BAD_REQUEST,
+            )
+        if int(getattr(file, "size", 0) or 0) > announcement_mod.MAX_BYTES:
+            return Response(
+                {"detail": "公告文件不能超过 20 MB"},
+                status=http_status.HTTP_400_BAD_REQUEST,
+            )
+
+        text, note = announcement_mod.extract_text(file, extension)
+        with transaction.atomic():
+            old = (
+                SongAnnouncement.objects.select_for_update()
+                .filter(season=season)
+                .first()
+            )
+            if old is not None:
+                old.delete()
+            announcement = SongAnnouncement.objects.create(
+                season=season,
+                file=file,
+                original_name=str(file.name)[:255],
+                extracted_text=text,
+                extract_note=note,
+                uploaded_by=request.user,
+            )
+        lifecycle.audit(
+            season, request.user, "announcement_upload",
+            target_type="announcement", target_id=announcement.pk,
+            detail={"file_name": announcement.original_name, "extract_note": note},
+        )
+        return Response({
+            "announcement": _announcement_payload(announcement),
+        }, status=http_status.HTTP_201_CREATED)
+
+
+class AnnouncementAckView(APIView):
+    """学生确认已认真阅读当前学期公告。"""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        blocked = _student_gate(request)
+        if blocked:
+            return blocked
+        season = _season()
+        if season is None:
+            return Response({"detail": "当前没有进行中的点歌学期"}, status=400)
+        announcement = SongAnnouncement.objects.filter(season=season).first()
+        if announcement is None:
+            return Response({"detail": "当前学期还没有公告"}, status=400)
+        SongAnnouncementAck.objects.get_or_create(
+            announcement=announcement, user=request.user,
+        )
+        return Response({"acknowledged": True})
+
+
+class AnnouncementFileView(APIView):
+    """公告原文件下载 / 内嵌预览；非进行中学期需要管理权限。"""
+
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        raw = request.query_params.get("season")
+        try:
+            season_id = int(raw) if raw else (_season().pk if _season() else 0)
+        except (TypeError, ValueError):
+            return Response({"detail": "学期参数不正确"}, status=400)
+        season = SongSeason.objects.filter(pk=season_id).first()
+        if season is None:
+            return Response({"detail": "学期不存在"}, status=404)
+        if season.status != SongSeason.STATUS_ACTIVE and not CanManageSong().has_permission(
+            request, self,
+        ):
+            return Response({"detail": "没有权限查看该学期公告"}, status=403)
+        announcement = SongAnnouncement.objects.filter(season=season).first()
+        if announcement is None:
+            return Response({"detail": "该学期还没有公告"}, status=404)
+        try:
+            response = FileResponse(
+                announcement.file.open("rb"),
+                content_type=(
+                    mimetypes.guess_type(announcement.original_name)[0]
+                    or "application/octet-stream"
+                ),
+            )
+        except FileNotFoundError:
+            return Response({"detail": "公告文件已丢失"}, status=404)
+        response["Content-Disposition"] = (
+            "inline; filename*=UTF-8''"
+            + quote(announcement.original_name or "announcement")
+        )
+        return response
 
 
 class AdminSeasonActionView(APIView):
@@ -799,6 +1237,22 @@ class AdminSeasonActionView(APIView):
             season = _season() or SongSeason.objects.order_by("-start_date", "-id").first()
             if season is None:
                 return Response({"detail": "当前没有学期"}, status=400)
+        if action == "unarchive":
+            # 超管 has_perm 恒为 True，作为兜底；日常可把该权限授给管理员。
+            if not request.user.has_perm("events.unarchive_songrequest"):
+                return Response(
+                    {"detail": "没有取消归档权限（events.unarchive_songrequest）"},
+                    status=403,
+                )
+            if season.status != SongSeason.STATUS_ARCHIVED:
+                return Response({"season": _season_payload(season)})
+            season.status = SongSeason.STATUS_DRAFT
+            season.save(update_fields=["status", "updated_at"])
+            lifecycle.audit(
+                season, request.user, "season_unarchive",
+                target_type="season", target_id=season.pk,
+            )
+            return Response({"season": _season_payload(season)})
         blocked = _archived_guard(season)
         if blocked and action == "archive":
             # 归档本身对已归档学期是幂等的：直接返回现状，不报错。
@@ -809,6 +1263,14 @@ class AdminSeasonActionView(APIView):
             season.status = SongSeason.STATUS_ARCHIVED
             season.save(update_fields=["status", "updated_at"])
         elif action == "activate":
+            if (
+                season.status != SongSeason.STATUS_ACTIVE
+                and not SongAnnouncement.objects.filter(season=season).exists()
+            ):
+                return Response(
+                    {"detail": "请先上传点歌公告，再启用学期"},
+                    status=http_status.HTTP_400_BAD_REQUEST,
+                )
             SongSeason.objects.exclude(pk=season.pk).filter(
                 status=SongSeason.STATUS_ACTIVE,
             ).update(status=SongSeason.STATUS_ARCHIVED)
@@ -831,19 +1293,10 @@ class AdminReviewQueueView(APIView):
             return error
         if season is None:
             return Response({"season": None, "results": [], "count": 0})
-        # 线程被杀 / 进程重启导致 ai_pending 卡住：超过 10 分钟转人工。
+        # 线程被杀 / 进程重启导致 ai_pending 卡住：超过 10 分钟转人工并通知审核人。
         # 已归档学期只读，不再改写它的状态。
         if season.status != SongSeason.STATUS_ARCHIVED:
-            cutoff = timezone.now() - timedelta(minutes=10)
-            SongSubmission.objects.filter(
-                season=season,
-                status=SongSubmission.STATUS_AI_PENDING,
-                created_at__lt=cutoff,
-            ).update(
-                status=SongSubmission.STATUS_MANUAL_PENDING,
-                ai_comment="AI 初审超时，已转人工审核",
-                ai_checked_at=timezone.now(),
-            )
+            ai_mod.sweep_stuck(season, actor=request.user)
         rows = (
             SongSubmission.objects.filter(
                 season=season, status=SongSubmission.STATUS_MANUAL_PENDING,
@@ -885,6 +1338,29 @@ class AdminReviewDecisionView(APIView):
         return Response({"submission": _submission_payload(submission, teacher=True)})
 
 
+class AdminReviewUndoView(APIView):
+    """撤销人工审核，回到待人工审核。"""
+
+    permission_classes = [CanReviewSong]
+
+    def post(self, request, pk: int):
+        submission = (
+            SongSubmission.objects.filter(pk=pk).select_related("season").first()
+        )
+        if submission is None:
+            return Response({"detail": "投稿不存在"}, status=404)
+        blocked = _archived_guard(submission.season)
+        if blocked:
+            return blocked
+        try:
+            submission = lifecycle.undo_review(pk, request.user)
+        except SongSubmission.DoesNotExist:
+            return Response({"detail": "投稿不存在"}, status=404)
+        except lifecycle.SongStateError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response({"submission": _submission_payload(submission, teacher=True)})
+
+
 class AdminPoolView(APIView):
     permission_classes = [CanReviewSong]
 
@@ -917,7 +1393,8 @@ class AdminWeekView(APIView):
             return error
         if season is None:
             return Response({"season": None, "week": None, "draws": [], "carry": []})
-        today = timezone.localdate()
+        today = song_today()
+        in_term = season.start_date <= today <= season.end_date
         if season.status != SongSeason.STATUS_ARCHIVED:
             try:
                 report_mod.finalize_finished_weeks(season, today=today)
@@ -936,8 +1413,8 @@ class AdminWeekView(APIView):
                 return Response({"detail": "周次参数不正确"}, status=400)
             if week is None:
                 return Response({"detail": "该周没有排期"}, status=404)
-        elif season.status == SongSeason.STATUS_ARCHIVED:
-            # 历史学期不按「今天」新建周计划，只展示最后一个已有周。
+        elif season.status == SongSeason.STATUS_ARCHIVED or not in_term:
+            # 历史 / 学期结束但未归档：不按「今天」新建周计划，只展示最后一个已有周。
             week = season.weeks.order_by("-iso_year", "-iso_week").first()
         else:
             week = draw_mod.ensure_week(season, today)
@@ -992,6 +1469,31 @@ class AdminRedrawView(APIView):
         return Response({"draw": _draw_payload(row)})
 
 
+class AdminRedrawUndoView(APIView):
+    """撤销教师重抽：新曲回待播池，原班 / 原曲恢复。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request, draw_id: int):
+        draw = (
+            SongDraw.objects.filter(pk=draw_id)
+            .select_related("week__season")
+            .first()
+        )
+        if draw is None:
+            return Response({"detail": "抽取记录不存在"}, status=404)
+        blocked = _archived_guard(draw.week.season)
+        if blocked:
+            return blocked
+        try:
+            row = draw_mod.undo_redraw(draw_id, request.user)
+        except SongDraw.DoesNotExist:
+            return Response({"detail": "抽取记录不存在"}, status=404)
+        except lifecycle.SongStateError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response({"draw": _draw_payload(row)})
+
+
 class AdminStatsView(APIView):
     permission_classes = [CanManageSong]
 
@@ -1004,7 +1506,7 @@ class AdminStatsView(APIView):
         submissions = SongSubmission.objects.filter(season=season)
         by_status = list(submissions.values("status").annotate(count=Count("id")).order_by())
         played = submissions.filter(status=SongSubmission.STATUS_PLAYED).count()
-        classes = SongClass.objects.filter(grade__season=season)
+        classes = SongClass.objects.filter(grade__season=season, grade__active=True, active=True)
         covered = classes.filter(draws__status=SongDraw.STATUS_PLAYED).distinct().count()
         return Response({
             "season": _season_payload(season),
@@ -1084,17 +1586,43 @@ class AdminAIConfigView(APIView):
         serializer = AIConfigInput(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        cfg = SongAIConfig.load() or SongAIConfig()
-        for field in (
-            "enabled", "base_url", "model", "extra_headers",
-            "timeout_seconds", "temperature", "prompt_prefix",
-        ):
-            if field in data:
-                setattr(cfg, field, data[field])
-        # 留空 = 保持原值；只有明确带新 key 才覆盖。
-        if data.get("api_key"):
-            cfg.api_key = data["api_key"]
-        cfg.save()
+        with transaction.atomic():
+            cfg = SongAIConfig.load()
+            if cfg is not None:
+                snapshots.snapshot_ai(request.user)
+            cfg = cfg or SongAIConfig()
+
+            def apply_fields(target: SongAIConfig) -> None:
+                for field in (
+                    "enabled", "base_url", "model", "extra_headers",
+                    "timeout_seconds", "temperature", "prompt_prefix",
+                ):
+                    if field in data:
+                        value = data[field]
+                        if field == "extra_headers":
+                            existing = target.extra_headers or {}
+                            value = {
+                                key: (
+                                    existing.get(key, "")
+                                    if str(item) == _AI_HEADER_MASK
+                                    else str(item)
+                                )
+                                for key, item in value.items()
+                                if str(key or "").strip()
+                            }
+                        setattr(target, field, value)
+                # 留空 = 保持原值；只有明确带新 key 才覆盖。
+                if data.get("api_key"):
+                    target.api_key = data["api_key"]
+                target.save()
+
+            try:
+                with transaction.atomic():
+                    apply_fields(cfg)
+            except IntegrityError:
+                # 并发首次保存：另一请求先插入，重取单例行后再写。
+                cfg = SongAIConfig.load() or SongAIConfig()
+                apply_fields(cfg)
         lifecycle.audit(
             _season(), request.user, "ai_config_update",
             target_type="ai_config",
@@ -1106,6 +1634,41 @@ class AdminAIConfigView(APIView):
                 "api_key_changed": bool(data.get("api_key")),
             },
         )
+        return Response(_ai_config_payload(cfg))
+
+
+class AdminConfigUndoView(APIView):
+    """撤销当前学期上一次配置保存。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        blocked = _archived_guard(season)
+        if blocked:
+            return blocked
+        snapshot = snapshots.latest_snapshot(snapshots.SongConfigSnapshot.KIND_SEASON, season)
+        if snapshot is None:
+            return Response({"detail": "没有可撤销的配置保存"}, status=400)
+        try:
+            season = snapshots.restore_season(snapshot, request.user)
+        except (ValueError, lifecycle.SongStateError) as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response({"season": _season_payload(season), "restored": True})
+
+
+class AdminAIUndoView(APIView):
+    """撤销上一次 AI 配置保存。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request):
+        snapshot = snapshots.latest_snapshot(snapshots.SongConfigSnapshot.KIND_AI)
+        if snapshot is None:
+            return Response({"detail": "没有可撤销的 AI 配置保存"}, status=400)
+        cfg = snapshots.restore_ai(snapshot, request.user)
         return Response(_ai_config_payload(cfg))
 
 
@@ -1151,6 +1714,59 @@ class AdminAIModelsView(APIView):
         return Response({"ok": True, "models": models})
 
 
+class AdminAISubmissionRetryView(APIView):
+    """AI 修好后，把「AI 不可用 / 超时」转人工的投稿重新送 AI 初审。"""
+
+    permission_classes = [CanReviewSong]
+
+    def post(self, request, pk: int):
+        cfg = SongAIConfig.load()
+        if cfg is None or not cfg.ready:
+            return Response(
+                {"detail": "AI 尚未启用或配置不完整，请先到「AI 审核」页保存并测试连接"},
+                status=400,
+            )
+        submission = (
+            SongSubmission.objects.filter(pk=pk).select_related("season").first()
+        )
+        if submission is None:
+            return Response({"detail": "投稿不存在"}, status=404)
+        blocked = _archived_guard(submission.season)
+        if blocked:
+            return blocked
+        if submission.status != SongSubmission.STATUS_MANUAL_PENDING:
+            return Response(
+                {"detail": "只有「待人工审核」的投稿可以重试 AI 初审"},
+                status=400,
+            )
+        with transaction.atomic():
+            locked = (
+                SongSubmission.objects.select_for_update()
+                .select_related("season")
+                .get(pk=pk)
+            )
+            if locked.status != SongSubmission.STATUS_MANUAL_PENDING:
+                return Response(
+                    {"detail": "投稿状态已变化，请刷新后再试"},
+                    status=400,
+                )
+            locked.status = SongSubmission.STATUS_AI_PENDING
+            locked.ai_verdict = {}
+            locked.ai_comment = ""
+            locked.ai_confidence = None
+            locked.ai_checked_at = None
+            locked.save(update_fields=[
+                "status", "ai_verdict", "ai_comment", "ai_confidence",
+                "ai_checked_at", "updated_at",
+            ])
+            lifecycle.audit(
+                locked.season, request.user, "ai_retry",
+                target_type="submission", target_id=locked.pk,
+            )
+        transaction.on_commit(lambda: ai_mod.queue_review(pk))
+        return Response({"submission": _submission_payload(locked, teacher=True)})
+
+
 def _admin_submission_queryset(request, season):
     """管理端投稿检索：状态 / 年级键 / 班级名 / 关键词（歌名、歌手、学生）。"""
     qs = SongSubmission.objects.filter(season=season).select_related(
@@ -1188,6 +1804,105 @@ def _page_params(request, *, default_size=30):
     return page, min(100, max(10, size))
 
 
+class AdminStudentProfileView(APIView):
+    """管理端更正学生姓名 / 年级 / 班级；可解锁让本人重新登记。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request, pk: int):
+        student = (
+            SongStudent.objects.filter(pk=pk)
+            .select_related("season", "grade", "klass", "user")
+            .first()
+        )
+        if student is None:
+            return Response({"detail": "学生档案不存在"}, status=404)
+        blocked = _archived_guard(student.season)
+        if blocked:
+            return blocked
+        serializer = StudentProfileInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        grade = None
+        klass = None
+        if data.get("grade_key"):
+            grade = SongGrade.objects.filter(
+                season=student.season, key=data["grade_key"], active=True,
+            ).first()
+            if grade is None:
+                return Response({"detail": "年级不存在或已停用"}, status=400)
+            klass = SongClass.objects.filter(
+                grade=grade, name=data["class_name"], active=True,
+            ).first()
+            if klass is None:
+                return Response({"detail": "班级不存在或已停用"}, status=400)
+        if not data.get("real_name") and grade is None and not data.get("unlock"):
+            return Response({"detail": "没有要修改的内容"}, status=400)
+        student = services.update_student_profile(
+            student,
+            real_name=data.get("real_name", ""),
+            grade=grade,
+            klass=klass,
+            unlock=bool(data.get("unlock")),
+            actor=request.user,
+        )
+        return Response({"student": {
+            "id": student.pk,
+            "real_name": student.real_name,
+            "grade": student.grade.label if student.grade_id else "",
+            "grade_key": student.grade.key if student.grade_id else "",
+            "class_name": student.klass.name if student.klass_id else "",
+            "class_locked": student.class_locked_at is not None,
+        }})
+
+
+class AdminStudentRefundView(APIView):
+    """管理端退还 1 次提交次数。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request, pk: int):
+        student = (
+            SongStudent.objects.filter(pk=pk)
+            .select_related("season", "user")
+            .first()
+        )
+        if student is None:
+            return Response({"detail": "学生档案不存在"}, status=404)
+        blocked = _archived_guard(student.season)
+        if blocked:
+            return blocked
+        student = services.refund_submission_quota(student, request.user)
+        return Response({"student": {
+            "id": student.pk,
+            "submit_count": student.submit_count,
+            "day_submit_count": student.day_submit_count,
+        }})
+
+
+class AdminSubmissionRestoreView(APIView):
+    """恢复学生已撤回的投稿：回到待播池 / 待人工审核，不恢复原排期。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request, pk: int):
+        submission = (
+            SongSubmission.objects.filter(pk=pk).select_related("season").first()
+        )
+        if submission is None:
+            return Response({"detail": "投稿不存在"}, status=404)
+        blocked = _archived_guard(submission.season)
+        if blocked:
+            return blocked
+        try:
+            submission = lifecycle.restore_withdrawn(pk, request.user)
+        except SongSubmission.DoesNotExist:
+            return Response({"detail": "投稿不存在"}, status=404)
+        except lifecycle.SongStateError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response({"submission": _submission_payload(submission, teacher=True)})
+
+
 class AdminSubmissionListView(APIView):
     permission_classes = [CanManageSong]
 
@@ -1215,6 +1930,7 @@ class AdminSubmissionListView(APIView):
 _AUDIT_ACTION_LABELS = {
     "ai_review": "AI 初审",
     "ai_fallback": "AI 转人工",
+    "ai_retry": "重试 AI 初审",
     "approve": "人工通过",
     "reject": "人工驳回",
     "appeal": "申请复核",
@@ -1222,10 +1938,21 @@ _AUDIT_ACTION_LABELS = {
     "played": "标记已播放",
     "invalid": "标记链接失效",
     "stop": "当日停跑",
+    "resume": "恢复今日播放",
+    "undo_played": "撤销播放",
+    "undo_invalid": "撤销链接失效",
+    "undo_redraw": "撤销重抽",
+    "undo_review": "撤销审核",
+    "student_profile": "更正学生资料",
+    "quota_refund": "退还提交次数",
+    "restore_withdrawn": "恢复撤回投稿",
+    "config_restore": "恢复配置快照",
     "redraw": "重抽",
     "season_activate": "启用学期",
     "season_archive": "归档学期",
+    "season_unarchive": "取消归档",
     "season_config_update": "保存学期配置",
+    "announcement_upload": "上传点歌公告",
     "ai_config_update": "保存 AI 配置",
     "ai_test": "测试 AI 连接",
     "export_submissions": "导出投稿 Excel",
@@ -1434,13 +2161,15 @@ class BroadcastTodayView(APIView):
     def get(self, request):
         season = _season()
         if season is None:
-            return Response({"season": None, "draws": []})
-        today = timezone.localdate()
+            return Response({"season": None, "draws": [], "stopped": False})
+        today = song_today()
         rows = draw_mod.ensure_day(season, today)
+        stopped = SongDayStop.objects.filter(season=season, date=today).exists()
         return Response({
             "season": _season_payload(season),
             "date": today.isoformat(),
             "running": season.is_running_on(today),
+            "stopped": stopped,
             "draws": [_draw_payload(row) for row in rows],
         })
 
@@ -1452,6 +2181,22 @@ class BroadcastDrawActionView(APIView):
         serializer = DrawActionInput(data=request.data)
         serializer.is_valid(raise_exception=True)
         action = serializer.validated_data["action"]
+        draw = (
+            SongDraw.objects.filter(pk=draw_id)
+            .select_related("week__season")
+            .first()
+        )
+        if draw is None:
+            return Response({"detail": "抽取记录不存在"}, status=404)
+        blocked = _archived_guard(draw.week.season)
+        if blocked:
+            return blocked
+        active = _season()
+        if active is None or draw.week.season_id != active.pk:
+            return Response(
+                {"detail": "只能操作当前进行中的学期"},
+                status=http_status.HTTP_400_BAD_REQUEST,
+            )
         try:
             if action == "played":
                 row = lifecycle.mark_played(draw_id, request.user)
@@ -1466,6 +2211,36 @@ class BroadcastDrawActionView(APIView):
         return Response({"draw": _draw_payload(row)})
 
 
+class BroadcastDrawUndoView(APIView):
+    """撤销广播台误操作：已播放 / 链接失效。"""
+
+    permission_classes = [CanBroadcastSong]
+
+    def post(self, request, draw_id: int, action: str):
+        draw = (
+            SongDraw.objects.filter(pk=draw_id)
+            .select_related("week__season")
+            .first()
+        )
+        if draw is None:
+            return Response({"detail": "抽取记录不存在"}, status=404)
+        blocked = _archived_guard(draw.week.season)
+        if blocked:
+            return blocked
+        try:
+            if action == "played":
+                row = lifecycle.undo_played(draw_id, request.user)
+            elif action == "invalid":
+                row = lifecycle.undo_invalid(draw_id, request.user)
+            else:
+                return Response({"detail": "未知的撤销动作"}, status=400)
+        except SongDraw.DoesNotExist:
+            return Response({"detail": "抽取记录不存在"}, status=404)
+        except lifecycle.SongStateError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response({"draw": _draw_payload(row)})
+
+
 class BroadcastStopView(APIView):
     permission_classes = [CanBroadcastSong]
 
@@ -1473,5 +2248,18 @@ class BroadcastStopView(APIView):
         season = _season()
         if season is None:
             return Response({"detail": "当前没有进行中的学期"}, status=400)
-        count = lifecycle.stop_day(season, timezone.localdate(), request.user)
-        return Response({"count": count})
+        count = lifecycle.stop_day(season, song_today(), request.user)
+        return Response({"count": count, "stopped": True})
+
+
+class BroadcastResumeView(APIView):
+    """本日继续播放：删除停跑记录并重新排期（误点「今日停跑」的补偿）。"""
+
+    permission_classes = [CanBroadcastSong]
+
+    def post(self, request):
+        season = _season()
+        if season is None:
+            return Response({"detail": "当前没有进行中的学期"}, status=400)
+        count = lifecycle.resume_day(season, song_today(), request.user)
+        return Response({"count": count, "stopped": False})

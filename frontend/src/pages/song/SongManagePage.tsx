@@ -46,10 +46,24 @@ const WEEKDAYS = [
   { value: 7, label: "周日" },
 ];
 
+interface ClassDraft {
+  id?: number;
+  name: string;
+}
+
 interface GradeDraft {
+  id?: number;
   key: string;
   label: string;
-  classesText: string;
+  classes: ClassDraft[];
+  inactiveClasses: ClassDraft[];
+}
+
+interface InactiveGrade {
+  id?: number;
+  key: string;
+  label: string;
+  classes: ClassDraft[];
 }
 
 interface SeasonDraft {
@@ -75,7 +89,8 @@ const EMPTY_RULE = {
   banned_song_keys: "",
   banned_artists: "",
   banned_title_keywords: "",
-  blocked_regions: [] as string[],
+  blocked_languages: [] as string[],
+  blocked_language_other: "",
   allow_instrumental: true,
   custom_prompt: "",
 };
@@ -125,7 +140,12 @@ export default function SongManagePage() {
   const writable = !selectedSeason || selectedSeason.writable;
 
   const [config, setConfig] = useState<SongConfig | null>(null);
+  const [announcementFile, setAnnouncementFile] = useState<File | null>(null);
+  const [uploadingAnnouncement, setUploadingAnnouncement] = useState(false);
   const [queue, setQueue] = useState<SongSubmission[]>([]);
+  const [recentDecisions, setRecentDecisions] = useState<
+    { id: number; title: string; artist: string; action: "approve" | "reject" }[]
+  >([]);
   const [reviewWritable, setReviewWritable] = useState(true);
   const [pool, setPool] = useState<SongSubmission[]>([]);
   const [week, setWeek] = useState<{ draws: SongDraw[]; carry: SongDraw[] }>({ draws: [], carry: [] });
@@ -137,12 +157,18 @@ export default function SongManagePage() {
   const [reportWeeks, setReportWeeks] = useState<
     { iso_year: number; iso_week: number; label: string; reported: boolean }[]
   >([]);
+  const weekGradeLabels = (weekInfo?.grade_order || [])
+    .map((id) => config?.grades.find((grade) => grade.id === id)?.label || "")
+    .filter(Boolean);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
   const [season, setSeason] = useState<SeasonDraft>(EMPTY_SEASON);
   const [grades, setGrades] = useState<GradeDraft[]>([]);
+  const [inactiveGrades, setInactiveGrades] = useState<InactiveGrade[]>([]);
+  const [inheritedFrom, setInheritedFrom] = useState<{ id: number; name: string } | null>(null);
+  const [canUnarchive, setCanUnarchive] = useState(false);
   const [rule, setRule] = useState({ ...EMPTY_RULE });
   const [rejectNotes, setRejectNotes] = useState<Record<number, string>>({});
 
@@ -166,16 +192,33 @@ export default function SongManagePage() {
     } else {
       setSeason(EMPTY_SEASON);
     }
-    setGrades(data.grades.map((g) => ({
-      key: g.key, label: g.label, classesText: g.classes.map((c) => c.name).join("、"),
+    const allGrades = data.grades || [];
+    setGrades(allGrades.filter((g) => g.active !== false).map((g) => ({
+      id: g.id,
+      key: g.key,
+      label: g.label,
+      classes: g.classes
+        .filter((c) => c.active !== false)
+        .map((c) => ({ id: c.id, name: c.name })),
+      inactiveClasses: g.classes
+        .filter((c) => c.active === false)
+        .map((c) => ({ id: c.id, name: c.name })),
     })));
+    setInactiveGrades(allGrades.filter((g) => g.active === false).map((g) => ({
+      id: g.id,
+      key: g.key,
+      label: g.label,
+      classes: g.classes.map((c) => ({ id: c.id, name: c.name })),
+    })));
+    setInheritedFrom(data.inherited_from ?? null);
     if (data.rule) {
       setRule({
         banned_ip_keywords: data.rule.banned_ip_keywords.join("\n"),
         banned_song_keys: data.rule.banned_song_keys.join("\n"),
         banned_artists: data.rule.banned_artists.join("\n"),
         banned_title_keywords: data.rule.banned_title_keywords.join("\n"),
-        blocked_regions: data.rule.blocked_regions,
+        blocked_languages: data.rule.blocked_languages,
+        blocked_language_other: data.rule.blocked_language_other,
         allow_instrumental: data.rule.allow_instrumental,
         custom_prompt: data.rule.custom_prompt,
       });
@@ -199,6 +242,7 @@ export default function SongManagePage() {
       const perms = me?.user?.permissions || me?.permissions || {};
       const manage = Boolean(perms.can_manage_songrequest);
       const review = Boolean(perms.can_review_songrequest);
+      setCanUnarchive(Boolean(perms.can_unarchive_songrequest));
       setCanManage(manage);
       setAllowed(Boolean(manage || review));
       if (review && !manage) setTab("review");
@@ -209,16 +253,14 @@ export default function SongManagePage() {
   }, [loadSeasons, showError]);
 
   const loadConfig = useCallback(async (id: number | null) => {
-    if (!id || id <= 0) {
-      applyConfig({
-        season: null, writable: true, grades: [], rule: null,
-        ai: { configured: false, enabled: false, model: "" },
-      });
-      return;
-    }
     setLoading(true);
     try {
-      applyConfig(await songApi.adminConfig(id));
+      if (!id || id <= 0) {
+        // 新建学期：继承最近一个学期已保存的准入规则（可修改）。
+        applyConfig(await songApi.adminConfigTemplate());
+      } else {
+        applyConfig(await songApi.adminConfig(id));
+      }
     } catch (err) {
       showError(errMessage(err));
     } finally {
@@ -280,8 +322,73 @@ export default function SongManagePage() {
     }
   }
 
+  async function uploadAnnouncement() {
+    if (!seasonId || !announcementFile) return;
+    setUploadingAnnouncement(true);
+    setError("");
+    setNotice("");
+    try {
+      await songApi.uploadAnnouncement(seasonId, announcementFile);
+      setAnnouncementFile(null);
+      await loadConfig(seasonId);
+      setNotice("公告已上传；学生需要重新阅读并确认。");
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setUploadingAnnouncement(false);
+    }
+  }
+
   async function saveConfig(e: FormEvent) {
     e.preventDefault();
+    const otherActive = seasons.find((item) => item.is_active && item.id !== seasonId);
+    if (
+      season.status === "active"
+      && otherActive
+      && !window.confirm(`保存后《${otherActive.name}》会自动归档，确定？`)
+    ) {
+      return;
+    }
+    const activePayload = grades
+      .filter((g) => g.key.trim() && g.label.trim())
+      .map((g, index) => ({
+        ...(g.id ? { id: g.id } : {}),
+        key: g.key.trim(),
+        label: g.label.trim(),
+        sort: index,
+        classes: g.classes
+          .filter((klass) => klass.name.trim())
+          .map((klass) => ({
+            ...(klass.id ? { id: klass.id } : {}),
+            name: klass.name.trim(),
+          })),
+      }));
+    const payloadKeys = new Set(activePayload.map((g) => g.key));
+    const payloadIds = new Set(activePayload.map((g) => g.id).filter(Boolean));
+    const originalGrades = config?.grades || [];
+    const removedGrades = originalGrades.filter(
+      (g) => g.active !== false && !payloadKeys.has(g.key) && !payloadIds.has(g.id),
+    );
+    let removedClasses = 0;
+    originalGrades.forEach((g) => {
+      if (g.active === false) return;
+      const draft = activePayload.find(
+        (item) => (item.id && item.id === g.id) || item.key === g.key,
+      );
+      if (!draft) return;
+      const names = new Set(draft.classes.map((klass) => klass.name));
+      g.classes.forEach((klass) => {
+        if (klass.active !== false && !names.has(klass.name)) removedClasses += 1;
+      });
+    });
+    if (
+      (removedGrades.length > 0 || removedClasses > 0)
+      && !window.confirm(
+        `保存后 ${removedGrades.length} 个年级、${removedClasses} 个班级将停用（历史投稿与排期保留）。确定？`,
+      )
+    ) {
+      return;
+    }
     setLoading(true);
     setError("");
     setNotice("");
@@ -295,18 +402,14 @@ export default function SongManagePage() {
           run_weekdays: season.run_weekdays,
           status: season.status,
         },
-        grades: grades
-          .filter((g) => g.key.trim() && g.label.trim())
-          .map((g, index) => ({
-            key: g.key.trim(), label: g.label.trim(), sort: index,
-            classes: g.classesText.split(/[、,，\s]+/).map((x) => x.trim()).filter(Boolean),
-          })),
+        grades: activePayload,
         rule: {
           banned_ip_keywords: lines(rule.banned_ip_keywords),
           banned_song_keys: lines(rule.banned_song_keys),
           banned_artists: lines(rule.banned_artists),
           banned_title_keywords: lines(rule.banned_title_keywords),
-          blocked_regions: rule.blocked_regions,
+          blocked_languages: rule.blocked_languages,
+          blocked_language_other: rule.blocked_language_other,
           allow_instrumental: rule.allow_instrumental,
           custom_prompt: rule.custom_prompt,
         },
@@ -324,11 +427,34 @@ export default function SongManagePage() {
     }
   }
 
-  async function changeSeason(action: "activate" | "archive") {
+  async function undoConfig() {
     if (!seasonId) return;
+    if (!window.confirm("撤销上一次配置保存？会恢复保存前的年级 / 班级启用状态和准入规则。")) return;
+    setLoading(true);
+    setError("");
+    setNotice("");
+    try {
+      await songApi.undoConfig(seasonId);
+      await loadConfig(seasonId);
+      await loadSeasons(seasonId);
+      setNotice("已撤销上一次配置保存。");
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function changeSeason(action: "activate" | "archive" | "unarchive") {
+    if (!seasonId) return;
+    const otherActive = seasons.find((item) => item.is_active && item.id !== seasonId);
     const message = action === "archive"
       ? "归档后该学期只能查看、不能再修改，确定归档？"
-      : "启用后其他「进行中」的学期会自动归档，确定启用？";
+      : action === "unarchive"
+        ? "取消归档后该学期回到草稿，可重新编辑，确定？"
+        : otherActive
+          ? `启用后《${otherActive.name}》会自动归档，确定启用？`
+          : "启用该学期？";
     if (!window.confirm(message)) return;
     setLoading(true);
     setError("");
@@ -336,12 +462,65 @@ export default function SongManagePage() {
       await songApi.adminSeason(action, seasonId);
       await loadSeasons(seasonId);
       await loadConfig(seasonId);
-      setNotice(action === "archive" ? "学期已归档。" : "学期已启用。");
+      setNotice(
+        action === "archive"
+          ? "学期已归档。"
+          : action === "unarchive"
+            ? "已取消归档，学期回到草稿。"
+            : "学期已启用。",
+      );
     } catch (err) {
       setError(errMessage(err));
     } finally {
       setLoading(false);
     }
+  }
+
+  function copyStructure() {
+    const structure = config?.previous_structure;
+    if (!structure) return;
+    if (
+      grades.length > 0
+      && !window.confirm(`将用《${structure.season.name}》的年级班级替换当前列表，确定？`)
+    ) {
+      return;
+    }
+    setGrades(structure.grades.map((grade) => ({
+      key: grade.key,
+      label: grade.label,
+      classes: grade.classes.map((name) => ({ name })),
+      inactiveClasses: [],
+    })));
+    setInactiveGrades([]);
+    setNotice(`已复制《${structure.season.name}》的年级班级结构。`);
+  }
+
+  function restoreGrade(key: string) {
+    const target = inactiveGrades.find((grade) => grade.key === key);
+    if (!target) return;
+    setGrades((prev) => [
+      ...prev,
+      {
+        id: target.id,
+        key: target.key,
+        label: target.label,
+        classes: target.classes.map((klass) => ({ ...klass })),
+        inactiveClasses: [],
+      },
+    ]);
+    setInactiveGrades((prev) => prev.filter((grade) => grade.key !== key));
+  }
+
+  function restoreClass(gradeKey: string, name: string) {
+    setGrades((prev) => prev.map((grade) => {
+      if (grade.key !== gradeKey) return grade;
+      const target = grade.inactiveClasses.find((klass) => klass.name === name);
+      return {
+        ...grade,
+        classes: [...grade.classes, target ? { ...target } : { name }],
+        inactiveClasses: grade.inactiveClasses.filter((item) => item.name !== name),
+      };
+    }));
   }
 
   async function decide(id: number, action: "approve" | "reject") {
@@ -354,8 +533,63 @@ export default function SongManagePage() {
     setError("");
     try {
       await songApi.review(id, action, note);
+      const target = queue.find((item) => item.id === id);
+      if (target) {
+        setRecentDecisions((prev) => [
+          { id, title: target.title, artist: target.artist, action },
+          ...prev.filter((item) => item.id !== id),
+        ].slice(0, 3));
+      }
       setRejectNotes((prev) => ({ ...prev, [id]: "" }));
       await loadTab("review", seasonId);
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function retryAI(id: number) {
+    setLoading(true);
+    setError("");
+    setNotice("");
+    try {
+      await songApi.aiRetry(id);
+      setNotice("已重新提交 AI 初审，结果会回到审核队列。");
+      await loadTab("review", seasonId);
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function undoDecision(id: number) {
+    if (!window.confirm("撤销这次审核？投稿会回到待人工审核。")) return;
+    setLoading(true);
+    setError("");
+    setNotice("");
+    try {
+      await songApi.undoReview(id);
+      setRecentDecisions((prev) => prev.filter((item) => item.id !== id));
+      setNotice("已撤销审核，投稿回到待人工审核。");
+      await loadTab("review", seasonId);
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function undoRedraw(id: number) {
+    if (!window.confirm("撤销重抽？新曲会回到待播池，原班 / 原曲恢复。")) return;
+    setLoading(true);
+    setError("");
+    setNotice("");
+    try {
+      await songApi.undoRedraw(id);
+      setNotice("已撤销重抽。");
+      await loadTab("week", seasonId);
     } catch (err) {
       setError(errMessage(err));
     } finally {
@@ -500,9 +734,22 @@ export default function SongManagePage() {
                       <button className="btn btn-ghost btn-sm" type="button"
                         onClick={() => void changeSeason("archive")}>归档学期</button>
                     )}
+                    {selectedSeason.status === "archived" && canUnarchive && (
+                      <button className="btn btn-secondary btn-sm" type="button"
+                        onClick={() => void changeSeason("unarchive")}>取消归档</button>
+                    )}
+                    {config?.can_undo && (
+                      <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
+                        onClick={() => void undoConfig()}>撤销上次保存</button>
+                    )}
                   </div>
                 )}
               </div>
+              {!seasonId && inheritedFrom && (
+                <p className="song-alert song-alert-ok">
+                  已从《{inheritedFrom.name}》继承准入规则，可修改；年级 / 班级不会自动继承，可用下方「复制上学期年级班级」按需复制。
+                </p>
+              )}
               {!writable && (
                 <p className="song-alert song-alert-warn">
                   该学期已归档，只能查看；如需修改请先在顶部切换到草稿 / 进行中的学期。
@@ -554,44 +801,153 @@ export default function SongManagePage() {
                   </div>
                 </div>
 
+                <h3>点歌公告</h3>
+                <div className="song-announcement-admin">
+                  {config?.announcement ? (
+                    <p className="muted">
+                      已上传：<a href={config.announcement.file_url} target="_blank" rel="noreferrer">
+                        {config.announcement.file_name}
+                      </a>
+                      {" · "}
+                      {config.announcement.uploaded_at.slice(0, 16).replace("T", " ")}
+                      {config.announcement.extract_note && (
+                        <span className="song-hint-error"> · {config.announcement.extract_note}</span>
+                      )}
+                    </p>
+                  ) : (
+                    <p className="muted">尚未上传公告。启用学期前必须上传 PDF / Word 公告。</p>
+                  )}
+                  <div className="song-announcement-upload">
+                    <input
+                      type="file"
+                      className="input"
+                      accept=".pdf,.docx,.doc,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword"
+                      disabled={!seasonId || uploadingAnnouncement}
+                      onChange={(event) => setAnnouncementFile(event.target.files?.[0] || null)}
+                    />
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      type="button"
+                      disabled={!seasonId || !announcementFile || uploadingAnnouncement}
+                      onClick={() => void uploadAnnouncement()}
+                    >
+                      {uploadingAnnouncement ? "上传中…" : config?.announcement ? "替换公告" : "上传公告"}
+                    </button>
+                  </div>
+                  <p className="muted">
+                    {!seasonId
+                      ? "先保存草稿，拿到学期 ID 后即可上传公告。"
+                      : "支持 PDF / Word；替换后学生需要重新阅读并确认。"}
+                  </p>
+                </div>
+
                 <h3>年级与班级</h3>
-                <p className="muted">班级用「、」或逗号分隔；已存在的班级不会被删除，避免破坏历史投稿。</p>
+                <p className="muted">
+                  每个班级一行。移除年级 / 班级 = 停用，历史投稿与排期保留，可在下方恢复；
+                  改年级键或班级名会更新原记录，不会把学生甩到停用旧行。
+                </p>
+                {!seasonId && config?.previous_structure && (
+                  <div className="song-copy-structure">
+                    <button className="btn btn-secondary btn-sm" type="button" onClick={copyStructure}>
+                      复制上学期年级班级（{config.previous_structure.season.name}）
+                    </button>
+                    <span className="muted">
+                      只复制名称与顺序，不带投稿、播放记录或停用状态。
+                    </span>
+                  </div>
+                )}
                 {grades.map((grade, index) => (
-                  <div className="song-grade-row" key={index}>
-                    <input className="input" placeholder="年级键（g6）" value={grade.key}
-                      onChange={(e) => setGrades(grades.map((g, i) => i === index ? { ...g, key: e.target.value } : g))} />
-                    <input className="input" placeholder="年级名称（六年级）" value={grade.label}
-                      onChange={(e) => setGrades(grades.map((g, i) => i === index ? { ...g, label: e.target.value } : g))} />
-                    <input className="input" placeholder="班级：1班、2班、3班" value={grade.classesText}
-                      onChange={(e) => setGrades(grades.map((g, i) => i === index ? { ...g, classesText: e.target.value } : g))} />
-                    <button className="btn btn-ghost btn-sm" type="button"
-                      onClick={() => setGrades(grades.filter((_, i) => i !== index))}>删除</button>
+                  <div className="song-grade-block" key={index}>
+                    <div className="song-grade-row">
+                      <input className="input" placeholder="年级键（g6）" value={grade.key}
+                        onChange={(e) => setGrades(grades.map((g, i) => i === index ? { ...g, key: e.target.value } : g))} />
+                      <input className="input" placeholder="年级名称（六年级）" value={grade.label}
+                        onChange={(e) => setGrades(grades.map((g, i) => i === index ? { ...g, label: e.target.value } : g))} />
+                      <button className="btn btn-ghost btn-sm" type="button"
+                        onClick={() => setGrades(grades.filter((_, i) => i !== index))}>停用年级</button>
+                    </div>
+                    <div className="song-class-list">
+                      {grade.classes.map((klass, classIndex) => (
+                        <div className="song-class-row" key={klass.id ?? `new-${classIndex}`}>
+                          <input className="input" placeholder="班级名称（1班）" value={klass.name}
+                            onChange={(e) => setGrades(grades.map((g, i) => i === index
+                              ? {
+                                ...g,
+                                classes: g.classes.map((item, classI) => classI === classIndex
+                                  ? { ...item, name: e.target.value }
+                                  : item),
+                              }
+                              : g))} />
+                          <button className="btn btn-ghost btn-sm" type="button"
+                            onClick={() => setGrades(grades.map((g, i) => i === index
+                              ? { ...g, classes: g.classes.filter((_, classI) => classI !== classIndex) }
+                              : g))}>移除</button>
+                        </div>
+                      ))}
+                      <button className="btn btn-ghost btn-sm" type="button"
+                        onClick={() => setGrades(grades.map((g, i) => i === index
+                          ? { ...g, classes: [...g.classes, { name: "" }] }
+                          : g))}>添加班级</button>
+                    </div>
+                    {grade.inactiveClasses.length > 0 && (
+                      <div className="song-inactive-line">
+                        <span className="muted">已停用班级：</span>
+                        {grade.inactiveClasses.map((klass) => (
+                          <button key={klass.id ?? klass.name} className="btn btn-ghost btn-sm" type="button"
+                            onClick={() => restoreClass(grade.key, klass.name)}>恢复 {klass.name}</button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ))}
                 <button className="btn btn-secondary btn-sm" type="button"
-                  onClick={() => setGrades([...grades, { key: "", label: "", classesText: "" }])}>
+                  onClick={() => setGrades([...grades, { key: "", label: "", classes: [], inactiveClasses: [] }])}>
                   添加年级
                 </button>
+                {inactiveGrades.length > 0 && (
+                  <div className="song-inactive-grades">
+                    <h4>已停用年级 / 班级</h4>
+                    <p className="muted">停用不删除历史；恢复后会重新参与周轮换。</p>
+                    {inactiveGrades.map((grade) => (
+                      <div className="song-inactive-grade" key={grade.key}>
+                        <span>
+                          <b>{grade.label}</b>（{grade.key}）
+                          {grade.classes.length > 0 && ` · ${grade.classes.map((klass) => klass.name).join("、")}`}
+                        </span>
+                        <button className="btn btn-ghost btn-sm" type="button"
+                          onClick={() => restoreGrade(grade.key)}>恢复年级</button>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 <h3>准入规则</h3>
                 <div className="song-form-grid">
-                  <label className="field">
-                    <span>禁用地区</span>
+                  <div className="field">
+                    <span>禁用歌词语言</span>
                     <div className="song-checks">
-                      {[["jp", "日本"], ["kr", "韩国"], ["western", "欧美"], ["other", "其他"]].map(([value, label]) => (
+                      {[["ja", "日语"], ["ko", "韩语"], ["en", "英语"], ["other", "其他"]].map(([value, label]) => (
                         <label key={value} className="song-check">
-                          <input type="checkbox" checked={rule.blocked_regions.includes(value)}
+                          <input type="checkbox" checked={rule.blocked_languages.includes(value)}
                             onChange={(e) => setRule({
                               ...rule,
-                              blocked_regions: e.target.checked
-                                ? [...rule.blocked_regions, value]
-                                : rule.blocked_regions.filter((x) => x !== value),
+                              blocked_languages: e.target.checked
+                                ? [...rule.blocked_languages, value]
+                                : rule.blocked_languages.filter((x) => x !== value),
                             })} />
                           {label}
                         </label>
                       ))}
                     </div>
-                  </label>
+                    {rule.blocked_languages.includes("other") && (
+                      <label className="field song-language-other">
+                        <span>其他禁用语言（多个语种用空格分隔，如：法语 德语）</span>
+                        <input className="input" value={rule.blocked_language_other}
+                          placeholder="法语 德语"
+                          onChange={(e) => setRule({ ...rule, blocked_language_other: e.target.value })} />
+                      </label>
+                    )}
+                  </div>
                   <label className="field song-check-line">
                     <span>纯音乐</span>
                     <label className="song-check">
@@ -639,6 +995,23 @@ export default function SongManagePage() {
 
           {tab === "review" && (
             <div className="song-review-list">
+              {recentDecisions.length > 0 && (
+                <div className="card card-pad song-review-recent">
+                  <div className="song-review-recent-head">
+                    <b>最近审核</b>
+                    <span className="muted">误点可在这里撤销</span>
+                  </div>
+                  {recentDecisions.map((item) => (
+                    <div className="song-review-recent-row" key={item.id}>
+                      <span>
+                        {item.title} — {item.artist} · {item.action === "approve" ? "已通过" : "已驳回"}
+                      </span>
+                      <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
+                        onClick={() => void undoDecision(item.id)}>撤销审核</button>
+                    </div>
+                  ))}
+                </div>
+              )}
               {!reviewWritable && (
                 <div className="song-alert song-alert-warn">该学期已归档，审核结果只读。</div>
               )}
@@ -678,6 +1051,10 @@ export default function SongManagePage() {
                           onClick={() => decide(sub.id, "approve")}>通过</button>
                         <button className="btn btn-danger" type="button" disabled={loading}
                           onClick={() => decide(sub.id, "reject")}>不通过</button>
+                        {sub.ai_retryable && (
+                          <button className="btn btn-ghost" type="button" disabled={loading}
+                            onClick={() => void retryAI(sub.id)}>重试 AI 初审</button>
+                        )}
                       </div>
                     </>
                   )}
@@ -721,6 +1098,9 @@ export default function SongManagePage() {
                   导出排期 Excel
                 </button>
               </div>
+              {weekGradeLabels.length > 0 && (
+                <p className="muted">本周年级顺序：{weekGradeLabels.join(" → ")}</p>
+              )}
               {week.draws.length === 0 && <p className="muted">本周还没有名额。</p>}
               <div className="song-draw-list">
                 {week.draws.map((row) => (
@@ -738,6 +1118,10 @@ export default function SongManagePage() {
                     {canManage && writable && row.status !== "played" && row.status !== "invalid" && (
                       <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
                         onClick={() => redraw(row.id)}>重抽</button>
+                    )}
+                    {canManage && writable && row.status !== "played" && row.undo_action === "redraw" && (
+                      <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
+                        onClick={() => void undoRedraw(row.id)}>撤销重抽</button>
                     )}
                   </div>
                 ))}

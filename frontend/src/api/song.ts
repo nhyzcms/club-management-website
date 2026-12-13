@@ -19,25 +19,41 @@ export interface SongSeasonInfo {
 }
 
 export interface SongClassOption {
+  id?: number;
   name: string;
   sort: number;
+  active?: boolean;
 }
 
 export interface SongGradeOption {
+  /** 后端行 id；周排期用它与 grade_order 对齐。 */
+  id?: number;
   key: string;
   label: string;
   sort: number;
   round_no: number;
+  active?: boolean;
   classes: SongClassOption[];
 }
 
 export interface SongRuleInfo {
-  blocked_regions: string[];
-  blocked_region_labels: string[];
+  blocked_languages: string[];
+  blocked_language_labels: string[];
+  blocked_language_other: string;
   allow_instrumental: boolean;
   banned_song_count: number;
   banned_ip_count: number;
   custom_prompt: string;
+}
+
+export interface SongAnnouncement {
+  id: number;
+  file_name: string;
+  text: string;
+  extract_note: string;
+  uploaded_at: string;
+  file_url: string;
+  acknowledged: boolean;
 }
 
 export interface SongQuotas {
@@ -70,6 +86,7 @@ export interface SongSubmission {
   ai_comment: string;
   review_note: string;
   created_at: string;
+  updated_at?: string;
   played_at: string | null;
   can_withdraw: boolean;
   can_appeal: boolean;
@@ -87,10 +104,14 @@ export interface SongSubmission {
     id: number;
     real_name: string;
     grade: string;
+    grade_key?: string;
     class_name: string;
   };
   ai_verdict?: Record<string, unknown>;
   ai_confidence?: number | null;
+  ai_retryable?: boolean;
+  can_undo_review?: boolean;
+  can_restore?: boolean;
   appeal_requested?: boolean;
 }
 
@@ -105,6 +126,9 @@ export interface SongDraw {
   status_label: string;
   deferred_from: string | null;
   note: string;
+  /** 最近一次可撤销动作：invalid / redraw；空串表示没有。 */
+  undo_action?: string;
+  can_undo_played?: boolean;
   song: {
     id: number;
     title: string;
@@ -118,11 +142,16 @@ export interface SongDraw {
 
 export interface SongPortal {
   authenticated: boolean;
+  /** 当前登录用户 id；用于按用户记住「已读的驳回弹窗」。 */
+  user_id?: number | null;
   /** 管理员（管理 / 审核点歌）可见前端管理台入口。 */
   is_admin?: boolean;
   /** 可操作广播台（广播 / 管理点歌）。 */
   can_broadcast?: boolean;
+  /** AI 初审是否已启用且配置完整。 */
+  ai_ready?: boolean;
   season: SongSeasonInfo | null;
+  announcement?: SongAnnouncement | null;
   grades: SongGradeOption[];
   rule: SongRuleInfo | null;
   me: SongQuotas | null;
@@ -138,17 +167,25 @@ export interface SongPortal {
 export interface SongConfig {
   season: SongSeasonInfo | null;
   writable?: boolean;
+  announcement?: SongAnnouncement | null;
   grades: SongGradeOption[];
   rule: {
     banned_ip_keywords: string[];
     banned_song_keys: string[];
     banned_artists: string[];
     banned_title_keywords: string[];
-    blocked_regions: string[];
+    blocked_languages: string[];
+    blocked_language_other: string;
     allow_instrumental: boolean;
     custom_prompt: string;
   } | null;
   ai: { configured: boolean; enabled: boolean; model: string };
+  inherited_from?: { id: number; name: string } | null;
+  can_undo?: boolean;
+  previous_structure?: {
+    season: { id: number; name: string };
+    grades: { key: string; label: string; sort: number; classes: string[] }[];
+  } | null;
 }
 
 export interface SongStats {
@@ -191,6 +228,8 @@ export interface SongAIConfig {
   temperature: number;
   prompt_prefix: string;
   api_key_set: boolean;
+  warnings?: string[];
+  can_undo?: boolean;
 }
 
 export interface SongAIConfigInput {
@@ -359,13 +398,27 @@ export const songApi = {
     request("/submissions/", { method: "POST", body: JSON.stringify(data) }),
   action: (id: number, action: "withdraw" | "appeal") =>
     request(`/submissions/${id}/${action}/`, { method: "POST" }),
+  acknowledgeAnnouncement: (): Promise<{ acknowledged: boolean }> =>
+    request("/announcement/ack/", { method: "POST" }),
 
   adminSeasons: (): Promise<SongSeasonsResponse> => request("/admin/seasons/"),
   adminConfig: (seasonId?: number | null): Promise<SongConfig> =>
     request(withQuery("/admin/config/", { season: seasonId })),
+  adminConfigTemplate: (): Promise<SongConfig> =>
+    request("/admin/config/?template=1"),
+  uploadAnnouncement: (seasonId: number, file: File): Promise<{ announcement: SongAnnouncement }> => {
+    const form = new FormData();
+    form.append("season", String(seasonId));
+    form.append("file", file);
+    return request("/admin/announcement/", { method: "POST", body: form });
+  },
+  undoConfig: (seasonId: number) =>
+    request(withQuery("/admin/config/undo/", { season: seasonId }), { method: "POST" }),
+  undoAIConfig: (): Promise<SongAIConfig> =>
+    request("/admin/ai/undo/", { method: "POST" }),
   saveConfig: (data: unknown): Promise<SongConfig> =>
     request("/admin/config/", { method: "PUT", body: JSON.stringify(data) }),
-  adminSeason: (action: "activate" | "archive", seasonId?: number) =>
+  adminSeason: (action: "activate" | "archive" | "unarchive", seasonId?: number) =>
     request("/admin/season/", {
       method: "POST",
       body: JSON.stringify({ action, season_id: seasonId }),
@@ -385,6 +438,8 @@ export const songApi = {
   }> => request(withQuery("/admin/review/", { season: seasonId })),
   review: (id: number, action: "approve" | "reject", note: string) =>
     request(`/admin/review/${id}/`, { method: "POST", body: JSON.stringify({ action, note }) }),
+  aiRetry: (id: number) =>
+    request(`/admin/submissions/${id}/ai-retry/`, { method: "POST" }),
   pool: (seasonId?: number | null): Promise<{
     season: SongSeasonInfo | null;
     total: number;
@@ -439,10 +494,28 @@ export const songApi = {
     season: SongSeasonInfo | null;
     date: string;
     running: boolean;
+    stopped: boolean;
     draws: SongDraw[];
   }> => request("/broadcast/today/"),
   broadcastAction: (drawId: number, action: "played" | "invalid", note = "") =>
     request(`/broadcast/draws/${drawId}/`, { method: "POST", body: JSON.stringify({ action, note }) }),
-  broadcastStop: (): Promise<{ count: number }> =>
+  undoPlayed: (drawId: number) =>
+    request(`/broadcast/draws/${drawId}/undo/played/`, { method: "POST" }),
+  undoInvalid: (drawId: number) =>
+    request(`/broadcast/draws/${drawId}/undo/invalid/`, { method: "POST" }),
+  undoRedraw: (drawId: number) =>
+    request(`/admin/week/${drawId}/undo-redraw/`, { method: "POST" }),
+  undoReview: (id: number) =>
+    request(`/admin/review/${id}/undo/`, { method: "POST" }),
+  studentProfile: (id: number, data: {
+    real_name?: string; grade_key?: string; class_name?: string; unlock?: boolean;
+  }) => request(`/admin/students/${id}/profile/`, { method: "POST", body: JSON.stringify(data) }),
+  studentRefund: (id: number) =>
+    request(`/admin/students/${id}/refund/`, { method: "POST" }),
+  restoreSubmission: (id: number) =>
+    request(`/admin/submissions/${id}/restore/`, { method: "POST" }),
+  broadcastStop: (): Promise<{ count: number; stopped: boolean }> =>
     request("/broadcast/stop/", { method: "POST" }),
+  broadcastResume: (): Promise<{ count: number; stopped: boolean }> =>
+    request("/broadcast/resume/", { method: "POST" }),
 };
