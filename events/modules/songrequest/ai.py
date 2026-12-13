@@ -13,14 +13,17 @@ from __future__ import annotations
 import json
 import threading
 import time
+from datetime import timedelta
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 
 from common.ai_openai import AIClientError, chat
 
 from . import lifecycle
+from .defaults import default_rule_values
 from .models import SongAIConfig, SongRule, SongSubmission
+from .links import normalize_title
 from .rules import hard_rule_hit, region_blocked
 
 RETRY_ATTEMPTS = 3
@@ -167,26 +170,52 @@ def parse_verdict(text: str) -> dict:
     }
 
 
+def _ip_hit_verified(verdict: dict, rule) -> bool:
+    """模型说命中 IP 时，要求它给出的作品名和配置名单有交集，防幻觉打回。"""
+    names = [str(item) for item in (verdict.get("ip_names") or []) if str(item or "").strip()]
+    configured = [
+        normalize_title(item)
+        for item in (getattr(rule, "banned_ip_keywords", None) or [])
+        if normalize_title(item)
+    ]
+    if not names or not configured:
+        return False
+    for name in names:
+        key = normalize_title(name)
+        if not key:
+            continue
+        if any(key in item or item in key for item in configured):
+            return True
+    return False
+
+
 def should_reject(verdict: dict, rule) -> tuple[bool, list[str]]:
-    """AI 判定的「自动打回」策略：只打明确命中，不确定转人工。"""
+    """AI 判定的「自动打回」策略：只打明确命中，不确定转人工。
+
+    不再信任模型自报的 ``hard_rule_hit``：实测模型会把「地区命中」也写进
+    这个字段，且没有置信度门槛；确定性名单已经在本地跑过一遍。
+    """
     reasons = list(verdict.get("reasons") or [])
     confidence = float(verdict.get("confidence") or 0)
-    if verdict.get("hard_rule_hit") or verdict.get("ip_blacklist_hit"):
-        return True, reasons or ["歌曲涉及禁用作品 / 名单"]
+    if verdict.get("ip_blacklist_hit"):
+        if confidence >= 0.8 or _ip_hit_verified(verdict, rule):
+            return True, reasons or ["歌曲涉及禁用作品 / 名单"]
     if region_blocked(rule, verdict.get("region", "")) and confidence >= 0.8:
         label = REGION_LABELS.get(verdict.get("region", ""), verdict.get("region", ""))
         return True, reasons or [f"歌曲地区（{label}）在禁用范围内"]
     if verdict.get("morality_risk") == "high" and confidence >= 0.6:
         return True, reasons or ["歌曲内容存在公序良俗风险"]
-    if verdict.get("run_suitability") == "unsuitable" and confidence >= 0.8:
-        return True, reasons or ["歌曲不适合跑操使用"]
     if verdict.get("decision") == "reject" and confidence >= 0.8:
         return True, reasons or ["歌曲未通过 AI 初审"]
     return False, reasons
 
 
 def _rule_for(submission) -> SongRule:
-    return SongRule.objects.filter(season_id=submission.season_id).first() or SongRule()
+    rule = SongRule.objects.filter(season_id=submission.season_id).first()
+    if rule is not None:
+        return rule
+    # 没有规则行时也要带默认黑名单，不能让硬规则静默失效。
+    return SongRule(**default_rule_values())
 
 
 def _settle(submission_id: int, status: str, *, verdict: dict, comment: str, confidence=None):
@@ -279,6 +308,8 @@ def review_submission(submission_id: int) -> dict:
             verdict = parse_verdict(chat(cfg, messages))
         except AIClientError as exc:
             last_error = str(exc)
+            if not getattr(exc, "retryable", True):
+                break
             continue
 
         reject, ai_reasons = should_reject(verdict, rule)
@@ -309,6 +340,12 @@ def _worker(submission_id: int) -> None:
                 _to_manual(submission_id, "AI 初审异常，已转人工审核")
             except Exception:  # noqa: BLE001
                 pass
+        finally:
+            # 线程内用 ORM 会开独立连接；线程结束前显式还回连接池。
+            try:
+                connection.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def queue_review(submission_id: int) -> str:
@@ -323,3 +360,50 @@ def queue_review(submission_id: int) -> str:
     )
     thread.start()
     return SongSubmission.STATUS_AI_PENDING
+
+
+def sweep_stuck(season, *, minutes: int = 10, actor=None) -> list[int]:
+    """把卡在 ai_pending 超过 ``minutes`` 的投稿转人工，并通知审核人。
+
+    触发点：审核队列打开、学生首屏（缓存节流）、管理命令。
+    """
+    if season is None:
+        return []
+    cutoff = timezone.now() - timedelta(minutes=minutes)
+    ids = list(
+        SongSubmission.objects.filter(
+            season=season,
+            status=SongSubmission.STATUS_AI_PENDING,
+            created_at__lt=cutoff,
+        ).values_list("pk", flat=True)
+    )
+    moved: list[int] = []
+    for pk in ids:
+        with transaction.atomic():
+            submission = (
+                SongSubmission.objects.select_for_update()
+                .select_related("student__user", "season")
+                .filter(pk=pk, status=SongSubmission.STATUS_AI_PENDING)
+                .first()
+            )
+            if submission is None:
+                continue
+            submission.status = SongSubmission.STATUS_MANUAL_PENDING
+            submission.ai_comment = "AI 初审超时，已转人工审核"
+            submission.ai_checked_at = timezone.now()
+            submission.save(update_fields=["status", "ai_comment", "ai_checked_at", "updated_at"])
+            lifecycle.audit(
+                season, actor, "ai_fallback",
+                target_type="submission", target_id=submission.pk,
+                detail={"reason": "timeout", "minutes": minutes},
+            )
+            moved.append(submission.pk)
+    for pk in moved:
+        submission = (
+            SongSubmission.objects.select_related("student__user", "season")
+            .filter(pk=pk)
+            .first()
+        )
+        if submission is not None:
+            lifecycle.notify_reviewers(submission)
+    return moved

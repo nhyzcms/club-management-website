@@ -70,6 +70,7 @@ export interface SongSubmission {
   ai_comment: string;
   review_note: string;
   created_at: string;
+  updated_at?: string;
   played_at: string | null;
   can_withdraw: boolean;
   can_appeal: boolean;
@@ -91,6 +92,7 @@ export interface SongSubmission {
   };
   ai_verdict?: Record<string, unknown>;
   ai_confidence?: number | null;
+  ai_retryable?: boolean;
   appeal_requested?: boolean;
 }
 
@@ -118,10 +120,14 @@ export interface SongDraw {
 
 export interface SongPortal {
   authenticated: boolean;
+  /** 当前登录用户 id；用于按用户记住「已读的驳回弹窗」。 */
+  user_id?: number | null;
   /** 管理员（管理 / 审核点歌）可见前端管理台入口。 */
   is_admin?: boolean;
   /** 可操作广播台（广播 / 管理点歌）。 */
   can_broadcast?: boolean;
+  /** AI 初审是否已启用且配置完整。 */
+  ai_ready?: boolean;
   season: SongSeasonInfo | null;
   grades: SongGradeOption[];
   rule: SongRuleInfo | null;
@@ -191,6 +197,7 @@ export interface SongAIConfig {
   temperature: number;
   prompt_prefix: string;
   api_key_set: boolean;
+  warnings?: string[];
 }
 
 export interface SongAIConfigInput {
@@ -385,6 +392,8 @@ export const songApi = {
   }> => request(withQuery("/admin/review/", { season: seasonId })),
   review: (id: number, action: "approve" | "reject", note: string) =>
     request(`/admin/review/${id}/`, { method: "POST", body: JSON.stringify({ action, note }) }),
+  aiRetry: (id: number) =>
+    request(`/admin/submissions/${id}/ai-retry/`, { method: "POST" }),
   pool: (seasonId?: number | null): Promise<{
     season: SongSeasonInfo | null;
     total: number;
