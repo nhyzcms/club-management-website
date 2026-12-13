@@ -28,6 +28,7 @@ const CAP_LABELS: Record<string, string> = {
   can_manage_songrequest: "管理跑操点歌",
   can_review_songrequest: "审核跑操点歌",
   can_broadcast_songrequest: "操作跑操点歌广播台",
+  can_unarchive_songrequest: "取消归档点歌学期",
 };
 
 /** 统一的 24x24 线性图标外壳，沿用项目内联 SVG 约定（stroke=currentColor）。 */

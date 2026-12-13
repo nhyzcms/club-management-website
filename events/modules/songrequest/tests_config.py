@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Permission, User
 from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -243,7 +243,7 @@ class InheritanceTests(ConfigFixture):
 
 
 class UnarchiveTests(ConfigFixture):
-    def test_only_superuser_can_unarchive(self):
+    def test_unarchive_permission_is_grantable(self):
         season = SongSeason.objects.create(
             name="已归档", start_date=self.today - timedelta(days=400),
             end_date=self.today - timedelta(days=300),
@@ -255,8 +255,14 @@ class UnarchiveTests(ConfigFixture):
             format="json",
         )
         self.assertEqual(resp.status_code, 403)
-        root = User.objects.create_superuser("root-song", password="p")
-        self.client.force_authenticate(user=root)
+        # 授权给日常管理员（manage 仍保留），不再只限超管。
+        self.teacher.user_permissions.add(
+            Permission.objects.get(
+                content_type__app_label="events", codename="unarchive_songrequest",
+            )
+        )
+        self.teacher = User.objects.get(pk=self.teacher.pk)
+        self.client.force_authenticate(user=self.teacher)
         resp = self.client.post(
             "/events/song/admin/season/",
             {"action": "unarchive", "season_id": season.pk},
@@ -265,6 +271,21 @@ class UnarchiveTests(ConfigFixture):
         self.assertEqual(resp.status_code, 200)
         season.refresh_from_db()
         self.assertEqual(season.status, SongSeason.STATUS_DRAFT)
+
+        # 超管仍有隐式权限，作为兜底。
+        another = SongSeason.objects.create(
+            name="另一个已归档", start_date=self.today - timedelta(days=800),
+            end_date=self.today - timedelta(days=700),
+            status=SongSeason.STATUS_ARCHIVED,
+        )
+        root = User.objects.create_superuser("root-song", password="p")
+        self.client.force_authenticate(user=root)
+        resp = self.client.post(
+            "/events/song/admin/season/",
+            {"action": "unarchive", "season_id": another.pk},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200)
 
 
 class SeasonScopedDedupeTests(ConfigFixture):

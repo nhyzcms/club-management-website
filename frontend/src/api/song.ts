@@ -167,6 +167,7 @@ export interface SongConfig {
   } | null;
   ai: { configured: boolean; enabled: boolean; model: string };
   inherited_from?: { id: number; name: string } | null;
+  can_undo?: boolean;
   previous_structure?: {
     season: { id: number; name: string };
     grades: { key: string; label: string; sort: number; classes: string[] }[];
@@ -214,6 +215,7 @@ export interface SongAIConfig {
   prompt_prefix: string;
   api_key_set: boolean;
   warnings?: string[];
+  can_undo?: boolean;
 }
 
 export interface SongAIConfigInput {
@@ -388,6 +390,10 @@ export const songApi = {
     request(withQuery("/admin/config/", { season: seasonId })),
   adminConfigTemplate: (): Promise<SongConfig> =>
     request("/admin/config/?template=1"),
+  undoConfig: (seasonId: number) =>
+    request(withQuery("/admin/config/undo/", { season: seasonId }), { method: "POST" }),
+  undoAIConfig: (): Promise<SongAIConfig> =>
+    request("/admin/ai/undo/", { method: "POST" }),
   saveConfig: (data: unknown): Promise<SongConfig> =>
     request("/admin/config/", { method: "PUT", body: JSON.stringify(data) }),
   adminSeason: (action: "activate" | "archive" | "unarchive", seasonId?: number) =>
