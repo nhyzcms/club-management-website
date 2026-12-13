@@ -80,7 +80,8 @@ def snapshot_ai(actor) -> SongConfigSnapshot | None:
         payload={
             "enabled": cfg.enabled,
             "base_url": cfg.base_url,
-            "api_key": cfg.api_key,
+            # 快照不存明文 Key：撤销配置只恢复连接参数，不把旧 Key 写回/留存。
+            "api_key_set": bool(cfg.api_key),
             "model": cfg.model,
             "extra_headers": cfg.extra_headers or {},
             "timeout_seconds": cfg.timeout_seconds,
@@ -189,7 +190,8 @@ def restore_ai(snapshot: SongConfigSnapshot, actor) -> SongAIConfig:
         ):
             if field in data:
                 setattr(cfg, field, data[field])
-        if "api_key" in data:
+        # 兼容旧快照：仍带 api_key 时才恢复；新快照不保存明文 Key。
+        if data.get("api_key"):
             cfg.api_key = data["api_key"]
         cfg.save()
         lifecycle.audit(
