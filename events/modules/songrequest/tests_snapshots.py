@@ -108,8 +108,16 @@ class AISnapshotTests(ConfigFixture):
         cfg = SongAIConfig.load()
         self.assertEqual(cfg.base_url, "https://old.test/v1")
         self.assertEqual(cfg.model, "old-model")
-        self.assertEqual(cfg.api_key, "old-key")
+        # 快照不再存明文 Key：撤销只恢复连接参数，当前 Key 保持不变。
+        self.assertEqual(cfg.api_key, "new-key")
         self.assertFalse(undo.data["can_undo"])
+        snapshot_payload = SongConfigSnapshot.objects.filter(kind="ai").first()
+        self.assertIsNone(snapshot_payload)
+        # 撤销后快照已消费；重新保存一次确认 payload 不含 api_key。
+        snapshots.snapshot_ai(self.teacher)
+        payload = SongConfigSnapshot.objects.filter(kind="ai").first().payload
+        self.assertNotIn("api_key", payload)
+        self.assertTrue(payload["api_key_set"])
 
     def test_ai_undo_without_snapshot(self):
         resp = self.client.post("/events/song/admin/ai/undo/")
@@ -125,3 +133,47 @@ class AISnapshotTests(ConfigFixture):
             SongConfigSnapshot.objects.filter(kind="ai").count(),
             snapshots.AI_LIMIT,
         )
+
+
+class AIConfigSecurityTests(ConfigFixture):
+    def test_sensitive_headers_are_masked_and_preserved(self):
+        cfg = SongAIConfig.objects.create(
+            base_url="https://api.example.com/v1", model="m", api_key="k",
+            extra_headers={"Authorization": "Bearer secret", "x-opencode-session": "s"},
+        )
+        resp = self.client.get("/events/song/admin/ai/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["extra_headers"]["Authorization"], "••••")
+        self.assertEqual(resp.data["extra_headers"]["x-opencode-session"], "s")
+
+        resp = self.client.put(
+            "/events/song/admin/ai/",
+            {
+                "base_url": "https://api.example.com/v1",
+                "model": "m",
+                "extra_headers": {"Authorization": "••••", "x-opencode-session": "new"},
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        cfg.refresh_from_db()
+        self.assertEqual(cfg.extra_headers["Authorization"], "Bearer secret")
+        self.assertEqual(cfg.extra_headers["x-opencode-session"], "new")
+
+    def test_base_url_rejects_private_address(self):
+        resp = self.client.put(
+            "/events/song/admin/ai/",
+            {"base_url": "http://127.0.0.1/v1", "model": "m"},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+
+
+class AIConfigSingletonTests(ConfigFixture):
+    def test_only_one_ai_config_row(self):
+        from django.db import IntegrityError, transaction
+
+        SongAIConfig.objects.create(base_url="https://a.test/v1", model="a")
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                SongAIConfig.objects.create(base_url="https://b.test/v1", model="b")

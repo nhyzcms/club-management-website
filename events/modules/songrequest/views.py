@@ -9,7 +9,7 @@ import io
 from datetime import datetime, timedelta
 
 from django.core.cache import cache
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
 from django.http import HttpResponse
 from django.utils import timezone
@@ -163,6 +163,23 @@ def _season_summary(season) -> dict:
     }
 
 
+_AI_HEADER_MASK = "••••"
+_AI_SECRET_HEADER_HINTS = ("authorization", "api-key", "api_key", "token", "secret", "cookie")
+
+
+def _is_secret_header(name: str) -> bool:
+    low = str(name or "").strip().lower()
+    return any(hint in low for hint in _AI_SECRET_HEADER_HINTS)
+
+
+def _mask_headers(headers) -> dict:
+    return {
+        str(key): (_AI_HEADER_MASK if _is_secret_header(key) else str(value))
+        for key, value in (headers or {}).items()
+        if str(key or "").strip()
+    }
+
+
 class _AIDraft:
     """用请求里的草稿参数覆盖已保存配置（**不落库**）。
 
@@ -202,8 +219,13 @@ class _AIDraft:
         self.base_url = text("base_url", getattr(base, "base_url", ""))
         self.model = text("model", getattr(base, "model", ""))
         self.api_key = text("api_key", getattr(base, "api_key", ""))
+        base_headers = getattr(base, "extra_headers", None) or {}
         self.extra_headers = {
-            str(key).strip(): str(value)
+            str(key).strip(): (
+                str(value)
+                if str(value) != _AI_HEADER_MASK
+                else str(base_headers.get(str(key).strip(), ""))
+            )
             for key, value in headers.items()
             if str(key).strip()
         }
@@ -262,7 +284,7 @@ def _ai_config_payload(cfg) -> dict:
         "ready": cfg.ready,
         "base_url": cfg.base_url,
         "model": cfg.model,
-        "extra_headers": cfg.extra_headers or {},
+        "extra_headers": _mask_headers(cfg.extra_headers),
         "timeout_seconds": cfg.timeout_seconds,
         "temperature": float(cfg.temperature or 0),
         "prompt_prefix": cfg.prompt_prefix or "",
@@ -1393,16 +1415,38 @@ class AdminAIConfigView(APIView):
             if cfg is not None:
                 snapshots.snapshot_ai(request.user)
             cfg = cfg or SongAIConfig()
-            for field in (
-                "enabled", "base_url", "model", "extra_headers",
-                "timeout_seconds", "temperature", "prompt_prefix",
-            ):
-                if field in data:
-                    setattr(cfg, field, data[field])
-            # 留空 = 保持原值；只有明确带新 key 才覆盖。
-            if data.get("api_key"):
-                cfg.api_key = data["api_key"]
-            cfg.save()
+
+            def apply_fields(target: SongAIConfig) -> None:
+                for field in (
+                    "enabled", "base_url", "model", "extra_headers",
+                    "timeout_seconds", "temperature", "prompt_prefix",
+                ):
+                    if field in data:
+                        value = data[field]
+                        if field == "extra_headers":
+                            existing = target.extra_headers or {}
+                            value = {
+                                key: (
+                                    existing.get(key, "")
+                                    if str(item) == _AI_HEADER_MASK
+                                    else str(item)
+                                )
+                                for key, item in value.items()
+                                if str(key or "").strip()
+                            }
+                        setattr(target, field, value)
+                # 留空 = 保持原值；只有明确带新 key 才覆盖。
+                if data.get("api_key"):
+                    target.api_key = data["api_key"]
+                target.save()
+
+            try:
+                with transaction.atomic():
+                    apply_fields(cfg)
+            except IntegrityError:
+                # 并发首次保存：另一请求先插入，重取单例行后再写。
+                cfg = SongAIConfig.load() or SongAIConfig()
+                apply_fields(cfg)
         lifecycle.audit(
             _season(), request.user, "ai_config_update",
             target_type="ai_config",

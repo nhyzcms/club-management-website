@@ -1,9 +1,10 @@
 """学生档案、配额、去重与投稿创建（视图层只做参数 / 权限）。"""
 from __future__ import annotations
 
+import hashlib
 from datetime import timedelta
 
-from django.db import transaction
+from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
 from . import ai, lifecycle, metadata as metadata_module
@@ -77,19 +78,49 @@ def set_profile(season, user, *, real_name: str, grade_key: str, class_name: str
         if klass is None:
             raise SubmissionError("班级不存在或已停用，请刷新页面后重选")
         if student is None:
-            student = SongStudent.objects.create(
-                season=season, user=user, real_name=real_name, grade=grade, klass=klass,
-                class_locked_at=timezone.now(),
-            )
-        else:
-            student.real_name = real_name
-            student.grade = grade
-            student.klass = klass
-            student.class_locked_at = timezone.now()
-            student.save(update_fields=[
-                "real_name", "grade", "klass", "class_locked_at", "updated_at",
-            ])
+            try:
+                with transaction.atomic():
+                    student = SongStudent.objects.create(
+                        season=season, user=user, real_name=real_name,
+                        grade=grade, klass=klass, class_locked_at=timezone.now(),
+                    )
+            except IntegrityError:
+                # 并发首次登记：另一请求已插入，重新加锁后再走更新分支。
+                student = (
+                    SongStudent.objects.select_for_update()
+                    .filter(season=season, user=user)
+                    .first()
+                )
+                if student is None:
+                    raise
+                if student.class_locked_at is not None:
+                    raise SubmissionError("班级已在首次登记时锁定，下学期才会自动解锁")
+        student.real_name = real_name
+        student.grade = grade
+        student.klass = klass
+        student.class_locked_at = timezone.now()
+        student.save(update_fields=[
+            "real_name", "grade", "klass", "class_locked_at", "updated_at",
+        ])
     return student
+
+
+def _lock_duplicate_keys(season, *, url_key: str, title_norm: str, artist_norm: str) -> None:
+    """PostgreSQL 事务级咨询锁：同曲并发提交时串行化去重判断。
+
+    SQLite 测试库没有 advisory lock；生产 PostgreSQL 生效。按排序后的 key
+    依次加锁，避免不同请求锁顺序相反造成死锁。
+    """
+    if connection.vendor != "postgresql":
+        return
+    keys = sorted({
+        f"url:{url_key}",
+        f"meta:{title_norm}|{artist_norm}",
+    })
+    with connection.cursor() as cursor:
+        for key in keys:
+            digest = int(hashlib.sha256(key.encode("utf-8")).hexdigest()[:16], 16)
+            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [digest % (2**63)])
 
 
 def _duplicate_reason(season, *, url_key: str, title_norm: str, artist_norm: str) -> str:
@@ -205,6 +236,12 @@ def create_submission(
         ).exists():
             raise SubmissionError("你已有一首歌在审核中 / 待播放，等它播完、撤回或被打回后再提交")
 
+        _lock_duplicate_keys(
+            season,
+            url_key=parsed.url_key,
+            title_norm=title_norm,
+            artist_norm=artist_norm,
+        )
         reason = _duplicate_reason(
             season,
             url_key=parsed.url_key,

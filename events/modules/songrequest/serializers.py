@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from rest_framework import serializers
 
+from common import ai_openai
+
 from .models import SongSeason
 
 
@@ -90,7 +92,10 @@ class AIConfigInput(serializers.Serializer):
         return cleaned
 
     def validate_base_url(self, value):
-        return (value or "").strip()
+        try:
+            return ai_openai.validate_base_url(value or "")
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
 
     def validate_model(self, value):
         return (value or "").strip()
