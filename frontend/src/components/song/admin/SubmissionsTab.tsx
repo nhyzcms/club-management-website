@@ -147,7 +147,9 @@ export default function SubmissionsTab({
           >
             <option value="">全部年级</option>
             {grades.map((grade) => (
-              <option key={grade.key} value={grade.key}>{grade.label}</option>
+              <option key={grade.key} value={grade.key}>
+                {grade.label}{grade.active === false ? "（已停用）" : ""}
+              </option>
             ))}
           </select>
         </label>

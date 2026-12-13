@@ -94,6 +94,8 @@ class SongGrade(models.Model):
     key = models.SlugField("年级键", max_length=24)
     label = models.CharField("年级名称", max_length=24)
     sort = models.PositiveSmallIntegerField("排序", default=0)
+    #: 停用后不再参与周名额抽取；历史投稿 / 排期保留，可随时恢复。
+    active = models.BooleanField("启用", default=True)
     #: 当前轮次（从 1 开始）；一轮 = 该年级所有班级各被消费一次（轮空也算）。
     round_no = models.PositiveIntegerField("当前轮次", default=1)
     #: 下一轮从哪个班级开始（SongClass.sort 的索引；越界取模）。
@@ -120,6 +122,8 @@ class SongClass(models.Model):
     )
     name = models.CharField("班级名称", max_length=32)
     sort = models.PositiveSmallIntegerField("排序", default=0)
+    #: 停用后不再被抽到；历史投稿 / 排期保留，可随时恢复。
+    active = models.BooleanField("启用", default=True)
     #: 最近被消费的轮次（播过或轮空都算）；< 当前 round_no 即本轮未消费。
     last_round = models.PositiveIntegerField("最近消费轮次", default=0)
     #: 本轮轮空（无稿件）→ 下一轮优先补。
