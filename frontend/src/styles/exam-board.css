@@ -125,9 +125,13 @@
 .exam-board-wrapper .board-container {
     width: 90%;
     max-width: 1200px;
+    flex: 1;
+    min-height: 0;
+    max-height: 100%;
     display: flex;
     flex-direction: column;
     align-items: center;
+    justify-content: center;
     gap: 30px;
 }
 
