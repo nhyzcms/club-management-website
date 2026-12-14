@@ -385,7 +385,8 @@ class AccountIdentityInline(admin.StackedInline):
     - ``real_name`` 可改（2026-11-11）：本人年度一次的限制只约束自助修改，
       管理员在后台更正不受影响，也不写 ``real_name_changed_at``；
     - ``identity`` 可改（2026-12）：仅持 ``accounts.manage_identity`` 且目标账号层级
-      更低时（``can_manage_identity_for``）；离开「教师」时由
+      更低时（``can_manage_identity_for``；超级管理员豁免，可改自己与其他超管）；
+      离开「教师」时由
       ``identity_change.apply_identity_change`` 清空部门、发站内信 + 邮件；
     - ``pending_card_no`` / ``real_name_changed_at`` 仍只读（校牌号走名册导入 / 绑定）。
     """
