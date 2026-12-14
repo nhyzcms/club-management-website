@@ -360,6 +360,8 @@ h1, h2, h3, h4, .display { font-family: var(--font-display); color: var(--fg); l
   transition: border-color var(--dur-1), box-shadow var(--dur-1);
 }
 .textarea { min-height: 96px; resize: vertical; line-height: 1.6; }
+/* 原生 select 在部分字体栈下按更矮的行盒裁切文字（点歌模型下拉在 headless Chromium 上实测），显式行高兜底。 */
+.select { line-height: 1.4; }
 .input:focus, .select:focus, .textarea:focus { outline: none; border-color: var(--brand-400); box-shadow: var(--ring-focus); }
 .input::placeholder, .textarea::placeholder { color: var(--faint); }
 .input-affix { display: flex; align-items: center; gap: var(--s-2); padding: 0 12px; border: 1px solid var(--line-2); border-radius: var(--r-sm); transition: border-color var(--dur-1), box-shadow var(--dur-1); }
