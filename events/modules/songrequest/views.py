@@ -68,6 +68,10 @@ from .serializers import (
 )
 
 
+#: 参与点歌的身份：在校生 + 教师（其余身份即使认证通过也不开放）。
+SONG_IDENTITIES = frozenset({"student", "teacher"})
+
+
 class SongSubmitThrottle(SimpleRateThrottle):
     """投稿尝试按账号限流（配额之外的第二道，防刷无效请求）。"""
 
@@ -456,7 +460,11 @@ def _draw_payload(draw: SongDraw, *, public: bool = False) -> dict:
 
 
 def _student_gate(request):
-    """已登录 + 已认证 + 在校生（超管放行，便于测试）。"""
+    """已登录 + 已认证 + 在校生 / 教师（超管放行，便于测试）。
+
+    教师（2026-12 起）也参与点歌：进页面同样要登记任教年级 / 班级，
+    投稿进对应班级名单，规则与在校生一致。
+    """
     user = request.user
     if not is_verified(user) and not user.is_superuser:
         return Response(
@@ -464,9 +472,9 @@ def _student_gate(request):
             status=http_status.HTTP_403_FORBIDDEN,
         )
     identity = getattr(user, "identity_record", None)
-    if not user.is_superuser and getattr(identity, "identity", "") != "student":
+    if not user.is_superuser and getattr(identity, "identity", "") not in SONG_IDENTITIES:
         return Response(
-            {"detail": "点歌平台仅限已认证在校生使用"},
+            {"detail": "点歌平台仅限已认证在校生 / 教师使用"},
             status=http_status.HTTP_403_FORBIDDEN,
         )
     return None
@@ -568,16 +576,27 @@ class PortalView(APIView):
                 pass
         if request.user and request.user.is_authenticated:
             payload["me"] = services.quotas(season, request.user) if season else None
+            identity_record = getattr(request.user, "identity_record", None)
             payload["profile"] = {
                 "nickname": getattr(getattr(request.user, "profile", None), "nickname", ""),
-                "identity": getattr(getattr(request.user, "identity_record", None), "identity", ""),
+                "identity": getattr(identity_record, "identity", ""),
+                "department": getattr(identity_record, "department", ""),
+                # 姓名锁定用：点歌档案直接取这一份，前端只读展示。
+                "real_name": services.account_real_name(request.user),
                 "is_verified": is_verified(request.user),
             }
+            payload["can_participate"] = bool(
+                request.user.is_superuser
+                or (
+                    is_verified(request.user)
+                    and getattr(identity_record, "identity", "") in SONG_IDENTITIES
+                )
+            )
         return Response(payload)
 
 
 class ProfileView(APIView):
-    """首次登记姓名 / 年级 / 班级（登记即锁定）。"""
+    """首次登记年级 / 班级（姓名锁定账户实名，登记即锁定）。"""
 
     permission_classes = [IsAuthenticated]
 
@@ -593,7 +612,6 @@ class ProfileView(APIView):
         try:
             student = services.set_profile(
                 season, request.user,
-                real_name=serializer.validated_data["real_name"],
                 grade_key=serializer.validated_data["grade_key"],
                 class_name=serializer.validated_data["class_name"],
             )

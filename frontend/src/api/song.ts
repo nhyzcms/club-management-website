@@ -157,9 +157,14 @@ export interface SongPortal {
   me: SongQuotas | null;
   week: SongDraw[];
   today: SongDraw[];
+  /** 服务端判定的参与资格：已认证 + 身份为在校生 / 教师（超管放行）。 */
+  can_participate?: boolean;
   profile?: {
     nickname: string;
     identity: string;
+    department?: string;
+    /** 账户实名：点歌档案姓名锁定用（只读展示）。 */
+    real_name?: string;
     is_verified: boolean;
   };
 }
@@ -391,7 +396,7 @@ export const songApi = {
   metadata: (url: string): Promise<SongLinkInfo> =>
     request("/metadata/", { method: "POST", body: JSON.stringify({ url }) }),
   tracks: (): Promise<{ results: SongTrackRow[] }> => request("/tracks/"),
-  saveProfile: (data: { real_name: string; grade_key: string; class_name: string }) =>
+  saveProfile: (data: { grade_key: string; class_name: string }) =>
     request("/profile/", { method: "POST", body: JSON.stringify(data) }),
   my: (): Promise<{ results: SongSubmission[] }> => request("/submissions/"),
   create: (data: { title: string; artist: string; url: string }) =>

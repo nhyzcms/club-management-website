@@ -129,13 +129,13 @@ class DeactivationTests(ConfigFixture):
         make_profile(student, identity="student", real_name="停用测试")
         grant_verification(student)
         services.set_profile(
-            self.season, student, real_name="停用测试",
+            self.season, student,
             grade_key=grade.key, class_name=other.name,
         )
         SongClass.objects.filter(pk=klass.pk).update(active=False)
         with self.assertRaises(services.SubmissionError):
             services.set_profile(
-                self.season, student, real_name="停用测试",
+                self.season, student,
                 grade_key=grade.key, class_name=klass.name,
             )
         SongClass.objects.filter(pk=other.pk).update(active=False)
@@ -311,7 +311,7 @@ class SeasonScopedDedupeTests(ConfigFixture):
             status=SongSubmission.STATUS_PLAYED, played_at=timezone.now(),
         )
         song_services.set_profile(
-            self.season, self.student_user, real_name="张三",
+            self.season, self.student_user,
             grade_key=self.grades[0].key,
             class_name=self.grades[0].classes.order_by("sort").first().name,
         )
