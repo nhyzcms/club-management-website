@@ -7,7 +7,8 @@
 本模块只负责**写入后的连带处理**，校验与门禁仍由调用方（内联表单 / admin）负责：
 
 - 身份离开「教师」时清空所属部门（``department`` 只对教师有意义）；
-- 给当事人发站内信 + 邮件，说明身份被谁从什么改成了什么、原因是什么；
+- 给当事人发站内信 + 邮件，说明身份被谁从什么改成了什么、原因是什么
+  （超管改自己的身份时跳过：自己不需要被告知，History 已留痕）；
 - 改动原因由后台 History（``LogEntry``）留档，不另建审计表。
 
 身份不是纯展示字段：``teacher`` + 已认证会让社员查询不限额度
@@ -77,6 +78,9 @@ def apply_identity_change(identity, old, new, actor, reason):
         identity.save(update_fields=update_fields)
 
     user = identity.user
+    if actor is not None and getattr(actor, "pk", None) == user.pk:
+        # 超管可以改自己的身份（没有更高一级可求助）；自己不必收「你的身份被改了」。
+        return True
     notify(
         user,
         "review",
