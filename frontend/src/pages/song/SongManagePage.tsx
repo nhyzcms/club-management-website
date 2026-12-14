@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import AppShell from "../../components/AppShell";
 import { api } from "../../api/client";
 import {
@@ -39,6 +39,24 @@ const TABS: { key: TabKey; label: string }[] = [
   { key: "audit", label: "审计日志" },
   { key: "stats", label: "统计" },
 ];
+
+/** 标准开班组：高中三个年级各 1～8 班，初中六～九年级各 1～9 班。 */
+const STANDARD_GRADES = [
+  { key: "g1", label: "高一", group: "高中", classCount: 8 },
+  { key: "g2", label: "高二", group: "高中", classCount: 8 },
+  { key: "g3", label: "高三", group: "高中", classCount: 8 },
+  { key: "g6", label: "六年级", group: "初中", classCount: 9 },
+  { key: "g7", label: "七年级", group: "初中", classCount: 9 },
+  { key: "g8", label: "八年级", group: "初中", classCount: 9 },
+  { key: "g9", label: "九年级", group: "初中", classCount: 9 },
+];
+
+const STANDARD_GRADE_KEYS = new Set(STANDARD_GRADES.map((grade) => grade.key));
+
+/** 班级名自然排序：1班 < 2班 < 10班。 */
+function classSort(a: string, b: string): number {
+  return a.localeCompare(b, "zh-Hans-CN", { numeric: true });
+}
 
 const WEEKDAYS = [
   { value: 1, label: "周一" }, { value: 2, label: "周二" }, { value: 3, label: "周三" },
@@ -167,6 +185,80 @@ export default function SongManagePage() {
   const [season, setSeason] = useState<SeasonDraft>(EMPTY_SEASON);
   const [grades, setGrades] = useState<GradeDraft[]>([]);
   const [inactiveGrades, setInactiveGrades] = useState<InactiveGrade[]>([]);
+  /** 本学期已知年级（含已停用）：用于勾选恢复时取回原 id，避免建重复行。 */
+  const knownGrades = useMemo(() => {
+    const map = new Map<string, { label: string; classes: { id?: number; name: string }[] }>();
+    inactiveGrades.forEach((grade) => {
+      map.set(grade.key, { label: grade.label, classes: grade.classes });
+    });
+    (config?.grades || []).forEach((grade) => {
+      map.set(grade.key, { label: grade.label, classes: grade.classes });
+    });
+    return map;
+  }, [config, inactiveGrades]);
+
+  const standardGradeRows = STANDARD_GRADES;
+
+  /** 非标准年级（历史遗留键）：仍然保留可勾选，不因改版而被静默停用。 */
+  const extraGrades = useMemo(() => {
+    const keys = new Set<string>();
+    (config?.grades || []).forEach((grade) => {
+      if (!STANDARD_GRADE_KEYS.has(grade.key)) keys.add(grade.key);
+    });
+    inactiveGrades.forEach((grade) => {
+      if (!STANDARD_GRADE_KEYS.has(grade.key)) keys.add(grade.key);
+    });
+    grades.forEach((grade) => {
+      if (!STANDARD_GRADE_KEYS.has(grade.key)) keys.add(grade.key);
+    });
+    return [...keys].sort().map((key) => ({
+      key,
+      label: grades.find((grade) => grade.key === key)?.label
+        || knownGrades.get(key)?.label || key,
+    }));
+  }, [grades, inactiveGrades, config, knownGrades]);
+
+  function classNamesFor(key: string, standardCount: number): string[] {
+    const names = new Set<string>();
+    for (let index = 1; index <= standardCount; index += 1) names.add(`${index}班`);
+    grades.find((grade) => grade.key === key)?.classes.forEach((klass) => names.add(klass.name));
+    knownGrades.get(key)?.classes.forEach((klass) => names.add(klass.name));
+    return [...names].sort(classSort);
+  }
+
+  function existingClassId(gradeKey: string, name: string): number | undefined {
+    return (config?.grades || []).find((grade) => grade.key === gradeKey)
+      ?.classes.find((klass) => klass.name === name)?.id
+      ?? inactiveGrades.find((grade) => grade.key === gradeKey)
+        ?.classes.find((klass) => klass.name === name)?.id;
+  }
+
+  function toggleGrade(key: string, label: string, enabled: boolean) {
+    if (!enabled) {
+      // 取消勾选 = 停用（保存时后端置 active=False，历史投稿与排期保留）。
+      setGrades((prev) => prev.filter((grade) => grade.key !== key));
+      return;
+    }
+    const known = knownGrades.get(key);
+    setGrades((prev) => (prev.some((grade) => grade.key === key) ? prev : [
+      ...prev,
+      // 重新勾选时把该年级已知的班级一并带回来（沿用原 id），避免「一取消全停用」。
+      { key, label, classes: (known?.classes || []).map((klass) => ({ ...klass })),
+        inactiveClasses: [] },
+    ]));
+  }
+
+  function toggleClass(gradeKey: string, name: string, enabled: boolean) {
+    setGrades((prev) => prev.map((grade) => {
+      if (grade.key !== gradeKey) return grade;
+      if (!enabled) {
+        return { ...grade, classes: grade.classes.filter((klass) => klass.name !== name) };
+      }
+      if (grade.classes.some((klass) => klass.name === name)) return grade;
+      const id = existingClassId(gradeKey, name);
+      return { ...grade, classes: [...grade.classes, id ? { id, name } : { name }] };
+    }));
+  }
   const [inheritedFrom, setInheritedFrom] = useState<{ id: number; name: string } | null>(null);
   const [canUnarchive, setCanUnarchive] = useState(false);
   const [rule, setRule] = useState({ ...EMPTY_RULE });
@@ -349,15 +441,22 @@ export default function SongManagePage() {
     ) {
       return;
     }
-    const activePayload = grades
+    // 勾选矩阵按标准顺序落库（高中 → 初中 → 历史年级），班级按 1班、2班… 排。
+    const gradeOrder = (key: string) => {
+      const index = STANDARD_GRADES.findIndex((grade) => grade.key === key);
+      return index === -1 ? STANDARD_GRADES.length : index;
+    };
+    const activePayload = [...grades]
       .filter((g) => g.key.trim() && g.label.trim())
+      .sort((a, b) => gradeOrder(a.key) - gradeOrder(b.key))
       .map((g, index) => ({
         ...(g.id ? { id: g.id } : {}),
         key: g.key.trim(),
         label: g.label.trim(),
         sort: index,
-        classes: g.classes
+        classes: [...g.classes]
           .filter((klass) => klass.name.trim())
+          .sort((a, b) => classSort(a.name, b.name))
           .map((klass) => ({
             ...(klass.id ? { id: klass.id } : {}),
             name: klass.name.trim(),
@@ -493,34 +592,6 @@ export default function SongManagePage() {
     })));
     setInactiveGrades([]);
     setNotice(`已复制《${structure.season.name}》的年级班级结构。`);
-  }
-
-  function restoreGrade(key: string) {
-    const target = inactiveGrades.find((grade) => grade.key === key);
-    if (!target) return;
-    setGrades((prev) => [
-      ...prev,
-      {
-        id: target.id,
-        key: target.key,
-        label: target.label,
-        classes: target.classes.map((klass) => ({ ...klass })),
-        inactiveClasses: [],
-      },
-    ]);
-    setInactiveGrades((prev) => prev.filter((grade) => grade.key !== key));
-  }
-
-  function restoreClass(gradeKey: string, name: string) {
-    setGrades((prev) => prev.map((grade) => {
-      if (grade.key !== gradeKey) return grade;
-      const target = grade.inactiveClasses.find((klass) => klass.name === name);
-      return {
-        ...grade,
-        classes: [...grade.classes, target ? { ...target } : { name }],
-        inactiveClasses: grade.inactiveClasses.filter((item) => item.name !== name),
-      };
-    }));
   }
 
   async function decide(id: number, action: "approve" | "reject") {
@@ -843,81 +914,74 @@ export default function SongManagePage() {
 
                 <h3>年级与班级</h3>
                 <p className="muted">
-                  每个班级一行。移除年级 / 班级 = 停用，历史投稿与排期保留，可在下方恢复；
-                  改年级键或班级名会更新原记录，不会把学生甩到停用旧行。
+                  按学校实际开班勾选即可：高中三个年级各 1～8 班，初中六～九年级各 1～9 班。
+                  取消勾选 = 停用（历史投稿与排期保留，重新勾选即恢复）。
                 </p>
                 {!seasonId && config?.previous_structure && (
                   <div className="song-copy-structure">
                     <button className="btn btn-secondary btn-sm" type="button" onClick={copyStructure}>
                       复制上学期年级班级（{config.previous_structure.season.name}）
                     </button>
-                    <span className="muted">
-                      只复制名称与顺序，不带投稿、播放记录或停用状态。
-                    </span>
+                    <span className="muted">只复制勾选范围，不带投稿、播放记录或停用状态。</span>
                   </div>
                 )}
-                {grades.map((grade, index) => (
-                  <div className="song-grade-block" key={index}>
-                    <div className="song-grade-row">
-                      <input className="input" placeholder="年级键（g6）" value={grade.key}
-                        onChange={(e) => setGrades(grades.map((g, i) => i === index ? { ...g, key: e.target.value } : g))} />
-                      <input className="input" placeholder="年级名称（六年级）" value={grade.label}
-                        onChange={(e) => setGrades(grades.map((g, i) => i === index ? { ...g, label: e.target.value } : g))} />
-                      <button className="btn btn-ghost btn-sm" type="button"
-                        onClick={() => setGrades(grades.filter((_, i) => i !== index))}>停用年级</button>
-                    </div>
-                    <div className="song-class-list">
-                      {grade.classes.map((klass, classIndex) => (
-                        <div className="song-class-row" key={klass.id ?? `new-${classIndex}`}>
-                          <input className="input" placeholder="班级名称（1班）" value={klass.name}
-                            onChange={(e) => setGrades(grades.map((g, i) => i === index
-                              ? {
-                                ...g,
-                                classes: g.classes.map((item, classI) => classI === classIndex
-                                  ? { ...item, name: e.target.value }
-                                  : item),
-                              }
-                              : g))} />
-                          <button className="btn btn-ghost btn-sm" type="button"
-                            onClick={() => setGrades(grades.map((g, i) => i === index
-                              ? { ...g, classes: g.classes.filter((_, classI) => classI !== classIndex) }
-                              : g))}>移除</button>
+                {["高中", "初中"].map((group) => (
+                  <div className="song-grade-group" key={group}>
+                    <h4 className="song-grade-group-title">{group}</h4>
+                    {standardGradeRows.filter((row) => row.group === group).map((row) => {
+                      const draft = grades.find((g) => g.key === row.key);
+                      return (
+                        <div className="song-grade-block" key={row.key}>
+                          <label className="song-check song-grade-check">
+                            <input type="checkbox" checked={Boolean(draft)}
+                              onChange={(e) => toggleGrade(row.key, row.label, e.target.checked)} />
+                            <b>{row.label}</b>
+                            <span className="muted">
+                              {draft ? `已勾选 ${draft.classes.length} 个班` : "未启用"}
+                            </span>
+                          </label>
+                          <div className="song-class-grid">
+                            {classNamesFor(row.key, row.classCount).map((name) => (
+                              <label key={name} className="song-check song-class-check">
+                                <input type="checkbox" disabled={!draft}
+                                  checked={Boolean(draft?.classes.some((klass) => klass.name === name))}
+                                  onChange={(e) => toggleClass(row.key, name, e.target.checked)} />
+                                {name}
+                              </label>
+                            ))}
+                          </div>
                         </div>
-                      ))}
-                      <button className="btn btn-ghost btn-sm" type="button"
-                        onClick={() => setGrades(grades.map((g, i) => i === index
-                          ? { ...g, classes: [...g.classes, { name: "" }] }
-                          : g))}>添加班级</button>
-                    </div>
-                    {grade.inactiveClasses.length > 0 && (
-                      <div className="song-inactive-line">
-                        <span className="muted">已停用班级：</span>
-                        {grade.inactiveClasses.map((klass) => (
-                          <button key={klass.id ?? klass.name} className="btn btn-ghost btn-sm" type="button"
-                            onClick={() => restoreClass(grade.key, klass.name)}>恢复 {klass.name}</button>
-                        ))}
-                      </div>
-                    )}
+                      );
+                    })}
                   </div>
                 ))}
-                <button className="btn btn-secondary btn-sm" type="button"
-                  onClick={() => setGrades([...grades, { key: "", label: "", classes: [], inactiveClasses: [] }])}>
-                  添加年级
-                </button>
-                {inactiveGrades.length > 0 && (
-                  <div className="song-inactive-grades">
-                    <h4>已停用年级 / 班级</h4>
-                    <p className="muted">停用不删除历史；恢复后会重新参与周轮换。</p>
-                    {inactiveGrades.map((grade) => (
-                      <div className="song-inactive-grade" key={grade.key}>
-                        <span>
-                          <b>{grade.label}</b>（{grade.key}）
-                          {grade.classes.length > 0 && ` · ${grade.classes.map((klass) => klass.name).join("、")}`}
-                        </span>
-                        <button className="btn btn-ghost btn-sm" type="button"
-                          onClick={() => restoreGrade(grade.key)}>恢复年级</button>
-                      </div>
-                    ))}
+                {extraGrades.length > 0 && (
+                  <div className="song-grade-group">
+                    <h4 className="song-grade-group-title">其他年级（已存在）</h4>
+                    <p className="muted">非标准年级保留在这里，勾选状态与上面一致；停用不删除历史。</p>
+                    {extraGrades.map((row) => {
+                      const draft = grades.find((g) => g.key === row.key);
+                      return (
+                        <div className="song-grade-block" key={row.key}>
+                          <label className="song-check song-grade-check">
+                            <input type="checkbox" checked={Boolean(draft)}
+                              onChange={(e) => toggleGrade(row.key, row.label, e.target.checked)} />
+                            <b>{row.label}</b>
+                            <span className="muted">{row.key}</span>
+                          </label>
+                          <div className="song-class-grid">
+                            {classNamesFor(row.key, 0).map((name) => (
+                              <label key={name} className="song-check song-class-check">
+                                <input type="checkbox" disabled={!draft}
+                                  checked={Boolean(draft?.classes.some((klass) => klass.name === name))}
+                                  onChange={(e) => toggleClass(row.key, name, e.target.checked)} />
+                                {name}
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
 

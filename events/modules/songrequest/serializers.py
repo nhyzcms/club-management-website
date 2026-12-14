@@ -9,7 +9,8 @@ from .models import SongSeason
 
 
 class ProfileInput(serializers.Serializer):
-    real_name = serializers.CharField(max_length=64, trim_whitespace=True)
+    """首次登记年级 / 班级；姓名不在输入里（锁定账户实名）。"""
+
     grade_key = serializers.SlugField(max_length=24)
     class_name = serializers.CharField(max_length=32, trim_whitespace=True)
 

@@ -167,20 +167,52 @@ class ProfileQuotaTests(SongFixture):
     def test_profile_locks_class(self):
         student = services.set_profile(
             self.season, self.student_user,
-            real_name="张三", grade_key="g6", class_name="1班",
+            grade_key="g6", class_name="1班",
         )
         self.assertIsNotNone(student.class_locked_at)
         with self.assertRaises(services.SubmissionError):
             services.set_profile(
                 self.season, self.student_user,
-                real_name="张三", grade_key="g6", class_name="2班",
+                grade_key="g6", class_name="2班",
             )
+
+    @mock.patch("events.modules.songrequest.ai.queue_review", return_value="")
+    def test_teacher_can_register_and_submit(self, _queue):
+        """教师与学生同权：登记任教年级 / 班级后即可投稿。"""
+        student = services.set_profile(
+            self.season, self.teacher,
+            grade_key="g6", class_name="1班",
+        )
+        self.assertEqual(student.real_name, "李老师")
+        self.assertIsNotNone(student.class_locked_at)
+        submission = services.create_submission(
+            self.season, self.teacher,
+            title="歌唱祖国", artist="群星", platform="netease",
+            url="https://music.163.com/song?id=77",
+        )
+        self.assertEqual(submission.status, SongSubmission.STATUS_AI_PENDING)
+
+    def test_profile_name_comes_from_account(self):
+        """姓名锁定账户实名：即使调用方硬塞姓名也不采纳。"""
+        student = services.set_profile(
+            self.season, self.student_user,
+            grade_key="g6", class_name="1班",
+        )
+        self.assertEqual(student.real_name, "张三")
+
+    def test_profile_requires_account_real_name(self):
+        user = User.objects.create_user(username="noname", password="p")
+        make_profile(user, identity="student", real_name="")
+        grant_verification(user)
+        with self.assertRaises(services.SubmissionError) as ctx:
+            services.set_profile(self.season, user, grade_key="g6", class_name="1班")
+        self.assertIn("真实姓名", str(ctx.exception))
 
     @mock.patch("events.modules.songrequest.ai.queue_review", return_value="")
     def test_submission_quota_and_active(self, _queue):
         services.set_profile(
             self.season, self.student_user,
-            real_name="张三", grade_key="g6", class_name="1班",
+            grade_key="g6", class_name="1班",
         )
         first = services.create_submission(
             self.season, self.student_user,
@@ -199,7 +231,7 @@ class ProfileQuotaTests(SongFixture):
     def test_daily_limit_after_rejects(self, _queue):
         services.set_profile(
             self.season, self.student_user,
-            real_name="张三", grade_key="g6", class_name="1班",
+            grade_key="g6", class_name="1班",
         )
         for index in range(2):
             sub = services.create_submission(
@@ -221,7 +253,7 @@ class ProfileQuotaTests(SongFixture):
     def test_dedupe_active_and_recent(self, _queue):
         services.set_profile(
             self.season, self.student_user,
-            real_name="张三", grade_key="g6", class_name="1班",
+            grade_key="g6", class_name="1班",
         )
         other = self.make_student("李四", self.grades[0], self.grades[0].classes.first())
         self.make_submission(other, title="晴天", artist="周杰伦", status=SongSubmission.STATUS_APPROVED)
@@ -237,7 +269,7 @@ class ProfileQuotaTests(SongFixture):
     def test_dedupe_recent_played(self, _queue):
         services.set_profile(
             self.season, self.student_user,
-            real_name="张三", grade_key="g6", class_name="1班",
+            grade_key="g6", class_name="1班",
         )
         other = self.make_student("李四", self.grades[0], self.grades[0].classes.first())
         self.make_submission(
@@ -404,7 +436,7 @@ class AITests(SongFixture):
         self.rule.save(update_fields=["banned_artists"])
         services.set_profile(
             self.season, self.student_user,
-            real_name="张三", grade_key="g6", class_name="1班",
+            grade_key="g6", class_name="1班",
         )
         sub = services.create_submission(
             self.season, self.student_user,
@@ -419,7 +451,7 @@ class AITests(SongFixture):
     def test_ai_unavailable_goes_manual(self):
         services.set_profile(
             self.season, self.student_user,
-            real_name="张三", grade_key="g6", class_name="1班",
+            grade_key="g6", class_name="1班",
         )
         sub = services.create_submission(
             self.season, self.student_user,
@@ -468,6 +500,39 @@ class PermissionTests(SongFixture):
         self.assertTrue(resp.data["is_admin"])
         self.assertTrue(resp.data["can_broadcast"])
 
+    def test_teacher_can_participate(self):
+        """教师已认证 → 允许参与点歌（2026-12 新需求）。"""
+        self.client.force_authenticate(user=self.teacher)
+        resp = self.client.get("/events/song/portal/")
+        self.assertTrue(resp.data["can_participate"])
+        self.assertEqual(resp.data["profile"]["real_name"], "李老师")
+        resp = self.client.post("/events/song/profile/", {
+            "grade_key": "g6", "class_name": "1班",
+        }, format="json")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["student"]["real_name"], "李老师")
+
+    def test_graduate_cannot_participate(self):
+        user = User.objects.create_user(username="graduate", password="p")
+        make_profile(user, identity="graduate", real_name="已毕业")
+        grant_verification(user)
+        self.client.force_authenticate(user=user)
+        resp = self.client.get("/events/song/portal/")
+        self.assertFalse(resp.data["can_participate"])
+        resp = self.client.post("/events/song/profile/", {
+            "grade_key": "g6", "class_name": "1班",
+        }, format="json")
+        self.assertEqual(resp.status_code, 403)
+
+    def test_profile_payload_name_is_ignored(self):
+        """前端即使还传 real_name，也不会写进档案。"""
+        self.client.force_authenticate(user=self.student_user)
+        resp = self.client.post("/events/song/profile/", {
+            "real_name": "冒名", "grade_key": "g6", "class_name": "1班",
+        }, format="json")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["student"]["real_name"], "张三")
+
     def test_portal_marks_broadcaster(self):
         self.client.force_authenticate(user=self.broadcaster)
         resp = self.client.get("/events/song/portal/")
@@ -495,7 +560,7 @@ class MetadataCrossCheckTests(SongFixture):
         super().setUp()
         services.set_profile(
             self.season, self.student_user,
-            real_name="张三", grade_key="g6", class_name="1班",
+            grade_key="g6", class_name="1班",
         )
 
     @mock.patch("events.modules.songrequest.ai.queue_review", return_value="")
@@ -575,7 +640,7 @@ class MetadataAPITests(SongFixture):
         self.client.force_authenticate(user=self.student_user)
         services.set_profile(
             self.season, self.student_user,
-            real_name="张三", grade_key="g6", class_name="1班",
+            grade_key="g6", class_name="1班",
         )
 
     @mock.patch("events.modules.songrequest.views.metadata_mod.fetch_metadata")

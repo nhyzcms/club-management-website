@@ -13,6 +13,7 @@ import {
 } from "../../api/song";
 import { detectSongLink, duplicateReason, metadataMatches } from "../../utils/songMeta";
 import SongRejectModal from "../../components/song/SongRejectModal";
+import ConfirmModal from "../../components/ConfirmModal";
 import { isMobileDevice } from "../../utils/device";
 import "../../styles/song.css";
 
@@ -95,7 +96,9 @@ function SongContent() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [profileForm, setProfileForm] = useState({ real_name: "", grade_key: "", class_name: "" });
+  const [profileForm, setProfileForm] = useState({ grade_key: "", class_name: "" });
+  // 账户没填真实姓名时弹窗提示去补填；关掉后本次停留在页面内，不再反复弹。
+  const [namePromptDismissed, setNamePromptDismissed] = useState(false);
   const [form, setForm] = useState({ title: "", artist: "", url: "" });
   const [tracks, setTracks] = useState<SongTrackRow[]>([]);
   const [linkInfo, setLinkInfo] = useState<SongLinkInfo | null>(null);
@@ -118,7 +121,6 @@ function SongContent() {
         const trackRows = await songApi.tracks().catch(() => ({ results: [] as SongTrackRow[] }));
         setTracks(trackRows.results);
         setProfileForm((prev) => ({
-          real_name: prev.real_name || data.me?.real_name || "",
           grade_key: prev.grade_key || data.grades[0]?.key || "",
           class_name: prev.class_name || data.grades[0]?.classes[0]?.name || "",
         }));
@@ -187,12 +189,21 @@ function SongContent() {
     [portal, profileForm.grade_key],
   );
 
+  // 在校生 / 教师都可参与；服务端已给出 can_participate，前端不再自己判身份。
   const studentReady = Boolean(
     portal?.authenticated
-    && portal.profile?.is_verified
-    && portal.profile?.identity === "student",
+    && (portal.can_participate
+      ?? (portal.profile?.is_verified
+        && ["student", "teacher"].includes(portal.profile?.identity || ""))),
   );
+  const isTeacher = portal?.profile?.identity === "teacher";
+  const accountRealName = (portal?.profile?.real_name || "").trim();
+  const hasAccountRealName = Boolean(accountRealName);
   const registered = Boolean(portal?.me?.registered);
+  const showNamePrompt = Boolean(
+    studentReady && !registered
+    && !hasAccountRealName && !namePromptDismissed,
+  );
   const canSubmit = Boolean(portal?.me?.can_submit);
   const blockedLanguageLabels = portal?.rule
     ? [
@@ -366,6 +377,21 @@ function SongContent() {
 
   return (
     <div className="song-page">
+      {showNamePrompt && (
+        <ConfirmModal
+          title="账户无对应真实姓名"
+          confirmLabel="立即填写"
+          cancelLabel="取消"
+          onCancel={() => setNamePromptDismissed(true)}
+          onConfirm={() => {
+            setNamePromptDismissed(true);
+            window.location.hash = "#/profile";
+          }}
+        >
+          点歌档案的姓名直接取自账户实名，当前账户还没有登记真实姓名。
+          请先在「个人资料」补填，再回到点歌台登记年级 / 班级。
+        </ConfirmModal>
+      )}
       {pendingRejections.length > 0 && (
         <SongRejectModal
           items={pendingRejections.slice(0, 3)}
@@ -424,7 +450,7 @@ function SongContent() {
           {!portal.authenticated && (
             <div className="card card-pad song-callout">
               <h3>登录后点歌</h3>
-              <p className="muted">点歌需要先登录，并完成账号认证。认证通过后，第一次登记姓名 / 年级 / 班级，之后本学期锁定。</p>
+              <p className="muted">点歌需要先登录，并完成账号认证。认证通过后，第一次登记年级 / 班级，之后本学期锁定；姓名取自账户实名，不能在这里改。</p>
               <button className="btn btn-primary" type="button" onClick={() => openLogin()}>登录 / 注册</button>
             </div>
           )}
@@ -433,8 +459,8 @@ function SongContent() {
             <div className="card card-pad song-callout">
               <h3>还不是点歌身份</h3>
               <p className="muted">
-                点歌平台仅限已认证在校生使用。当前账号
-                {portal.profile?.is_verified ? "身份不是「在校生」" : "还没有完成认证"}，
+                点歌平台仅限已认证的在校生 / 教师使用。当前账号
+                {portal.profile?.is_verified ? "身份不是「在校生」或「教师」" : "还没有完成认证"}，
                 请先到个人资料页完成认证 / 修改身份。
               </p>
               <a className="btn btn-secondary" href="#/profile">去个人资料</a>
@@ -444,16 +470,26 @@ function SongContent() {
           {studentReady && !registered && (
             <form className="card card-pad song-form" onSubmit={submitProfile}>
               <h3>首次登记</h3>
-              <p className="muted">姓名、年级、班级提交后本学期锁定，下学期自动解锁。</p>
+              <p className="muted">
+                {isTeacher
+                  ? "姓名取自账户实名；任教年级和班级提交后本学期锁定，下学期自动解锁。"
+                  : "姓名取自账户实名；年级和班级提交后本学期锁定，下学期自动解锁。"}
+              </p>
+              {!hasAccountRealName && (
+                <div className="song-alert song-alert-warn">
+                  账户无对应真实姓名，无法登记点歌档案。
+                  <a className="song-inline-link" href="#/profile">去个人资料补填</a>
+                </div>
+              )}
               <div className="song-form-grid">
                 <label className="field">
                   <span>点歌人姓名</span>
-                  <input className="input" value={profileForm.real_name}
-                    onChange={(e) => setProfileForm({ ...profileForm, real_name: e.target.value })}
-                    maxLength={64} required />
+                  <input className="input" value={accountRealName || "（账户未填写真实姓名）"}
+                    readOnly disabled aria-readonly="true" />
+                  <span className="song-field-hint">姓名锁定账户实名，不可在此修改</span>
                 </label>
                 <label className="field">
-                  <span>年级</span>
+                  <span>{isTeacher ? "任教年级" : "年级"}</span>
                   <select className="select" value={profileForm.grade_key}
                     onChange={(e) => {
                       const grade = portal.grades.find((g) => g.key === e.target.value);
@@ -467,7 +503,7 @@ function SongContent() {
                   </select>
                 </label>
                 <label className="field">
-                  <span>班级</span>
+                  <span>{isTeacher ? "任教班级" : "班级"}</span>
                   <select className="select" value={profileForm.class_name}
                     onChange={(e) => setProfileForm({ ...profileForm, class_name: e.target.value })}>
                     {(selectedGrade?.classes || []).map((c) => (
@@ -476,13 +512,17 @@ function SongContent() {
                   </select>
                 </label>
               </div>
-              <button className="btn btn-primary" type="submit" disabled={busy}>登记并锁定</button>
+              <button className="btn btn-primary" type="submit" disabled={busy || !hasAccountRealName}>
+                登记并锁定
+              </button>
             </form>
           )}
 
           {studentReady && registered && (
             <div className="card card-pad song-profile-line">
-              <span className="badge badge-neutral">{portal.me?.grade} {portal.me?.class_name}</span>
+              <span className="badge badge-neutral">
+                {isTeacher ? "任教 " : ""}{portal.me?.grade} {portal.me?.class_name}
+              </span>
               <span>{portal.me?.real_name}</span>
               <span className="muted">班级已锁定，下学期自动解锁</span>
             </div>

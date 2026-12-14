@@ -39,27 +39,33 @@ SUCCESS_LIMIT = 1
 RECENT_PLAYED_DAYS = 30
 
 
-def _profile_name(user) -> str:
+def account_real_name(user) -> str:
+    """账户实名（``AccountIdentity.real_name``），点歌档案姓名唯一来源。
+
+    2026-12 起姓名不再由学生在点歌页填写：注册 / 认证时已经写过实名，
+    这里直接取账户上的那一份。**不**回退到登录名——回退会让「没填实名」
+    悄悄变成学号 / 昵称，档案里出现一批假姓名。
+    """
     identity = getattr(user, "identity_record", None)
-    return ((getattr(identity, "real_name", "") or "").strip() or user.get_username())[:64]
+    return ((getattr(identity, "real_name", "") or "").strip())[:64]
 
 
 def get_student(season, user):
     return SongStudent.objects.filter(season=season, user=user).first()
 
 
-def set_profile(season, user, *, real_name: str, grade_key: str, class_name: str) -> SongStudent:
-    """首次登记姓名 / 年级 / 班级；登记即锁定，本学期不能再改。"""
+def set_profile(season, user, *, grade_key: str, class_name: str) -> SongStudent:
+    """首次登记年级 / 班级（姓名锁定账户实名）；登记即锁定，本学期不能再改。"""
     if season.status != season.STATUS_ACTIVE:
         raise SubmissionError("当前学期未开放")
     today = song_today()
     if today < season.start_date or today > season.end_date:
         raise SubmissionError("当前不在学期时间范围内")
-    real_name = (real_name or "").strip()[:64]
+    real_name = account_real_name(user)
     grade_key = (grade_key or "").strip()
     class_name = (class_name or "").strip()[:32]
     if not real_name:
-        raise SubmissionError("请填写点歌人姓名")
+        raise SubmissionError("账户无对应真实姓名，请先在个人资料中补填")
     if not grade_key or not class_name:
         raise SubmissionError("请选择年级和班级")
 
@@ -219,7 +225,7 @@ def create_submission(
             .first()
         )
         if student is None or student.klass_id is None:
-            raise SubmissionError("请先登记点歌人姓名、年级和班级")
+            raise SubmissionError("请先登记年级和班级")
         if (student.grade_id and not student.grade.active) or (
             student.klass_id and not student.klass.active
         ):
@@ -287,7 +293,7 @@ def quotas(season, user) -> dict:
             "daily_limit": DAILY_LIMIT, "daily_used": 0,
             "success_limit": SUCCESS_LIMIT, "success_used": 0,
             "active": False, "can_submit": False,
-            "reason": "请先登记姓名、年级和班级",
+            "reason": "请先登记年级和班级",
         }
     day_used = student.day_submit_count if student.last_submit_date == today else 0
     active = SongSubmission.objects.filter(
