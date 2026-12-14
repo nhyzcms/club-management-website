@@ -6,6 +6,61 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}南汇一中 · 传媒社{% endblock %}</title>
 <link rel="stylesheet" type="text/css" href="{% static 'legacy/legacy.css' %}?v={{ asset_version }}">
+<!--[if lt IE 6]><style type="text/css">
+/* IE 5.0/5.01/5.5 专属补丁（真机 Win2000 + IE 5.01 实测，2026-12）：
+   1) 文件末尾那节 * html { height: 1% } 是给 IE6 开 hasLayout 用的，IE6 把 1% 当 auto；
+      IE5 照字面算成 1% 高，再被同一条规则里的 overflow:hidden 裁掉，内容整块空白。
+      这里还原 height:auto，并补 width:100% 当 hasLayout 开关 —— IE5 不认 zoom，
+      有 layout 才会包住浮动子元素（.stat-row/.meta-row/.when-row 的左右两列、
+      .search 的输入框与按钮、各两栏容器都靠这个，否则 float 会逃出去压住后面的块）。
+      带固定宽度的 .footer-inner 不需要 width（它本来就有 hasLayout），单独一条。
+   2) IE5 不画「没写固定宽度的 inline-block」的盒子（7a/7e 实测：按钮白底丢了、
+      徽章标签全变成裸文字），但 float 能正常画盒（7b 实测）。按钮/徽章/标签改左浮动，
+      它们的父容器在上一条里已经补了 width:100%。带固定宽高的 .bar 不受影响。
+   3) IE5 不认 margin:0 auto 居中，而且 96% 宽 + 左右 2% 外边距在它身上左右不对称（实测）。
+      改成 width:auto + 左右各 20px 固定外边距，宽度和留白都由浏览器自己算。 */
+* html .home-grid, * html .stat-row,
+* html .news-layout, * html .feature,
+* html .news-item, * html .hot-list li,
+* html .tag-cloud, * html .search,
+* html .detail-layout, * html .meta-row,
+* html .type-tabs, * html .pc-meta,
+* html .when-row, * html .exhibit-grid,
+* html .tutorial-layout, * html .about-layout,
+* html .article pre, * html .prose pre,
+* html .media-box
+{ height: auto; width: 100%; zoom: 1; }
+* html .footer-inner { height: auto; zoom: 1; }
+* html .hero-actions, * html .media-actions, * html .article-actions,
+* html .act-line, * html .article-meta, * html .article-tags,
+* html .footer-meta
+{ width: 100%; }
+* html .btn, * html .article-actions .btn-mini { float: left; }
+* html .act-line .st, * html .act-line .badge,
+* html .article-meta .st, * html .article-meta .badge,
+* html .pc-meta .st, * html .pc-meta .badge,
+* html .tag-cloud .chip, * html .article-tags .chip,
+* html .footer-test-env, * html .footer-version { float: left; }
+* html .act-line .badge, * html .article-meta .badge { margin-right: 6px; }
+* html .wrap, * html .topbar-inner, * html .hero-inner, * html .footer-inner
+{ width: auto; margin-left: 20px; margin-right: 20px; }
+/* 展品卡片：legacy.css 里给 IE6 的 `* html .exhibit-media { height: 1%; }`
+   在 IE5 上会被算成 1% 高 + overflow:hidden，把展品图整块裁掉（只剩标题）。
+   这里还原成 auto；无封面占位文字也按 IE6 那套改成静态块。 */
+* html .exhibit-media { height: auto; line-height: normal; }
+* html .exhibit-media .ph-img { position: static; display: block; width: auto; height: auto; margin: 0; padding: 44px 12px; }
+/* 头条区不再覆盖：IE5 认 * html，会继承 legacy.css 给 IE6 的 `.feature-body
+   { height: 240px; }` 与绝对定位的 `.feature-meta`（bottom:20px），作者行贴
+   底、与 IE6 一致。之前把它改成 height:auto 并把作者行放回普通流，作者行会
+   贴在摘要下面，卡片下半空出一截（IE5.01 实测）。`.hero-badge` 与
+   `.changelog-current` 是没有固定宽度的 inline-block，IE5 不画盒，改成
+   float；对应标题清浮动。头条的 `.badge` 不能 float：它前面是左浮动的
+   `.feature-media`，给 h2 加 clear:left 会把标题挤到图片下方。 */
+* html .hero-badge { float: left; }
+* html .hero h2 { clear: left; }
+* html .changelog-release h3 { width: 100%; }
+* html .changelog-current { float: right; }
+</style><![endif]-->
 </head>
 <body>
 {% if is_test_env %}<div class="test-banner"><span class="test-badge">TEST</span>测试环境 · 数据与生产隔离 · 请勿录入真实数据<a class="test-banner-link" href="{{ production_url }}">返回生产 →</a></div>

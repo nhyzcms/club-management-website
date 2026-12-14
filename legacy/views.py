@@ -277,7 +277,7 @@ def not_found(request, *args, **kwargs):
     """
     return _render("legacy/missing.html", {
         "what": "这个页面不存在，可能是地址写错了，或内容已经下线。",
-    }, status=404)
+    }, status=404, request=request)
 
 
 @readonly
@@ -521,7 +521,14 @@ def image(request, token):
         "X-Robots-Tag": "noindex",
     }
     if request.method == "HEAD":
+        try:
+            size = path.stat().st_size
+        except OSError:
+            return _image_missing()
         response = HttpResponse(content_type="image/jpeg")
+        # HEAD 要与 GET 的头一致：FileResponse 自己会补 Content-Length，
+        # 空响应不会，少了它客户端/缓存会以为资源长度未知。
+        response["Content-Length"] = str(size)
     else:
         try:
             handle = path.open("rb")
