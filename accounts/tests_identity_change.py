@@ -44,8 +44,24 @@ class CanManageIdentityForTest(TestCase):
         self.assertTrue(can_manage_identity_for(holder, plain))
         self.assertFalse(can_manage_identity_for(holder, peer))
         self.assertFalse(can_manage_identity_for(holder, boss))
-        # 不能改自己（平级）
+        # 普通管理员不能改自己（平级）
         self.assertFalse(can_manage_identity_for(holder, holder))
+
+    def test_superuser_exempt_from_rank(self):
+        """超管可改任何人的身份，包括自己和其他超管。"""
+        boss = User.objects.create_superuser(username="sb1", email="sb1@example.com", password="x")
+        boss2 = User.objects.create_superuser(username="sb2", email="sb2@example.com", password="x")
+        peer = User.objects.create_user(username="sb_peer", password="x", is_staff=True)
+
+        self.assertTrue(can_manage_identity_for(boss, boss))
+        self.assertTrue(can_manage_identity_for(boss, boss2))
+        self.assertTrue(can_manage_identity_for(boss, peer))
+
+    def test_non_superuser_cannot_touch_superuser(self):
+        """非超管（即便持 manage_identity）仍然改不了超管。"""
+        staff = User.objects.create_user(username="plain_staff", password="x", is_staff=True)
+        boss = User.objects.create_superuser(username="sb3", email="sb3@example.com", password="x")
+        self.assertFalse(can_manage_identity_for(staff, boss))
 
     def test_anonymous_never(self):
         target = User.objects.create_user(username="t2", password="x")
@@ -191,6 +207,39 @@ class AdminIdentityChangeTest(TestCase):
         resp = self._change("graduate", "想改同事", is_staff="on")
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(self._identity().identity, "student")
+
+    def test_superuser_can_change_own_identity_without_self_notification(self):
+        boss = User.objects.create_superuser(
+            username="self_boss", email="selfboss@example.com", password="x",
+        )
+        make_profile(user=boss, real_name="站长", identity="teacher", department="sports")
+        self.target = boss
+        self.client.force_login(boss)
+        resp = self._change("graduate", "自己填错了", is_staff="on", is_superuser="on")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        row = self._identity()
+        self.assertEqual(row.identity, "graduate")
+        self.assertEqual(row.department, "")
+        # 改自己不发「你的身份被改了」的通知，但 History 仍要留痕
+        self.assertFalse(Notification.objects.filter(event="identity_changed").exists())
+        from django.core import mail
+
+        self.assertEqual(len(mail.outbox), 0)
+        self.assertTrue(
+            LogEntry.objects.filter(
+                object_id=str(boss.pk), change_message__contains="自己填错了",
+            ).exists()
+        )
+
+    def test_superuser_can_change_another_superuser(self):
+        boss = User.objects.create_superuser(username="boss_a", email="a@example.com", password="x")
+        other = User.objects.create_superuser(username="boss_b", email="b@example.com", password="x")
+        make_profile(user=other, real_name="另一位站长", identity="student")
+        self.target = other
+        self.client.force_login(boss)
+        resp = self._change("teacher", "统一口径", is_staff="on", is_superuser="on")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(self._identity().identity, "teacher")
 
     def test_superuser_identity_is_protected(self):
         boss = User.objects.create_superuser(username="boss2", email="b2@example.com", password="x")
