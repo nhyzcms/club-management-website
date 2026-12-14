@@ -45,33 +45,70 @@ function submission(overrides: Partial<SongSubmission> = {}): SongSubmission {
 describe("点歌 AI 配置", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("OpenCode-GO 预设自动填入 session 请求头并拉模型", async () => {
+  it("打开页面自动拉模型列表，成功后模型只能下拉选", async () => {
     vi.spyOn(songApi, "aiConfig").mockResolvedValue(aiConfig());
     const models = vi.spyOn(songApi, "aiModels").mockResolvedValue({
       ok: true,
       models: ["deepseek-v4.1-flash", "deepseek-v4-pro"],
     });
     render(<AITab onError={vi.fn()} onNotice={vi.fn()} />);
-    await screen.findByDisplayValue("deepseek-v4.1-flash");
-    const select = screen.getByRole("combobox", { name: "服务商预设" });
-    fireEvent.change(select, { target: { value: "opencode-go" } });
+    await waitFor(() => expect(models).toHaveBeenCalledTimes(1));
+    expect(models.mock.calls[0][0]).toMatchObject({ base_url: "https://opencode.ai/zen/go/v1" });
 
-    expect((screen.getByRole("combobox", { name: /模型 ID/ }) as HTMLInputElement).value).toBe(
+    const select = (await screen.findByRole("combobox", { name: /模型 ID/ })) as HTMLSelectElement;
+    await waitFor(() => expect(select.value).toBe("deepseek-v4.1-flash"));
+    // 拉到列表后不再有可自由输入的模型框
+    expect(screen.queryByRole("textbox", { name: /模型 ID/ })).toBeNull();
+    expect(Array.from(select.options).map((item) => item.value)).toEqual([
       "deepseek-v4.1-flash",
+      "deepseek-v4-pro",
+    ]);
+  });
+
+  it("模型列表拉取失败时退回手填", async () => {
+    vi.spyOn(songApi, "aiConfig").mockResolvedValue(aiConfig());
+    vi.spyOn(songApi, "aiModels").mockResolvedValue({
+      ok: false,
+      error: "该服务没有 /models 接口（HTTP 404）：请手动填写模型 ID",
+    });
+    render(<AITab onError={vi.fn()} onNotice={vi.fn()} />);
+    const input = (await screen.findByRole("textbox", { name: /模型 ID/ })) as HTMLInputElement;
+    expect(input.value).toBe("deepseek-v4.1-flash");
+    expect(screen.getByText(/模型列表获取失败/)).toBeTruthy();
+    fireEvent.change(input, { target: { value: "my-custom-model" } });
+    expect(input.value).toBe("my-custom-model");
+  });
+
+  it("OpenCode-GO 预设自动填入 session 请求头并重新拉模型", async () => {
+    vi.spyOn(songApi, "aiConfig").mockResolvedValue(aiConfig());
+    const models = vi.spyOn(songApi, "aiModels").mockResolvedValue({
+      ok: true,
+      models: ["deepseek-v4.1-flash", "deepseek-v4-pro"],
+    });
+    render(<AITab onError={vi.fn()} onNotice={vi.fn()} />);
+    // 等自动拉取结束（fieldset 在 loading 期间是 disabled 的）。
+    const preset = await screen.findByRole("combobox", { name: "服务商预设" });
+    await screen.findByRole("combobox", { name: /模型 ID/ });
+    fireEvent.change(preset, { target: { value: "opencode-go" } });
+
+    await waitFor(() => expect(models.mock.calls.length).toBeGreaterThanOrEqual(2));
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("combobox", { name: /模型 ID/ }) as HTMLSelectElement).value,
+      ).toBe("deepseek-v4.1-flash"),
     );
     fireEvent.click(screen.getByRole("button", { name: "展开高级选项" }));
     const headers = screen.getByRole("textbox", { name: /自定义请求头/ }) as HTMLTextAreaElement;
     expect(headers.value).toContain("x-opencode-session");
     expect(headers.value).toContain("x-opencode-client");
-    await waitFor(() => expect(models).toHaveBeenCalledTimes(1));
-    expect(models.mock.calls[0][0]).toMatchObject({
-      base_url: "https://opencode.ai/zen/go/v1",
-    });
-    expect(JSON.stringify(models.mock.calls[0][0])).toContain("x-opencode-session");
+    expect(JSON.stringify(models.mock.calls[models.mock.calls.length - 1][0])).toContain(
+      "x-opencode-session",
+    );
   });
 
   it("已存 OpenCode 配置缺请求头时，体检可一键补全", async () => {
     vi.spyOn(songApi, "aiConfig").mockResolvedValue(aiConfig());
+    vi.spyOn(songApi, "aiModels").mockResolvedValue({ ok: true, models: ["deepseek-v4.1-flash"] });
     render(<AITab onError={vi.fn()} onNotice={vi.fn()} />);
     const fix = await screen.findByRole("button", { name: /补全 OpenCode 请求头/ });
     fireEvent.click(fix);
