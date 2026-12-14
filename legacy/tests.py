@@ -1510,6 +1510,8 @@ class WebpFallbackTest(LegacyTestCase):
         response = self.client.head(url)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.content, b"")
+        self.assertGreater(int(response["Content-Length"]), 0, "HEAD 也要给出长度")
+        self.assertEqual(response["Content-Type"], "image/jpeg")
 
     def test_missing_fallback_token_is_not_cacheable(self):
         missing = "/legacy/img/" + "0" * 40 + ".jpg"
@@ -1718,6 +1720,39 @@ class SiteEnvironmentTest(TestCase):
         body = self._body(secure=False)
         self.assertIn(TEST_ENV_URL, body)
         self.assertNotIn(":52604", body)
+
+    @override_settings(SITE_ENV="test")
+    def test_test_not_found_http_page_returns_to_http_production(self):
+        # 测试环境的 404 页横幅也有「返回生产」；没把 request 传给模板时它
+        # 会固定给 HTTPS，IE6 从明文页点进去又掉回 TLS 死路。
+        response = self.client.get("/legacy/nope/", secure=False)
+        self.assertEqual(response.status_code, 404)
+        body = response.content.decode("utf-8")
+        self.assertIn(settings.LEGACY_HTTP_PRODUCTION_URL, body)
+        self.assertNotIn(PRODUCTION_URL, body)
+
+    def test_ie5_shim_restores_feature_and_badges(self):
+        # IE5.01 继承 legacy.css 的 * html 规则且不认 inline-block：hero 与头条
+        # 的徽标、更新日志的当前版本芯片靠这段条件注释里的规则兜住；头条卡片
+        # 不要再覆盖 .feature-body/.feature-meta，让 IE5 沿用 IE6 的 240px 定高与
+        # 绝对定位作者行（bottom:20px），否则作者行会贴在摘要下面、卡片下半空
+        # 出一截（IE5.01 实测）。
+        response = self.client.get("/legacy/")
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode("utf-8")
+        for rule in (
+            "* html .wrap, * html .topbar-inner, * html .hero-inner, * html .footer-inner",
+            "* html .hero-badge { float: left; }",
+            "* html .changelog-current { float: right; }",
+            "* html .changelog-release h3 { width: 100%; }",
+        ):
+            self.assertIn(rule, body)
+        self.assertNotIn("* html .feature-body", body)
+        self.assertNotIn("* html .feature-inner", body)
+        self.assertNotIn("* html .feature-meta", body)
+        # 头条徽标不能浮：clear:left 会清掉前面左浮动的头图，把标题顶到图下。
+        self.assertNotIn("* html .feature-body .badge", body)
+        self.assertNotIn("* html .feature-body h2", body)
 
     @override_settings(SITE_ENV="test")
     def test_test_http_page_uses_http_production_entry(self):
