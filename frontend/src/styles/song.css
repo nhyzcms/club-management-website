@@ -463,3 +463,45 @@
 
 .song-student-cell { display: inline-flex; align-items: center; gap: 6px; }
 .song-profile-form { display: flex; flex-direction: column; gap: 12px; text-align: left; }
+
+/* 姓名锁定：只读输入 + 字段说明（深浅色都走设计令牌，零硬编码色）。 */
+.song-field-hint { font-size: 12px; color: var(--muted); line-height: 1.5; }
+.song-form .input[readonly],
+.song-form .input:disabled {
+  color: var(--muted);
+  background: color-mix(in oklch, var(--bg) 88%, var(--line));
+  cursor: not-allowed;
+  /* 深色模式下 disabled 的浏览器默认灰会吃掉对比度，用 --muted 保证可读。 */
+  opacity: 1;
+}
+.song-inline-link {
+  margin-left: 6px;
+  color: var(--brand-600);
+  text-decoration: underline;
+  font-weight: 600;
+}
+:root[data-theme="dark"] .song-inline-link { color: var(--brand-300); }
+
+/* 年级 / 班级勾选矩阵（管理端）：高中、初中分组，班级一行铺开。 */
+.song-grade-group { margin: var(--s-3) 0 var(--s-4); }
+.song-grade-group-title {
+  margin: 0 0 6px;
+  font-size: 13px;
+  letter-spacing: .05em;
+  color: var(--muted);
+  text-transform: none;
+}
+.song-grade-check { gap: 8px; font-size: 15px; }
+.song-class-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(74px, 1fr));
+  gap: 4px 10px;
+  margin: 6px 0 0 24px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: color-mix(in oklch, var(--bg) 92%, var(--line));
+}
+.song-class-check { font-size: 14px; }
+.song-class-check input:disabled + * { opacity: .6; }
+.song-class-check:has(input:disabled) { color: var(--muted); cursor: not-allowed; }

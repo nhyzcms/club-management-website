@@ -130,6 +130,9 @@ class AccountIdentity(models.Model):
     class Meta:
         verbose_name = "实名资料"
         verbose_name_plural = "实名资料"
+        permissions = [
+            ("manage_identity", "可以修改用户身份"),
+        ]
 
     def __str__(self):
         return f"{self.user.username}'s identity"
@@ -410,6 +413,30 @@ def can_manage_validity_for(actor, target):
     if target.is_superuser:
         return False
     return rank_of(actor) > rank_of(target)
+
+
+def can_manage_identity_for(actor, target):
+    """actor 能否修改 target 的身份（在校生 / 毕业生 / 教师 …）。
+
+    普通管理员：持 ``accounts.manage_identity``，且 target 层级严格更低——平级 /
+    上位拒绝，超级管理员不可被改。身份会影响社员查询额度等实际权限
+    （``teacher`` + 已认证 = 不限额度），所以不能变成绕过账号层级的旁路。
+
+    超级管理员豁免层级：可改任何账号，**包括自己和其他超管**——超管是平台所有者，
+    身份填错时没有「更高一级」可以求助，只能自己在后台修正。
+    """
+    if actor is None or not getattr(actor, "is_authenticated", False):
+        return False
+    if not actor.has_perm("accounts.manage_identity"):
+        return False
+    if target is None or not getattr(target, "pk", None):
+        return False
+    if actor.is_superuser:
+        return True
+    if target.is_superuser:
+        return False
+    return rank_of(actor) > rank_of(target)
+
 
 
 def sync_appointment_channel(user):
