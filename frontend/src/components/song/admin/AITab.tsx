@@ -125,6 +125,12 @@ export default function AITab({
   const [cfg, setCfg] = useState<SongAIConfig | null>(null);
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [models, setModels] = useState<string[]>([]);
+  /**
+   * 模型列表状态决定模型输入形态：拉到列表后只允许下拉选；拉取失败才退回手填。
+   * idle = 还没试过（例如 Key 还没配），这时也允许手填，避免把人锁死。
+   */
+  const [modelsState, setModelsState] = useState<"idle" | "loading" | "ok" | "failed">("idle");
+  const [modelsError, setModelsError] = useState("");
   const [advanced, setAdvanced] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -140,7 +146,20 @@ export default function AITab({
     setLoading(true);
     songApi
       .aiConfig()
-      .then(apply)
+      .then((data) => {
+        apply(data);
+        // 打开页面就用已保存的连接参数拉一次模型列表：成功则模型只能从列表里选。
+        if (data.base_url && data.api_key_set) {
+          void fetchModels(
+            {
+              base_url: data.base_url,
+              extra_headers: data.extra_headers,
+              timeout_seconds: data.timeout_seconds,
+            },
+            true,
+          );
+        }
+      })
       .catch((err) => onError(errMessage(err)))
       .finally(() => setLoading(false));
   }, [apply, onError]);
@@ -164,9 +183,11 @@ export default function AITab({
       extra_headers_text: headerText,
     });
     setModels([]);
+    setModelsState("idle");
+    setModelsError("");
     onError("");
     if (!draft.api_key.trim() && !cfg?.api_key_set) {
-      onNotice("已填入预设；填好 API Key 后点「拉取模型列表」确认模型可用。");
+      onNotice("已填入预设；填好 API Key 后点「拉取模型列表」，再从列表里选模型。");
       return;
     }
     onNotice(`已填入「${preset.label}」预设，正在获取模型列表…`);
@@ -196,6 +217,10 @@ export default function AITab({
   }
 
   async function save() {
+    if (modelSelectable && !draft.model.trim()) {
+      onError("请先从服务商模型列表中选择模型");
+      return;
+    }
     setSaving(true);
     onError("");
     onNotice("");
@@ -230,22 +255,37 @@ export default function AITab({
     }
   }
 
-  async function fetchModels(input: SongAIConfigInput) {
+  async function fetchModels(input: SongAIConfigInput, quiet = false) {
     setLoadingModels(true);
-    onError("");
-    onNotice("");
+    setModelsState("loading");
+    setModelsError("");
+    if (!quiet) {
+      onError("");
+      onNotice("");
+    }
     try {
       const result = await songApi.aiModels(input);
-      if (result.ok) {
+      if (result.ok && (result.models || []).length > 0) {
         const list = result.models || [];
         setModels(list);
-        onNotice(`已从服务商获取 ${list.length} 个模型。`);
+        setModelsState("ok");
+        if (!quiet) onNotice(`已从服务商获取 ${list.length} 个模型。`);
+      } else if (result.ok) {
+        setModels([]);
+        setModelsState("failed");
+        setModelsError("服务商没有返回任何模型");
+        if (!quiet) onError("服务商没有返回任何模型，可手填模型 ID。");
       } else {
         setModels([]);
-        onError(result.error || "获取模型列表失败");
+        setModelsState("failed");
+        setModelsError(result.error || "获取模型列表失败");
+        if (!quiet) onError(result.error || "获取模型列表失败");
       }
     } catch (err) {
-      onError(errMessage(err));
+      setModels([]);
+      setModelsState("failed");
+      setModelsError(errMessage(err));
+      if (!quiet) onError(errMessage(err));
     } finally {
       setLoadingModels(false);
     }
@@ -286,6 +326,10 @@ export default function AITab({
   const modelMissing = Boolean(
     models.length > 0 && draft.model.trim() && !models.includes(draft.model.trim()),
   );
+  const modelSelectable = modelsState === "ok" && models.length > 0;
+  const modelOptions = draft.model && !models.includes(draft.model)
+    ? [draft.model, ...models]
+    : models;
 
   function fillOpencodeHeaders() {
     const defaults: Record<string, string> = {
@@ -378,7 +422,13 @@ export default function AITab({
               className="input"
               value={draft.base_url}
               placeholder="https://api.deepseek.com/v1"
-              onChange={(e) => patch({ base_url: e.target.value })}
+              onChange={(e) => {
+                patch({ base_url: e.target.value });
+                // 换了服务商，旧列表不再可信：清空后重新拉取 / 手填。
+                setModels([]);
+                setModelsState("idle");
+                setModelsError("");
+              }}
             />
           </label>
           <label className="field">
@@ -397,19 +447,44 @@ export default function AITab({
         <div className="song-form-grid">
           <label className="field">
             <span>模型 ID</span>
-            <input
-              className="input"
-              list="song-ai-models"
-              value={draft.model}
-              placeholder="deepseek-chat"
-              onChange={(e) => patch({ model: e.target.value })}
-            />
-            <datalist id="song-ai-models">
-              {models.map((model) => <option key={model} value={model} />)}
-            </datalist>
-            <small className="muted">
-              可选模型列表只从服务商 /models 获取，不内置写死清单。
-            </small>
+            {modelSelectable ? (
+              <>
+                <select
+                  className="select"
+                  value={draft.model}
+                  onChange={(e) => patch({ model: e.target.value })}
+                >
+                  {!draft.model && <option value="">请选择模型</option>}
+                  {modelOptions.map((model) => (
+                    <option key={model} value={model}>
+                      {models.includes(model) ? model : `${model}（不在服务商列表）`}
+                    </option>
+                  ))}
+                </select>
+                <small className="muted">
+                  已从服务商 /models 获取 {models.length} 个模型，只能从中选择。
+                </small>
+              </>
+            ) : (
+              <>
+                <input
+                  className="input"
+                  value={draft.model}
+                  placeholder="deepseek-chat"
+                  disabled={modelsState === "loading"}
+                  onChange={(e) => patch({ model: e.target.value })}
+                />
+                <small className="muted">
+                  {modelsState === "loading"
+                    ? "正在从服务商获取模型列表…"
+                    : modelsState === "failed"
+                      ? (modelsError.includes("手动填写模型 ID")
+                        ? `模型列表获取失败：${modelsError}`
+                        : `模型列表获取失败（${modelsError || "未知原因"}），可手填模型 ID。`)
+                      : "尚未获取模型列表：可点「拉取模型列表」，拉不到时可手填模型 ID。"}
+                </small>
+              </>
+            )}
             {modelMissing && (
               <small className="song-hint-error">
                 当前模型不在服务商返回的列表里，可能不可用。
