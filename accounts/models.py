@@ -130,6 +130,9 @@ class AccountIdentity(models.Model):
     class Meta:
         verbose_name = "实名资料"
         verbose_name_plural = "实名资料"
+        permissions = [
+            ("manage_identity", "可以修改用户身份"),
+        ]
 
     def __str__(self):
         return f"{self.user.username}'s identity"
@@ -404,6 +407,24 @@ def can_manage_validity_for(actor, target):
     if actor is None or not getattr(actor, "is_authenticated", False):
         return False
     if not actor.has_perm("accounts.manage_validity"):
+        return False
+    if target is None or not getattr(target, "pk", None):
+        return False
+    if target.is_superuser:
+        return False
+    return rank_of(actor) > rank_of(target)
+
+
+def can_manage_identity_for(actor, target):
+    """actor 能否修改 target 的身份（在校生 / 毕业生 / 教师 …）。
+
+    与有效期同一口径：actor 持 ``accounts.manage_identity``，且 target 层级严格更低。
+    平级 / 上位拒绝（含「改自己」），超级管理员恒拒——身份会影响社员查询额度等
+    实际权限（``teacher`` + 已认证 = 不限额度），不能变成绕过账号层级的旁路。
+    """
+    if actor is None or not getattr(actor, "is_authenticated", False):
+        return False
+    if not actor.has_perm("accounts.manage_identity"):
         return False
     if target is None or not getattr(target, "pk", None):
         return False

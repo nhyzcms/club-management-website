@@ -43,6 +43,7 @@ class ReviewSource(NotificationSource):
         Event("closed", "意见反馈了结"),
         Event("report_resolved", "举报处理结果"),
         Event("identity_resolved", "认证审核结果"),
+        Event("identity_changed", "身份信息已变更"),
         Event("password_reset_resolved", "密码重置申请结果"),
     )
     default_channels = ("site",)
