@@ -175,11 +175,9 @@
 
 ### 配置 `GET / PUT /events/song/admin/config/`
 
-`GET` 可带 `?season=<id>` 切换历史学期（缺省 = 进行中 / 最近一个学期）。响应除本学期配置外，还带：
+`GET` 可带 `?season=<id>` 切换历史学期（缺省 = 进行中 / 最近一个学期），响应含 `season` / `announcement` / `writable` / `grades`（**含已停用**，供恢复）/ `rule` / `can_undo` / `ai`（`configured` / `enabled` / `model`）。`GET ?template=1` 返回**新建学期模板**：`rule` 为最近一个学期已保存的准入规则、`inherited_from` 指明来源学期，`previous_structure` 给出上一个学期的年级班级结构，供「复制上学期年级班级」按钮使用（**只复制名称与顺序，不带投稿 / 播放记录 / 停用状态**；纯前端填充表单，不另设接口）。
 
-- `previous_structure`：上一个学期（按开始日期）的年级班级结构，供「复制上学期年级班级」按钮使用（**只复制名称与顺序，不带投稿 / 播放记录 / 停用状态**；纯前端填充表单，不另设接口）；
-- `writable`（已归档学期只读）与 `ai` 摘要（`configured` / `enabled` / `model`）。
-- 新建学期**自动继承上一学期的准入规则**，年级 / 班级不继承——需要沿用结构时用上面的复制按钮。
+- 新建学期（`PUT` 创建）**自动继承上一学期的准入规则**，年级 / 班级不继承——需要沿用结构时用上面的复制按钮。
 
 `PUT` 请求体（顶层三块）：
 
@@ -201,13 +199,11 @@
 
 ### 学期公告 `POST /events/song/admin/announcement/`
 
-`manage_songrequest`；multipart 表单：`season`（学期 ID）+ `file`（`.pdf` / `.docx` / `.doc`，≤20 MB）。每个学期只保留一份，**上传即替换**旧公告（旧文件删除）。归档学期不可上传。启用学期（`activate`）前必须已有公告，否则 400「请先上传点歌公告，再启用学期」。
+`manage_songrequest`；multipart 表单：`season`（学期 ID）+ `file`（`.pdf` / `.docx` / `.doc`，≤20 MB）。每个学期只保留一份，**上传即替换**旧公告（旧文件删除，**已读确认记录一并清空**，学生需重新确认）。归档学期不可上传。启用学期（`activate`）前必须已有公告，否则 400「请先上传点歌公告，再启用学期」。
 
 ### 学期一览 / 切换 `GET /events/song/admin/seasons/`
 
-返回 `{active_id, seasons: [...]}`；每个学期含 `id / name / start_date / end_date / run_weekdays / status / status_label / is_active / writable / counts`（`students` / `submissions` / `played` / `classes` / `covered_classes`），另带 `can_unarchive`（当前用户是否可取消归档）。
-
-`POST /events/song/admin/season/` 用 `{"action": "activate" | "archive" | "unarchive", "season_id": 可选}`：
+返回 `{active_id, seasons: [...]}`；每个学期含 `id / name / start_date / end_date / run_weekdays / status / status_label / is_active / writable / counts`（`students` / `submissions` / `played` / `classes` / `covered_classes`）。归档学期只读；`POST /events/song/admin/season/` 用 `{"action": "activate" | "archive" | "unarchive", "season_id": 可选}` 切换。
 
 - `activate`：要求该学期已有公告；会归档其他进行中学期。已归档学期激活前先 `unarchive`。
 - `archive`：幂等（已归档直接返回现状）。
