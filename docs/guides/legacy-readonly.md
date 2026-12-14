@@ -7,7 +7,7 @@
 给不支持现代 JS / CSS 的浏览器留一个**只读**入口：首页、关于、新闻、活动、教程、更新日志。目标浏览器分三档：现代浏览器观感优先；**IE8 是旧浏览器的设计基线**（CSS 2.1、媒体查询不可用）；**IE6 是实际验收下限**——2026-12 起按 XP/IE6 真机截图逐页修到可读，不再是「象征性兼容」。
 
 - 主站 SPA 在旧浏览器上会落到「请更换浏览器」提示页，提示下方新增「仍然进入精简版（只读，排版从简）」链接（`frontend/template.html`）；也可以直接访问 `/legacy/`。
-- **双入口（2026-12）**：HTTPS 保留给现代浏览器；IE6/7 走明文 HTTP——生产 `http://8.153.145.175/legacy/`，test `http://8.153.145.175:52604/legacy/`（52604 只服务 `/legacy/`）。HTTP 只给只读页，不是整站明文；nginx、HSTS 与防火墙细节见仓库 [`deploy/legacy-http.md`](https://github.com/nhyzcms/club-management-website/blob/main/deploy/legacy-http.md)。
+- **双入口（2026-12）**：HTTPS 保留给现代浏览器；IE6/7 走明文 HTTP——生产 `http://8.153.145.175/legacy/`。test 环境自 2026-12 起只开 HTTPS（52603，复用生产 IP 证书）；明文 52604 仍只服务 `/legacy/`，仅供 IE6 手工直连——**页面不再挂 52604 链接**（生产 IP 带 HSTS，现代浏览器会把 `http://…:52604` 升级成 `https://…:52604`，而该 vhost 只监听明文 → 400）。HTTP 只给只读页，不是整站明文；nginx、HSTS 与防火墙细节见仓库 [`deploy/legacy-http.md`](https://github.com/nhyzcms/club-management-website/blob/main/deploy/legacy-http.md)。
 - 不是第二套前端：不复制数据、不建缓存表、不写库、不碰账号。每个请求直接查主站同一个数据库，内容永远是活的。
 - `/legacy` 少尾斜杠会 **301** 到 `/legacy/`（少了这条会掉进 SPA 兜底变成白屏）；`/legacy/` 下未匹配的路径回 legacy 自己的中文 404 页。
 - 只接受 `GET` / `HEAD`，其余方法 405；浏览器直接 POST 还会先被 CSRF 中间件挡成 403。
@@ -18,12 +18,12 @@
 
 | 路径 | 内容 |
 |---|---|
-| `/legacy/` | 首页：站点简介 + 最新新闻 / 活动 |
+| `/legacy/` | 首页：侧栏「社团概览」（成立时间 / **成员数**，取社员名册行数）+「小工具」（教程集锦入口），主栏最新新闻 / 活动；顶栏不含「教程」（从侧栏进入） |
 | `/legacy/about/` | 关于页五个区块；全景块以文字说明代替（WebGL 在旧浏览器无解） |
 | `/legacy/news/` · `/legacy/news/<id>/` | 新闻列表（搜索 `?q=`、分页 `?page=`）与详情 |
 | `/legacy/activities/` · `/legacy/activities/<id>/` | 活动列表（`?type=deliberation|exhibition|survey`）与详情（展示选项与作品，不提供投票 / 投稿） |
 | `/legacy/tutorials/` · `/legacy/tutorials/<id>/` | 教程列表与详情（文档下载走同源链接，不做内嵌预览） |
-| `/legacy/changelog/` | 当前版本的更新日志（与主站同一份发行说明；无内容时给空状态） |
+| `/legacy/changelog/` | 更新日志：最近 5 个版本（与主站同一份发行说明；无内容时给空状态） |
 
 ## 硬约束（改这个 app 前先读）
 

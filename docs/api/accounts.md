@@ -215,7 +215,8 @@
       "can_review_identity": false, "can_force_publish": false, "can_manage_comment_thread": false, "can_mute_user": false,
       "can_manage_announcement": false, "can_manage_announcements": false, "can_review_password_reset": false,
       "can_manage_events": false, "can_manage_postcard": false, "can_review_postcard": false,
-      "can_manage_songrequest": false, "can_review_songrequest": false, "can_broadcast_songrequest": false
+      "can_manage_songrequest": false, "can_review_songrequest": false, "can_broadcast_songrequest": false,
+      "can_unarchive_songrequest": false
     }},
   "must_change_password": false,
   "role": {"label": "用户", "variant": "user"},
@@ -248,7 +249,7 @@
 | can_review_password_reset | `accounts.review_password_reset` | can_manage_events | `events.manage_events`（通用模块已下线） |
 | can_manage_postcard | `events.manage_postcard` | can_review_postcard | `events.review_postcard` 或 `events.manage_postcard` 或超管 |
 | can_manage_songrequest | `events.manage_songrequest` | can_review_songrequest | `events.review_songrequest` 或 `events.manage_songrequest` 或超管 |
-| can_broadcast_songrequest | `events.broadcast_songrequest` 或 `events.manage_songrequest` 或超管 | | |
+| can_broadcast_songrequest | `events.broadcast_songrequest` 或 `events.manage_songrequest` 或超管 | can_unarchive_songrequest | `events.unarchive_songrequest` 或超管 |
 
 ### 更新资料 / 修改密码
 
@@ -645,7 +646,8 @@
                   "can_review_identity": false, "can_force_publish": false, "can_manage_comment_thread": false, "can_mute_user": false,
                   "can_manage_announcement": false, "can_manage_announcements": false,
                   "can_review_password_reset": false, "can_manage_postcard": false, "can_review_postcard": false,
-                  "can_manage_songrequest": false, "can_review_songrequest": false, "can_broadcast_songrequest": false},
+                  "can_manage_songrequest": false, "can_review_songrequest": false, "can_broadcast_songrequest": false,
+                  "can_unarchive_songrequest": false},
   "groups": ["信息组"]
 }
 ```

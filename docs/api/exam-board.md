@@ -6,6 +6,8 @@
 
 挂载：`config/urls.py` 的 `exam_board/`；WebSocket 在 `config/asgi.py` 注册 `/ws/exam-board/`。科目日期与时刻按 **Asia/Shanghai 墙钟**解读（全局 `TIME_ZONE` 仍为 UTC）；考试列表为 DRF 分页信封（`PAGE_SIZE=20`）。
 
+> 前端表现（2026-12）：`/#/exam` 改为**动态播报舞台**（按时间在列表 / 提醒 / 进行中 / 完成等状态间自动切换，主题跟随主站），纯前端行为，**API 契约不变**；看板打开时按「今天有科目 → 未来最近一场 → 最后一批」自动定位批次。见 [功能一览](../features.md) 第 10 节。
+
 ## 端点一览
 
 | 方法 | 路径 | 认证 | 权限 | 说明 |

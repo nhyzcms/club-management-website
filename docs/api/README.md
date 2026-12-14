@@ -17,6 +17,7 @@
 
 - 一切**非安全方法**（POST / PUT / PATCH / DELETE）必须携带 `X-CSRFToken` 请求头。
 - 获取方式：`GET /auth/csrf/` 会下发 `csrftoken` cookie，前端从 cookie 读值回填请求头。
+- **test 环境的 Cookie 名带 `test_` 前缀**（`SITE_ENV=test`）：`test_csrftoken` / `test_sessionid` / `test_device_token`。生产与 test 同主机名，同名 `Secure` Cookie 在非安全源（HTTP 的 test 入口）会被浏览器静默丢弃（Leave Secure Cookies Alone），因此按环境精确读取；前端 `getCSRFToken` 两个名字都认。
 
 ### 设备标识
 

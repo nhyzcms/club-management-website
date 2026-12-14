@@ -96,6 +96,7 @@
 | `can_manage_songrequest` | `events.manage_songrequest` |
 | `can_review_songrequest` | `events.review_songrequest` 或 `events.manage_songrequest` 或超管 |
 | `can_broadcast_songrequest` | `events.broadcast_songrequest` 或 `events.manage_songrequest` 或超管 |
+| `can_unarchive_songrequest` | `events.unarchive_songrequest` 或超管 |
 
 - 能力是**纯角色投影**（“凭你的角色能不能做 X”）；对象级判断（“能不能动**这条**”）由前端拿 `is_owner` / 对象字段另行组合（如编辑按钮显隐 = `can_manage_tasks || is_creator`）。
 - 契约测试钉死「后端能力键集合 == 前端标签表键集合」，防止静默漂移。

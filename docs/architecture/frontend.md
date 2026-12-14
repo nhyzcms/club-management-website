@@ -155,9 +155,9 @@ frontend/
 | `/postcard` | `PostcardPage` |  | 明信片互寄用户页（独立页；主页「重大活动」入口） |
 | `/postcard/admin` | `PostcardAdminPage` | ✅ | 明信片管理端（配置 / 条码 / AI / 复核 / 记录 / 统计 / 建议与审计） |
 | `/postcard/receive` | `PostcardReceivePage` | ✅ | 明信片签收扫码页 |
-| `/song` | `SongPage` |  | 跑操点歌学生页（投稿 / 我的投稿；主页「重大活动」入口） |
-| `/song/manage` | `SongManagePage` | ✅ | 跑操点歌教师端（配置 / 审核 / 周计划 / 统计） |
-| `/song/broadcast` | `SongBroadcastPage` | ✅ | 跑操点歌广播台（今日曲目 / 已播放 / 链接失效 / 停跑） |
+| `/song` | `SongPage` |  | 跑操点歌学生页（公告阅读确认 / 投稿 / 我的投稿；主页「重大活动」入口） |
+| `/song/manage` | `SongManagePage` | ✅ | 跑操点歌教师端（配置 / 公告 / AI / 审核 / 待播池 / 本周 / 周报 / 投稿 / 审计 / 统计） |
+| `/song/broadcast` | `SongBroadcastPage` | ✅ | 跑操点歌广播台（今日曲目 / 已播放 / 链接失效 / 停跑 / 撤销与恢复） |
 | `/tasks` | `TaskListPage` | ✅ | 任务列表（列表/时间线/甘特视图切换）；手机 UA 由 `MobileAware` 改道到对应 `/m` 页面 |
 | `/tasks/new` | `TaskFormPage` | ✅ | 新建任务（独立布局，不含全站外壳） |
 | `/tasks/:id` | `TaskDetailPage` | ✅ | 任务详情（动作按钮由 `available_actions` 驱动）；手机 UA 由 `MobileAware` 改道到对应 `/m` 页面 |
@@ -169,7 +169,7 @@ frontend/
 | `/feedback` | `FeedbackPage` |  | 意见反馈（匿名可提交） |
 | `/feedback/:id` | `FeedbackDetailPage` | ✅ | 反馈详情与处理 |
 | `/reviews` | `ReviewQueuePage` | ✅ | 审核队列（内容/身份/反馈/举报分栏）；手机 UA 由 `MobileAware` 改道到对应 `/m` 页面 |
-| `/exam` | `ExamBoardPage` |  | 考试看板（访客可看，独立全屏布局）；手机 UA 下不渲染看板本体：持 `can_manage_exam` 直接进编辑面板，其他人显示「请用大屏打开」引导 |
+| `/exam` | `ExamBoardPage` |  | 考试看板（访客可看，独立全屏布局；2026-12 起为动态播报舞台）；手机 UA 下不渲染看板本体：持 `can_manage_exam` 直接进编辑面板，其他人显示「请用大屏打开」引导 |
 | `/schedule` | `SchedulePage` |  | 课表下载 |
 | `/tutorials` | `TutorialListPage` |  | 教程列表 |
 | `/tutorials/new` | `TutorialFormPage` | ✅ | 新建/编辑教程 |
@@ -245,7 +245,7 @@ URL 查询参数约定（hash 部分之后）：tab 状态用查询参数（如 
 | `api/tasks.ts` | `/tasks` | 任务 CRUD、认领/审批/完成/指派等动作、标签 |
 | `api/activities.ts` | `/activities` | 活动 CRUD、生命周期动作、问卷 schema、征集/展品 |
 | `api/postcard.ts` / `api/postcardAdmin.ts` | `/events/postcard` | 公开侧：门户 / 登记 / 查询 / 历史；管理侧：配置 / 条码 / AI / 复核 / 记录 / 统计 / 签收 |
-| `api/song.ts` | `/events/song` | 学生：portal / profile / 投稿 / 撤回 / 复核 / 歌单；教师：配置 / 审核 / 周计划 / 重抽 / 统计；广播：今日 / 播放动作 / 停跑 |
+| `api/song.ts` | `/events/song` | 学生：portal / 公告确认 / 投稿 / 撤回 / 复核 / 歌单；教师：配置与撤销 / 公告上传 / 审核与撤销 / 周计划 / 重抽与撤销 / 学生资料 / 统计；广播：今日 / 播放动作与撤销 / 停跑 / 恢复 |
 | `api/messaging.ts` | `/messaging` | 私信会话、通知、评论线程、未读数、横幅公告 |
 | `api/reviews.ts` / `api/feedback.ts` / `api/reports.ts` | `/reviews` | 发布审核、意见反馈、举报案 |
 | `api/identityReviews.ts` | `/auth` | 身份审核（预约认证、证明投递） |

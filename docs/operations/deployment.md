@@ -566,7 +566,7 @@ sudo -u clubdeploy /opt/club-test/scripts/deploy.sh down           # 停栈，�
 > 「谁能看」；传输层由宿主 nginx 的 TLS 保护（与生产同一张 IP 证书），但页面里仍是测试数据，
 > 别放真实敏感数据。`e2e` 只在 PR→`main` / push `main` 真跑，develop 的集成验证就靠这套环境。
 
-**legacy 明文入口（52604）**：旧浏览器只读版另有独立的 HTTP 入口，生产为 `http://8.153.145.175/legacy/`、test 为 `http://8.153.145.175:52604/legacy/`；52604 只服务 `/legacy/`（其余路径 404），需要安全组与主机防火墙同时放行。生产 80 只放行 `/legacy/`、`/static/legacy/`、`/media/`，其余仍 301 到 HTTPS；完整 nginx 配置、HSTS 注意事项与自检命令见仓库 [`deploy/legacy-http.md`](https://github.com/nhyzcms/club-management-website/blob/main/deploy/legacy-http.md)。测试环境的 Basic 在 52604 上保留，凭据在 HTTP 下是明文，只用于内部测试，验完轮换密码。
+**legacy 明文入口（生产 80 / test 52604）**：旧浏览器只读版另有独立的 HTTP 入口。生产为 `http://8.153.145.175/legacy/`；test 自 2026-12 起只开 HTTPS（`https://8.153.145.175:52603/legacy/`），明文 `http://8.153.145.175:52604/legacy/` 仅保留给 IE6 手工直连，**页面不再挂该链接**（生产 IP 带 HSTS，现代浏览器会把 `http://…:52604` 升级成 `https://…:52604`，而该 vhost 只监听明文 → 400，线上实测）。52604 只服务 `/legacy/`（其余路径 404），需要安全组与主机防火墙同时放行。生产 80 只放行 `/legacy/`、`/static/legacy/`、`/media/`，其余仍 301 到 HTTPS；完整 nginx 配置、HSTS 注意事项与自检命令见仓库 [`deploy/legacy-http.md`](https://github.com/nhyzcms/club-management-website/blob/main/deploy/legacy-http.md)。测试环境的 Basic 在 52604 上保留，凭据在 HTTP 下是明文，只用于内部测试，验完轮换密码。
 
 ## 7. 备份与恢复
 

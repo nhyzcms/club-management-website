@@ -283,7 +283,7 @@
 | `review` | `postcard_submitted` | 新明信片登记待人工复核（按 `events.review_postcard` 动态投递，`manage_postcard` 一并收信）| `type`=`postcard`、`id`、`title`、`group`、`url`=`/reviews?kind=postcard` |
 | `review` | `closed` | 署名意见反馈了结 | `type` = `feedback`、`id`、`url`（有 note 时附 `reason`）|
 | `discipline` | `muted` / `mute_lifted` / `mute_expired` | 全站禁言授予 / 解除 / 到期惰性解除 | `mute_id`（`muted` 另附 `reason`、`ends_at`）|
-| `songrequest` | `submitted` / `ai_rejected` / `approved` / `rejected` / `played` / `invalid` | 跑操点歌：进入人工审核队列（`submitted` 按 `events.review_songrequest` 动态投递，`manage_songrequest` 一并收信）或学生投稿状态变化 | `type`（`song` / `song_submission`）、`id`、`title`、`url`（`/song` 或 `/song/manage`）、`group`（同一投稿的未读通知按事件聚合）；打回附 `note`，播放附 `date` |
+| `songrequest` | `submitted` / `ai_rejected` / `approved` / `rejected` / `played` / `invalid` / `correction` / `week_report` | 跑操点歌：进入人工审核队列（`submitted` 按 `events.review_songrequest` 动态投递，`manage_songrequest` 一并收信）或学生投稿状态变化；`correction` 为误操作补偿（撤销播放 / 退还次数等）发出的状态更正 | `type`（`song` / `song_submission`）、`id`、`title`、`url`（`/song` 或 `/song/manage`）、`group`（同一投稿的未读通知按事件聚合）；打回附 `note`，播放附 `date` |
 
 ### 通知未读数
 `GET /messaging/notifications/unread_count/`

@@ -140,6 +140,7 @@
 | `events.review_songrequest` | 跑操点歌人工审核（`manage_songrequest` 隐含审核） | `can_review_songrequest` |
 | `events.manage_songrequest` | 跑操点歌配置 / 规则 / 周计划 / 统计 | `can_manage_songrequest` |
 | `events.broadcast_songrequest` | 跑操点歌广播台播放操作（`manage_songrequest` 隐含广播） | `can_broadcast_songrequest` |
+| `events.unarchive_songrequest` | 取消跑操点歌学期的归档（默认只授给超管） | `can_unarchive_songrequest` |
 
 **分配思路**（默认偏粗，ADR-0005 决策 5）：
 
