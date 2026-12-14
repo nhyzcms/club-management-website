@@ -1,6 +1,8 @@
 import { test, expect } from "@playwright/test";
 
-test("考试看板：页面加载、时间表与考试信息", async ({ page }) => {
+// 播报式看板（#479）取代了旧的「右侧时间表 + 底部信息条」，
+// 所以这里只断言页面与播报舞台本身；具体播报内容随当前时间变化，不做固定断言。
+test("考试看板：页面加载与播报舞台", async ({ page }) => {
   await page.goto("/#/exam");
   await expect(page).toHaveTitle(/考试看板/);
 
@@ -12,10 +14,12 @@ test("考试看板：页面加载、时间表与考试信息", async ({ page }) 
     await expect(page.locator(".board-guide")).toBeHidden();
   }
 
-  await expect(page.getByRole("complementary", { name: "考试时间表" })).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByText("E2E 期中考试").first()).toBeVisible();
+  // 标题与时钟：看板主体渲染出来的最稳的两个锚点
+  await expect(page.locator("#exam-title")).toBeVisible({ timeout: 10_000 });
+  await expect(page.locator(".bc-stage #current-time")).toBeVisible();
 
-  // 展开时间表后可见科目
-  await page.getByRole("button", { name: /时间表 高一/ }).click();
-  await expect(page.getByText("语文").first()).toBeVisible({ timeout: 10_000 });
+  // 播报区按时间落在列表 / 聚焦 / 进度 / 休息 / 结束之一，至少出现一块内容
+  await expect(
+    page.locator(".bc-list, .bc-focus, .bc-progress, .bc-idle-hint, .bc-quote").first(),
+  ).toBeVisible({ timeout: 10_000 });
 });
