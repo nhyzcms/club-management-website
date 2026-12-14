@@ -5,6 +5,7 @@ from datetime import timedelta
 from django import forms
 from django.contrib import admin, messages
 from django.contrib.admin import helpers
+from django.contrib.admin.options import BaseModelAdmin
 from django.contrib.auth.admin import UserAdmin
 from django.contrib.auth.models import User
 from django.core.cache import cache
@@ -20,6 +21,7 @@ from django.utils.html import format_html, format_html_join
 from common.policy import get_policy
 
 from .authcode import generate_authcode_value, normalize_authcode
+from .identity_change import IdentityChangeError, apply_identity_change, identity_label
 from .identity_review import IdentityReviewDenied, approve_manual, disable_user, reject_manual
 from .member_barcode import export_svg_zip as export_barcode_svg_zip
 from .member_barcode import export_zip as export_barcode_zip
@@ -51,6 +53,7 @@ from .models import (
     SecurityQuestion,
     StepUpEvent,
     Verification,
+    can_manage_identity_for,
     can_manage_validity_for,
     is_verified,
 )
@@ -343,24 +346,87 @@ class ProfileInline(admin.StackedInline):
     fk_name = "user"  # Profile 仅 user 一个 FK→User；显式绑定，防后续新增 FK 时歧义
 
 
+class AccountIdentityInlineForm(forms.ModelForm):
+    """实名资料内联：身份可改（需 ``accounts.manage_identity``）+ 必填变更原因。
+
+    原因不落到 ``AccountIdentity``（没有这一列），由 admin 写进该用户的后台 History；
+    这里只负责在「身份真的变了」时强制填写，避免空原因溜过表单层。
+    """
+
+    change_reason = forms.CharField(
+        label="身份变更原因",
+        required=False,
+        max_length=200,
+        help_text="更改身份时必填；会记入该用户的后台历史，并发给本人。",
+    )
+
+    class Meta:
+        model = AccountIdentity
+        fields = (
+            "real_name",
+            "identity",
+            "change_reason",
+            "pending_card_no",
+            "real_name_changed_at",
+        )
+
+    def clean(self):
+        cleaned = super().clean()
+        old = (self.initial.get("identity") or "")
+        new = cleaned.get("identity") or ""
+        if old != new and not (cleaned.get("change_reason") or "").strip():
+            self.add_error("change_reason", "更改身份必须填写变更原因。")
+        return cleaned
+
+
 class AccountIdentityInline(admin.StackedInline):
-    """实名资料（B4 拆表）：身份只读，真实姓名可由管理员更正。
+    """实名资料（B4 拆表）：真实姓名可由管理员更正，身份改名权限者更正。
 
     - ``real_name`` 可改（2026-11-11）：本人年度一次的限制只约束自助修改，
       管理员在后台更正不受影响，也不写 ``real_name_changed_at``；
-    - ``identity`` / ``pending_card_no`` 仍走认证与审核流程，这里只读。
+    - ``identity`` 可改（2026-12）：仅持 ``accounts.manage_identity`` 且目标账号层级
+      更低时（``can_manage_identity_for``）；离开「教师」时由
+      ``identity_change.apply_identity_change`` 清空部门、发站内信 + 邮件；
+    - ``pending_card_no`` / ``real_name_changed_at`` 仍只读（校牌号走名册导入 / 绑定）。
     """
 
     model = AccountIdentity
+    form = AccountIdentityInlineForm
     fk_name = "user"
     extra = 0
     max_num = 1
     can_delete = False
-    fields = ("real_name", "identity", "pending_card_no", "real_name_changed_at")
+    fields = ("real_name", "identity", "change_reason", "pending_card_no", "real_name_changed_at")
     readonly_fields = ("identity", "pending_card_no", "real_name_changed_at")
 
     def has_add_permission(self, request, obj=None):
         return False
+
+    def get_queryset(self, request):
+        """跳过 InlineModelAdmin 的「无模型 CRUD 权限就清空」检查。
+
+        默认实现在 ``obj=None`` 时（权限探针阶段）按 ``accounts.view/change_accountidentity``
+        把集合清成 ``none()``；身份改名走命名权限 ``accounts.manage_identity``，照默认实现
+        只持该权限的人会拿到空表单集——界面看着能改，提交后什么都不发生。
+        """
+        if request.user.has_perm("accounts.manage_identity"):
+            return BaseModelAdmin.get_queryset(self, request)
+        return super().get_queryset(request)
+
+    def has_change_permission(self, request, obj=None):
+        # 持身份改名权限的人可以编辑本内联（否则自己连真实姓名也改不了）；
+        # 身份字段本身仍由 get_readonly_fields 按同一判定收口。
+        if obj is not None and can_manage_identity_for(request.user, obj):
+            return True
+        return super().has_change_permission(request, obj)
+
+    def get_readonly_fields(self, request, obj=None):
+        ro = list(self.readonly_fields)
+        if obj is not None and can_manage_identity_for(request.user, obj):
+            ro.remove("identity")
+        else:
+            ro.append("change_reason")
+        return ro
 
 
 class AccountLifecycleInline(admin.StackedInline):
@@ -459,6 +525,46 @@ class CustomUserAdmin(UserAdmin):
     def get_queryset(self, request):
         # 已注销列读 user.lifecycle：一次性 select_related，避免列表 N+1。
         return super().get_queryset(request).select_related("lifecycle")
+
+    def save_formset(self, request, form, formset, change):
+        """实名资料内联保存后处理身份变更（清部门 / 通知 / 原因入 History）。"""
+        changes = []
+        if change and formset.model is AccountIdentity:
+            for inline_form in formset.forms:
+                data = getattr(inline_form, "cleaned_data", None)
+                if not data or not data.get("identity"):
+                    continue
+                old = inline_form.initial.get("identity") or ""
+                new = data["identity"]
+                if old != new:
+                    changes.append(
+                        (inline_form.instance, old, new, data.get("change_reason") or "")
+                    )
+        super().save_formset(request, form, formset, change)
+        for identity, old, new, reason in changes:
+            try:
+                changed = apply_identity_change(
+                    identity, old, new, actor=request.user, reason=reason,
+                )
+            except IdentityChangeError as exc:  # 表单已校验过，这里只兜底
+                self.message_user(
+                    request,
+                    f"身份已保存，但后续处理失败：{exc}",
+                    level=messages.WARNING,
+                )
+                continue
+            if not changed:
+                continue
+            self.log_change(
+                request,
+                form.instance,
+                f"身份：{identity_label(old)} → {identity_label(new)}；原因：{reason.strip()}",
+            )
+            self.message_user(
+                request,
+                f"已将 {form.instance.username} 的身份改为「{identity_label(new)}」，并通知本人。",
+                level=messages.SUCCESS,
+            )
 
     @admin.display(boolean=True, description="已注销")
     def deleted(self, obj):
