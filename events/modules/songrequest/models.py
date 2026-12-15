@@ -55,6 +55,14 @@ class SongSeason(models.Model):
     #: ISO 星期几：1=周一 … 7=周日；空 = 不跑操。
     run_weekdays = models.JSONField("跑操日（ISO 星期）", default=_default_run_weekdays, blank=True)
     status = models.CharField("状态", max_length=12, choices=STATUS_CHOICES, default=STATUS_DRAFT)
+    #: 活动级中止：学生页只显示提示与原因，全部学生写入口关闭；管理员可随时恢复。
+    suspended = models.BooleanField("已中止服务", default=False)
+    suspend_reason = models.CharField("中止原因", max_length=200, blank=True, default="")
+    suspended_at = models.DateTimeField("中止时间", null=True, blank=True)
+    suspended_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="中止操作人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="song_seasons_suspended",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, verbose_name="创建人", null=True, blank=True,
         on_delete=models.SET_NULL, related_name="song_seasons",

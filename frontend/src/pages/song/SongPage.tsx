@@ -362,6 +362,26 @@ function SongContent() {
     return <div className="song-loading">正在加载点歌台…</div>;
   }
 
+  const suspended = Boolean(portal?.suspended ?? portal?.season?.suspended);
+  const suspendReason = (portal?.suspend_reason ?? portal?.season?.suspend_reason ?? "").trim();
+  if (suspended) {
+    return (
+      <div className="song-page">
+        <div className="card card-pad song-suspended" role="status">
+          <h2>点歌系统暂时中止服务，请等待系统恢复。</h2>
+          {suspendReason && <p className="song-suspended-reason">{suspendReason}</p>}
+        </div>
+        {portal?.is_admin && (
+          <div className="song-admin-bar">
+            <span>管理员可见</span>
+            <a href="#/song/manage">管理端</a>
+            {portal.can_broadcast && <a href="#/song/broadcast">广播台</a>}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   if (studentReady && announcement && !announcementAcknowledged) {
     return (
       <div className="song-page">
