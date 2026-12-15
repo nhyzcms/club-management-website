@@ -107,6 +107,29 @@
 
 @media (max-width: 640px) {
   .notif-source { flex-direction: column; gap: var(--s-2); }
+
+  /* 手机版个人中心 / 账号认证（复用桌面页，/profile?tab=verification）：
+     压缩 Hero、横向滚动侧栏、认证表单改单列全宽，避免 390px 下输入框被挤窄。 */
+  .profile-hero-cover { height: 84px; }
+  .profile-hero-body { gap: var(--s-3); padding-bottom: var(--s-4); }
+  .profile-hero-avatar { width: 72px; height: 72px; font-size: 28px; margin-top: -36px; }
+  .profile-hero-meta { min-width: 0; }
+  .profile-hero-name { font-size: 20px; flex-wrap: wrap; }
+  .profile-hero-edit { align-self: flex-start; }
+  .profile-body { padding-top: var(--s-4); }
+  .profile-layout { gap: var(--s-4); }
+  .profile-sidenav { margin: 0 calc(-1 * var(--s-4)); padding: 0 var(--s-4) 2px; }
+  .profile-panel .card-pad { padding: var(--s-4); }
+  .profile-panel-title { font-size: 16px; }
+  .verify-email-form { flex-direction: column; align-items: stretch; width: 100%; }
+  .verify-email-form input { flex: 1 1 auto; width: 100%; }
+  .verify-email-form .btn { width: 100%; }
+  .verify-card-actions { align-items: stretch; }
+  .verify-card-actions > .btn { width: 100%; }
+  .verify-manual-form { align-items: stretch; }
+  .verify-manual-form input[type="text"],
+  .verify-manual-identity { max-width: none; }
+  .verify-manual-form > .btn { width: 100%; }
 }
 
 @media (max-width: 820px) {

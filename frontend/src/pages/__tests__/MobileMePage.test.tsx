@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import MobileMePage from "../MobileMePage";
 
 /**
@@ -10,19 +10,20 @@ import MobileMePage from "../MobileMePage";
  * 把 useBuildInfo 换成固定值，验证「正式站出现、预演站不出现」以及链接属性。
  */
 
-const { buildInfo } = vi.hoisted(() => ({
+const { buildInfo, meMock } = vi.hoisted(() => ({
   buildInfo: { value: null as { environment?: string } | null },
+  meMock: vi.fn(),
 }));
+
+const verifiedMe = () => ({
+  user: { id: 1, username: "u", permissions: {} },
+  profile: { nickname: "U", is_verified: true },
+  role: { label: "用户", variant: "user" },
+});
 
 vi.mock("../../api/client", () => ({
   api: {
-    me: vi.fn(() =>
-      Promise.resolve({
-        user: { id: 1, username: "u", permissions: {} },
-        profile: { nickname: "U", is_verified: true },
-        role: { label: "用户", variant: "user" },
-      }),
-    ),
+    me: meMock,
     logout: vi.fn(() => Promise.resolve()),
   },
 }));
@@ -65,6 +66,8 @@ const renderPage = () =>
 describe("MobileMePage（我的）· 预演环境入口", () => {
   beforeEach(() => {
     buildInfo.value = null;
+    meMock.mockReset();
+    meMock.mockResolvedValue(verifiedMe());
   });
 
   it("正式站显示入口，新标签页打开并带 noopener", async () => {
@@ -91,5 +94,49 @@ describe("MobileMePage（我的）· 预演环境入口", () => {
 
     await screen.findByText("个人资料");
     expect(screen.queryByRole("link", { name: /测试环境/ })).toBeNull();
+  });
+});
+
+describe("MobileMePage（我的）· 账号认证入口", () => {
+  function LocationProbe() {
+    const loc = useLocation();
+    return <span data-testid="loc">{loc.pathname + loc.search}</span>;
+  }
+
+  beforeEach(() => {
+    buildInfo.value = null;
+    meMock.mockReset();
+  });
+
+  it("未认证用户显示「账号认证」入口，点击跳到 /profile?tab=verification", async () => {
+    meMock.mockResolvedValue({
+      user: { id: 1, username: "u", permissions: {} },
+      profile: { nickname: "U", is_verified: false },
+      role: { label: "访客", variant: "visitor" },
+    });
+    render(
+      <MemoryRouter>
+        <MobileMePage />
+        <LocationProbe />
+      </MemoryRouter>,
+    );
+
+    const entry = await screen.findByRole("link", { name: /账号认证/ });
+    fireEvent.click(entry);
+    await waitFor(() =>
+      expect(screen.getByTestId("loc")).toHaveTextContent("/profile?tab=verification"),
+    );
+  });
+
+  it("已认证用户不显示该入口", async () => {
+    meMock.mockResolvedValue(verifiedMe());
+    render(
+      <MemoryRouter>
+        <MobileMePage />
+      </MemoryRouter>,
+    );
+
+    await screen.findByText("个人资料");
+    expect(screen.queryByRole("link", { name: /账号认证/ })).toBeNull();
   });
 });
