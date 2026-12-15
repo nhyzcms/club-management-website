@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import io
 import mimetypes
-from datetime import datetime, timedelta
+from datetime import timedelta
 from urllib.parse import quote
 
 from django.core.cache import cache
@@ -51,7 +51,7 @@ from .models import (
 )
 from .links import LinkError, parse_song_url
 from .permissions import CanBroadcastSong, CanManageSong, CanReviewSong
-from .timeutils import song_today
+from .timeutils import SONG_TZ, song_today
 from .rules import rule_summary
 from .serializers import (
     AIConfigInput,
@@ -150,6 +150,20 @@ def _archived_guard(season) -> Response | None:
     if season is not None and season.status == SongSeason.STATUS_ARCHIVED:
         return Response(
             {"detail": "该学期已归档，只能查看，不能修改"},
+            status=http_status.HTTP_400_BAD_REQUEST,
+        )
+    return None
+
+
+def _suspended_guard(season) -> Response | None:
+    """活动级中止：学生写入口一律关闭；管理端接口不受影响。"""
+    if season is not None and season.suspended:
+        return Response(
+            {
+                "detail": "点歌系统暂时中止服务，请等待系统恢复。",
+                "suspended": True,
+                "suspend_reason": season.suspend_reason,
+            },
             status=http_status.HTTP_400_BAD_REQUEST,
         )
     return None
@@ -317,6 +331,8 @@ def _season_payload(season) -> dict | None:
         "run_weekdays": season.run_weekdays,
         "status": season.status,
         "status_label": season.get_status_display(),  # type: ignore[attr-defined]
+        "suspended": bool(season.suspended),
+        "suspend_reason": season.suspend_reason or "",
     }
 
 
@@ -381,7 +397,7 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
         "status": sub.status,
         "status_label": sub.get_status_display(),  # type: ignore[attr-defined]
         "ai_comment": sub.ai_comment,
-        "review_note": sub.review_note,
+        "review_note": lifecycle.visible_review_note(sub),
         "created_at": sub.created_at.isoformat(),
         "updated_at": sub.updated_at.isoformat(),
         "played_at": sub.played_at.isoformat() if sub.played_at else None,
@@ -417,10 +433,7 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
                 for marker in ("AI 初审暂不可用", "AI 初审超时", "AI 初审异常", "未启用")
             )
         )
-        data["can_undo_review"] = sub.status in (
-            SongSubmission.STATUS_APPROVED,
-            SongSubmission.STATUS_REJECTED,
-        )
+        data["can_undo_review"] = lifecycle.can_undo_review(sub)
         data["can_restore"] = sub.status == SongSubmission.STATUS_WITHDRAWN
     return data
 
@@ -437,7 +450,7 @@ def _draw_payload(draw: SongDraw, *, public: bool = False) -> dict:
         "status": draw.status,
         "status_label": draw.get_status_display(),  # type: ignore[attr-defined]
         "deferred_from": draw.deferred_from.isoformat() if draw.deferred_from else None,
-        "note": draw.note,
+        "note": lifecycle.visible_draw_note(draw),
         "undo_action": (
             "" if draw.status == SongDraw.STATUS_PLAYED
             else (draw.undo_state or {}).get("action", "")
@@ -530,6 +543,7 @@ class PortalView(APIView):
                 announcement=announcement, user=request.user,
             ).exists()
         )
+        suspended = bool(season is not None and season.suspended)
         payload = {
             "authenticated": is_authenticated,
             "is_admin": is_admin,
@@ -537,14 +551,16 @@ class PortalView(APIView):
             "ai_ready": bool(cfg and cfg.ready),
             "user_id": request.user.pk if is_authenticated else None,
             "season": _season_payload(season),
+            "suspended": suspended,
+            "suspend_reason": (season.suspend_reason or "") if suspended else "",
             "announcement": _announcement_payload(announcement, acknowledged=acknowledged),
-            "grades": _grades_payload(season),
-            "rule": _rule_payload(season),
+            "grades": [] if suspended else _grades_payload(season),
+            "rule": None if suspended else _rule_payload(season),
             "me": None,
             "week": [],
             "today": [],
         }
-        if season is not None:
+        if season is not None and not suspended:
             # 页面访问顺带把超时卡住的 AI 投稿转人工；10 分钟一次，避免每次 GET 都扫表。
             if season.status == SongSeason.STATUS_ACTIVE and cache.add(
                 "songrequest:ai_sweep", 1, 600,
@@ -607,6 +623,9 @@ class ProfileView(APIView):
         season = _season()
         if season is None:
             return Response({"detail": "当前没有进行中的点歌学期"}, status=400)
+        blocked = _suspended_guard(season)
+        if blocked:
+            return blocked
         serializer = ProfileInput(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -659,6 +678,9 @@ class SubmissionListCreateView(APIView):
         season = _season()
         if season is None:
             return Response({"detail": "当前没有进行中的点歌学期"}, status=400)
+        blocked = _suspended_guard(season)
+        if blocked:
+            return blocked
         serializer = SubmissionInput(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
@@ -693,6 +715,10 @@ class SubmissionActionView(APIView):
 
     def post(self, request, pk: int, action: str):
         blocked = _student_gate(request)
+        if blocked:
+            return blocked
+        season = _season()
+        blocked = _suspended_guard(season)
         if blocked:
             return blocked
         submission = SongSubmission.objects.filter(pk=pk, student__user=request.user).first()
@@ -754,6 +780,9 @@ class MetadataPreviewView(APIView):
 
     def post(self, request):
         blocked = _student_gate(request)
+        if blocked:
+            return blocked
+        blocked = _suspended_guard(_season())
         if blocked:
             return blocked
         serializer = MetadataPreviewInput(data=request.data)
@@ -1043,7 +1072,10 @@ class AdminConfigView(APIView):
             if target_status == SongSeason.STATUS_ACTIVE:
                 SongSeason.objects.filter(status=SongSeason.STATUS_ACTIVE).exclude(
                     pk=season.pk if season else 0,
-                ).update(status=SongSeason.STATUS_ARCHIVED)
+                ).update(
+                    status=SongSeason.STATUS_ARCHIVED, suspended=False, suspend_reason="",
+                    suspended_at=None, suspended_by=None,
+                )
 
             if season is None:
                 season = SongSeason.objects.create(
@@ -1060,8 +1092,15 @@ class AdminConfigView(APIView):
                 season.end_date = season_data["end_date"]
                 season.run_weekdays = season_data["run_weekdays"]
                 season.status = target_status
+                if target_status != SongSeason.STATUS_ACTIVE:
+                    season.suspended = False
+                    season.suspend_reason = ""
+                    season.suspended_at = None
+                    season.suspended_by = None
                 season.save(update_fields=[
-                    "name", "start_date", "end_date", "run_weekdays", "status", "updated_at",
+                    "name", "start_date", "end_date", "run_weekdays", "status",
+                    "suspended", "suspend_reason", "suspended_at", "suspended_by",
+                    "updated_at",
                 ])
 
             try:
@@ -1192,6 +1231,9 @@ class AnnouncementAckView(APIView):
         season = _season()
         if season is None:
             return Response({"detail": "当前没有进行中的点歌学期"}, status=400)
+        blocked = _suspended_guard(season)
+        if blocked:
+            return blocked
         announcement = SongAnnouncement.objects.filter(season=season).first()
         if announcement is None:
             return Response({"detail": "当前学期还没有公告"}, status=400)
@@ -1277,9 +1319,57 @@ class AdminSeasonActionView(APIView):
             return Response({"season": _season_payload(season)})
         if blocked:
             return blocked
+        if action == "suspend":
+            if season.status != SongSeason.STATUS_ACTIVE:
+                return Response(
+                    {"detail": "只有进行中的学期可以中止服务"},
+                    status=http_status.HTTP_400_BAD_REQUEST,
+                )
+            reason = (serializer.validated_data.get("reason") or "").strip()
+            if not reason:
+                return Response(
+                    {"reason": ["请填写中止原因"]},
+                    status=http_status.HTTP_400_BAD_REQUEST,
+                )
+            season.suspended = True
+            season.suspend_reason = reason
+            season.suspended_at = timezone.now()
+            season.suspended_by = request.user
+            season.save(update_fields=[
+                "suspended", "suspend_reason", "suspended_at", "suspended_by", "updated_at",
+            ])
+            lifecycle.audit(
+                season, request.user, "season_suspend",
+                target_type="season", target_id=season.pk, detail={"reason": reason},
+            )
+            return Response({"season": _season_payload(season)})
+        if action == "resume":
+            if not season.suspended:
+                return Response({"season": _season_payload(season)})
+            previous_reason = season.suspend_reason
+            season.suspended = False
+            season.suspend_reason = ""
+            season.suspended_at = None
+            season.suspended_by = None
+            season.save(update_fields=[
+                "suspended", "suspend_reason", "suspended_at", "suspended_by", "updated_at",
+            ])
+            lifecycle.audit(
+                season, request.user, "season_resume",
+                target_type="season", target_id=season.pk,
+                detail={"reason": previous_reason},
+            )
+            return Response({"season": _season_payload(season)})
         if action == "archive":
             season.status = SongSeason.STATUS_ARCHIVED
-            season.save(update_fields=["status", "updated_at"])
+            season.suspended = False
+            season.suspend_reason = ""
+            season.suspended_at = None
+            season.suspended_by = None
+            season.save(update_fields=[
+                "status", "suspended", "suspend_reason", "suspended_at", "suspended_by",
+                "updated_at",
+            ])
         elif action == "activate":
             if (
                 season.status != SongSeason.STATUS_ACTIVE
@@ -1291,9 +1381,19 @@ class AdminSeasonActionView(APIView):
                 )
             SongSeason.objects.exclude(pk=season.pk).filter(
                 status=SongSeason.STATUS_ACTIVE,
-            ).update(status=SongSeason.STATUS_ARCHIVED)
+            ).update(
+                status=SongSeason.STATUS_ARCHIVED, suspended=False, suspend_reason="",
+                suspended_at=None, suspended_by=None,
+            )
             season.status = SongSeason.STATUS_ACTIVE
-            season.save(update_fields=["status", "updated_at"])
+            season.suspended = False
+            season.suspend_reason = ""
+            season.suspended_at = None
+            season.suspended_by = None
+            season.save(update_fields=[
+                "status", "suspended", "suspend_reason", "suspended_at", "suspended_by",
+                "updated_at",
+            ])
         lifecycle.audit(
             season, request.user, f"season_{action}",
             target_type="season", target_id=season.pk,
@@ -1788,7 +1888,7 @@ class AdminAISubmissionRetryView(APIView):
 def _admin_submission_queryset(request, season):
     """管理端投稿检索：状态 / 年级键 / 班级名 / 关键词（歌名、歌手、学生）。"""
     qs = SongSubmission.objects.filter(season=season).select_related(
-        "student__grade", "student__klass", "student__user", "reviewed_by",
+        "season", "student__grade", "student__klass", "student__user", "reviewed_by",
     )
     status_filter = request.query_params.get("status")
     if status_filter and status_filter in dict(SongSubmission.STATUS_CHOICES):
@@ -1969,6 +2069,8 @@ _AUDIT_ACTION_LABELS = {
     "season_activate": "启用学期",
     "season_archive": "归档学期",
     "season_unarchive": "取消归档",
+    "season_suspend": "中止点歌服务",
+    "season_resume": "恢复点歌服务",
     "season_config_update": "保存学期配置",
     "announcement_upload": "上传点歌公告",
     "ai_config_update": "保存 AI 配置",
@@ -2059,6 +2161,13 @@ def _styled_sheet(workbook, title: str, columns: list[str], rows: list[list]):
     return sheet
 
 
+def _export_local_time(value) -> str:
+    """导出文件里的时间统一用学校本地时区（Asia/Shanghai），与界面一致。"""
+    if not value:
+        return ""
+    return timezone.localtime(value, SONG_TZ).strftime("%Y-%m-%d %H:%M")
+
+
 class AdminExportSubmissionsView(APIView):
     permission_classes = [CanManageSong]
 
@@ -2076,7 +2185,7 @@ class AdminExportSubmissionsView(APIView):
         for sub in rows:
             student = sub.student
             data.append([
-                sub.created_at.strftime("%Y-%m-%d %H:%M") if sub.created_at else "",
+                _export_local_time(sub.created_at),
                 student.grade.label if student.grade_id else "",
                 student.klass.name if student.klass_id else "",
                 student.real_name,
@@ -2086,11 +2195,11 @@ class AdminExportSubmissionsView(APIView):
                 sub.url,
                 sub.get_status_display(),  # type: ignore[attr-defined]
                 sub.ai_comment,
-                sub.review_note,
+                lifecycle.visible_review_note(sub),
                 (sub.reviewed_by.get_full_name() or sub.reviewed_by.username)
                 if sub.reviewed_by_id else "",
-                sub.reviewed_at.strftime("%Y-%m-%d %H:%M") if sub.reviewed_at else "",
-                sub.played_at.strftime("%Y-%m-%d %H:%M") if sub.played_at else "",
+                _export_local_time(sub.reviewed_at),
+                _export_local_time(sub.played_at),
                 "通过" if (sub.meta_snapshot or {}).get("status") == "matched" else "",
             ])
         workbook = Workbook()
@@ -2100,7 +2209,7 @@ class AdminExportSubmissionsView(APIView):
             target_type="season", target_id=season.pk,
             detail={"count": len(data), "status": request.query_params.get("status", "")},
         )
-        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        stamp = timezone.localtime(timezone.now(), SONG_TZ).strftime("%Y%m%d-%H%M")
         return _xlsx_response(workbook, f"song-submissions-{stamp}.xlsx")
 
 
@@ -2152,7 +2261,7 @@ class AdminExportScheduleView(APIView):
                 sub.student.real_name if sub else "",
                 draw.get_status_display(),  # type: ignore[attr-defined]
                 draw.deferred_from.isoformat() if draw.deferred_from else "",
-                draw.note,
+                lifecycle.visible_draw_note(draw),
             ])
         workbook = Workbook()
         _styled_sheet(
@@ -2166,7 +2275,7 @@ class AdminExportScheduleView(APIView):
                 "count": len(data),
             },
         )
-        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        stamp = timezone.localtime(timezone.now(), SONG_TZ).strftime("%Y%m%d-%H%M")
         return _xlsx_response(
             workbook,
             f"song-schedule-{week.iso_year}-W{week.iso_week:02d}-{stamp}.xlsx",

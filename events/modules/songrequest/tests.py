@@ -4,7 +4,7 @@ from __future__ import annotations
 import io
 import json
 import urllib.error
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
 from unittest import mock
 
 from django.contrib.auth.models import Permission, User
@@ -923,6 +923,54 @@ class AdminConsoleTests(SongFixture):
         sheet = workbook.active
         titles = [row[4] for row in sheet.iter_rows(min_row=2, values_only=True)]
         self.assertIn("'=1+1", titles)
+
+    def test_export_submissions_uses_local_time(self):
+        """投稿导出时间按北京时间输出，与界面一致（不是 UTC）。"""
+        self.submission.created_at = datetime(2026, 12, 15, 14, 30, tzinfo=dt_timezone.utc)
+        self.submission.reviewed_at = datetime(2026, 12, 15, 14, 31, tzinfo=dt_timezone.utc)
+        self.submission.played_at = datetime(2026, 12, 15, 14, 32, tzinfo=dt_timezone.utc)
+        self.submission.save(update_fields=["created_at", "reviewed_at", "played_at"])
+        resp = self.client.get("/events/song/admin/export/submissions.xlsx")
+        self.assertEqual(resp.status_code, 200)
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(io.BytesIO(resp.content))
+        row = next(workbook.active.iter_rows(min_row=2, values_only=True))
+        self.assertEqual(row[0], "2026-12-15 22:30")
+        self.assertEqual(row[12], "2026-12-15 22:31")
+        self.assertEqual(row[13], "2026-12-15 22:32")
+
+    def test_submissions_expose_can_undo_review(self):
+        """投稿检索返回可撤销审核标记；已排期 / 另有活跃投稿时不可撤销。"""
+        self.submission.status = SongSubmission.STATUS_APPROVED
+        self.submission.save(update_fields=["status"])
+        resp = self.client.get("/events/song/admin/submissions/")
+        row = next(item for item in resp.data["results"] if item["id"] == self.submission.pk)
+        self.assertTrue(row["can_undo_review"])
+
+        week = draw.ensure_week(self.season, self.today)
+        target = SongDraw.objects.filter(week=week).order_by("slot_index").first()
+        SongDraw.objects.filter(pk=target.pk).update(
+            submission=self.submission,
+            status=SongDraw.STATUS_SCHEDULED,
+            scheduled_date=self.today,
+        )
+        resp = self.client.get("/events/song/admin/submissions/")
+        row = next(item for item in resp.data["results"] if item["id"] == self.submission.pk)
+        self.assertFalse(row["can_undo_review"])
+
+    def test_rejected_submission_cannot_undo_with_new_active(self):
+        self.submission.status = SongSubmission.STATUS_REJECTED
+        self.submission.save(update_fields=["status"])
+        second = self.make_submission(
+            self.student, title="七里香", artist="周杰伦",
+            status=SongSubmission.STATUS_MANUAL_PENDING,
+        )
+        resp = self.client.get("/events/song/admin/submissions/")
+        first_row = next(item for item in resp.data["results"] if item["id"] == self.submission.pk)
+        second_row = next(item for item in resp.data["results"] if item["id"] == second.pk)
+        self.assertFalse(first_row["can_undo_review"])
+        self.assertFalse(second_row["can_undo_review"])
 
     def test_export_schedule_xlsx(self):
         draw.ensure_week(self.season, self.today)

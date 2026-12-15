@@ -1,0 +1,13 @@
+{% extends "legacy_retro/base.html" %}
+{% block title %}{{ heading }} · 南汇一中传媒社{% endblock %}
+{% block content %}
+<span class="crumb"><a href="{% url 'legacy_retro:home' %}">主页</a> / {{ heading }}</span><br><br>
+<span class="pagehead">{{ heading }}</span>
+<hr size="1" noshade>
+<table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
+<table width="100%" cellpadding="14" cellspacing="0" border="0"><tr><td>
+<p>{{ message }}</p>
+<p>你可以稍后刷新本页，或回到 <a href="{% url 'legacy_retro:home' %}">首页</a>。</p>
+</td></tr></table>
+</td></tr></table>
+{% endblock %}

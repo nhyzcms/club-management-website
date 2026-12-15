@@ -1,15 +1,42 @@
 {% extends "legacy/base.html" %}
 {% block title %}南汇一中 · 传媒社{% endblock %}
 {% block hero %}
+{% if is_ie3 %}
+<table width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#052b56"><tr><td>
+<table width="96%" cellpadding="12" cellspacing="0" border="0" align="center"><tr><td>
+  <span class="hero-badge">上海市南汇第一中学 · 传媒社</span>
+  <h2 class="herotitle">用镜头记录青春<br><span class="accent">以创新展望未来</span></h2>
+  <p class="hero-sub">校园影像、新媒体作品的策展窗口；加入社团、社团动态与活动，一站式直达。</p>
+  <table width="320" cellspacing="0" cellpadding="0" border="0">
+    <tr>
+      <td align="center" valign="middle" bgcolor="#ffffff" width="150" height="30"><a class="hero-link-primary" href="{% url 'legacy:about' %}">了解社团</a></td>
+      <td width="8"></td>
+      <td align="center" valign="middle" bgcolor="#0c4a80" width="150" height="30"><a class="hero-link-ghost" href="/">进入完整版</a></td>
+    </tr>
+  </table>
+</td></tr></table>
+</td></tr></table>
+{% else %}
 <div class="hero"><div class="hero-inner">
   <span class="hero-badge">上海市南汇第一中学 · 传媒社</span>
   <h2>用镜头记录青春<br><span class="accent">以创新展望未来</span></h2>
   <p class="hero-sub">校园影像、新媒体作品的策展窗口；加入社团、社团动态与活动，一站式直达。</p>
   <div class="hero-actions">
+    {% if is_ie4 or is_ie3 %}
+    <table width="320" cellspacing="0" cellpadding="0" border="0">
+      <tr>
+        <td align="center" valign="middle" bgcolor="#ffffff" width="150" height="30"><a class="hero-link-primary" href="{% url 'legacy:about' %}">了解社团</a></td>
+        <td width="8"></td>
+        <td align="center" valign="middle" bgcolor="#0c4a80" width="150" height="30"><a class="hero-link-ghost" href="/">进入完整版</a></td>
+      </tr>
+    </table>
+    {% else %}
     <a class="btn btn-primary" href="{% url 'legacy:about' %}">了解社团</a>
     <a class="btn btn-ghost" href="/">进入完整版</a>
+    {% endif %}
   </div>
 </div></div>
+{% endif %}
 {% endblock %}
 {% block content %}
 <div class="notice">你正在浏览只读精简版：内容与主站同源，但不含登录、评论、投稿等交互功能。</div>

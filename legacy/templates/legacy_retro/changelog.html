@@ -1,0 +1,26 @@
+{% extends "legacy_retro/base.html" %}
+{% block title %}更新日志 · 南汇一中传媒社{% endblock %}
+{% block content %}
+<span class="crumb"><a href="{% url 'legacy_retro:home' %}">主页</a> / 更新日志</span><br><br>
+<span class="pagehead">更新日志</span>
+<hr size="1" noshade>
+<table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
+<table width="100%" cellpadding="14" cellspacing="0" border="0"><tr><td>
+{% if entries %}
+<p class="smalldim">当前版本 {{ version_label }}{% if entries|length > 1 %} · 最近 {{ entries|length }} 次发版{% endif %}</p>
+{% for entry in entries %}
+  <h3>v{{ entry.version }}{% if entry.released %} · 发布于 {{ entry.released }}{% endif %}{% if forloop.first %} <span class="chip">当前版本</span>{% endif %}</h3>
+  {% if entry.summary %}<p>{{ entry.summary }}</p>{% endif %}
+  {% for section in entry.sections %}
+  <h4>{{ section.title }}</h4>
+  <ul>{% for item in section.items %}<li>{{ item }}</li>{% endfor %}</ul>
+  {% endfor %}
+  {% if not forloop.last %}<hr size="1" noshade>{% endif %}
+{% endfor %}
+{% else %}
+<p>这一版没有写发行说明。</p>
+<p>历史版本记录见 <a href="/changelog">主站的更新日志</a>。</p>
+{% endif %}
+</td></tr></table>
+</td></tr></table>
+{% endblock %}

@@ -1,0 +1,94 @@
+{% extends "legacy_retro/base.html" %}
+{% block title %}{{ card.title }} · 南汇一中传媒社{% endblock %}
+{% block content %}
+<span class="crumb"><a href="{% url 'legacy_retro:home' %}">主页</a> / <a href="{% url 'legacy_retro:activities_list' %}">活动</a> / {{ card.title }}</span><br><br>
+<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+<td width="72%" valign="top">
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
+  <table width="100%" cellpadding="14" cellspacing="0" border="0"><tr><td>
+    <h1>{{ card.title }}</h1>
+    <table cellpadding="0" cellspacing="0" border="0"><tr>
+      <td valign="middle"><table cellpadding="0" cellspacing="0" border="0" bgcolor="#a9d9b8"><tr><td><table cellpadding="3" cellspacing="0" border="0" bgcolor="#eaf7ef"><tr><td><span class="taggreen">{{ card.state_label }}</span></td></tr></table></td></tr></table></td>
+      <td width="6">&nbsp;</td>
+      <td valign="middle"><table cellpadding="0" cellspacing="0" border="0" bgcolor="#b3d9fb"><tr><td><table cellpadding="3" cellspacing="0" border="0" bgcolor="#ecf5fe"><tr><td><span class="tagblue">{{ card.type }}</span></td></tr></table></td></tr></table></td>
+      <td valign="middle"><span class="date">&nbsp;·&nbsp; {{ card.audience }} &nbsp;·&nbsp; {{ card.creator|default:"传媒社" }} &nbsp;·&nbsp; {{ card.created|date:"Y.m.d" }}</span></td>
+    </tr></table>
+    <hr size="1" noshade>
+    <table width="100%" cellpadding="5" cellspacing="0" border="0"><tr><td class="muted" width="80">时间</td><td align="right">{% if card.permanent %}长期有效{% elif card.end %}{{ card.end|date:"Y.m.d H:i" }} 截止{% else %}不限{% endif %}</td></tr></table>
+    <hr size="1" noshade>
+    {% if external_total %}<p class="smalldim">本页有 {{ external_total }} 张外链图片未自动加载（正文中以文字链接给出原图地址）。</p>{% endif %}
+    {% if unsupported_total %}<p class="smalldim">本页有 {{ unsupported_total }} 张图片的格式无法转换（如 SVG），旧版浏览器打不开，已改为文字说明。</p>{% endif %}
+    <div class="prose">
+    {% if body_html %}{{ body_html|safe }}{% else %}<p>（暂无正文）</p>{% endif %}
+    </div>
+    {% if options %}
+    <hr size="1" noshade>
+    <h2>投票选项与结果</h2>
+    <table width="100%" border="1" cellpadding="4" cellspacing="0">
+    <tr><th align="left">选项</th><th>票数</th><th>占比</th></tr>
+    {% for o in options %}
+    <tr><td>{{ o.text }}</td><td align="right">{{ o.votes }}</td><td align="right">{{ o.percent }}%</td></tr>
+    {% endfor %}
+    </table>
+    <p class="smalldim">票数为只读聚合结果；参与投票请使用<a href="/">完整版</a>。</p>
+    {% endif %}
+    {% if exhibits %}
+    <hr size="1" noshade>
+    <h2>参展作品</h2>
+    <table width="100%" cellpadding="4" cellspacing="4" border="0">
+    <tr>
+    {% for e in exhibits %}
+    <td width="50%" valign="top">
+    <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
+    <table width="100%" cellpadding="8" cellspacing="0" border="0"><tr>
+    <td align="center" valign="top">
+      {% if e.cover_src %}<img src="{{ e.cover }}" alt="{{ e.title }}" width="280" border="0">
+      {% elif e.cover %}<img src="{{ e.cover }}" alt="{{ e.title }}" width="280" border="0">
+      {% else %}<table width="280" height="150" cellpadding="0" cellspacing="0" border="0" bgcolor="#eef2f7"><tr><td align="center" valign="middle"><span class="muted">{{ e.cover_note|default:"暂无配图" }}</span></td></tr></table>{% endif %}
+      <br><br><span class="titlelink">{{ e.title }}</span>{% if e.votes %}<br><span class="smalldim">{{ e.votes }} 票</span>{% endif %}
+    </td>
+    </tr></table>
+    </td></tr></table>
+    </td>
+    {% if forloop.counter|divisibleby:2 %}
+    </tr>{% if not forloop.last %}<tr>{% endif %}
+    {% endif %}
+    {% if forloop.last and not forloop.counter|divisibleby:2 %}
+    <td width="50%">&nbsp;</td>
+    {% endif %}
+    {% endfor %}
+    {% if not exhibits|length|divisibleby:2 %}</tr>{% endif %}
+    </table>
+    {% endif %}
+    {% if card.type_key == "survey" %}<p class="small">本活动为调研，精简版不显示问卷题目，也不接收作答；参与请使用<a href="/">完整版</a>。</p>{% endif %}
+    <hr size="1" noshade>
+    <a href="{% url 'legacy_retro:activities_list' %}">&laquo; 返回活动列表</a>
+  </td></tr></table>
+  </td></tr></table>
+</td>
+<td width="2%">&nbsp;</td>
+<td width="26%" valign="top">
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">活动信息</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
+  <tr><td class="muted">类型</td><td align="right">{{ card.type }}</td></tr>
+  <tr><td class="muted">状态</td><td align="right">{{ card.state_label }}</td></tr>
+  <tr><td class="muted">受众</td><td align="right">{{ card.audience }}</td></tr>
+  {% if card.start %}<tr><td class="muted">开始</td><td align="right">{{ card.start|date:"Y.m.d" }}</td></tr>{% endif %}
+  <tr><td class="muted">截止</td><td align="right">{% if card.permanent %}长期{% elif card.end %}{{ card.end|date:"Y.m.d" }}{% else %}不限{% endif %}</td></tr>
+  <tr><td class="muted">发起</td><td align="right">{{ card.creator|default:"传媒社" }}</td></tr>
+  </table></td></tr>
+  </table><br>
+  {% if related %}
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">其它活动</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
+  {% for r in related %}
+  <tr><td><a href="{% url 'legacy_retro:activity_detail' r.id %}">{{ r.title }}</a><br><span class="date">{{ r.state_label }}{% if r.end %} · {{ r.end|date:"Y.m.d" }}{% endif %}</span></td></tr>
+  {% endfor %}
+  </table></td></tr>
+  </table>
+  {% endif %}
+</td>
+</tr></table>
+{% endblock %}

@@ -3,9 +3,10 @@
 服务端直出的纯 HTML 页面（`/legacy/`），给不支持现代 JS/CSS 的浏览器看
 "新闻 / 活动 / 教程 / 关于"。不是第二套前端，**不复制数据、不写库、不碰账号**。
 
-目标浏览器分三档（2026-12 起）：**现代浏览器观感优先**；**IE8 是旧浏览器的设计基线**
+目标浏览器分四档（2026-12 起）：**现代浏览器观感优先**；**IE8 是旧浏览器的设计基线**
 （CSS 2.1、无媒体查询）；**IE6 是实际验收下限**——只在测试环境的明文 http 可达，
-但已按 XP/IE6 真机截图逐页修到可读，不再是"象征性兼容"。
+但已按 XP/IE6 真机截图逐页修到可读，不再是"象征性兼容"；**IE5/IE4/IE3**
+另有服务端降级分支（见下文「旧版浏览器分支」），按各自真机探针实测结果单独生成。
 
 ## 红线（改这个 app 前先读）
 
@@ -23,8 +24,9 @@
    "未自动加载 + 新窗口打开"的占位块，服务端不代理；同源但 IE 全系解不了的
    格式（WebP/AVIF）包成 `<picture><source type=…><img 兜底>` —— 能解的浏览器
    看原图，解不了的看 `/legacy/img/<token>.jpg` 兜底（见 `legacy/images.py`），
-   **不要一刀切成文字说明**，那会把现代浏览器也一起降级；连兜底都转不了的
-   （SVG/HEIC）才换成文字说明。
+    **不要一刀切成文字说明**，那会把现代浏览器也一起降级；连兜底都转不了的
+   （SVG/HEIC）才换成文字说明。IE3 分支额外把 PNG/BMP/TIFF 也按「转 JPEG 兜底」
+   处理（`sanitize_legacy_html(..., ie3=True)`，服务端转码、不要求现代浏览器降级）。
    封面/展品/教程封面同样走 `queries.image_box()`，判断口径只有这一份。
    **格式按文件头判断，不看扩展名**（上传图常被改名：`.jpg` 里可能是 WebP，
    反过来也有）；只有文件读不到时才退回扩展名，见 `images.detect_format()`。
@@ -83,8 +85,11 @@ FileField / Attachment
 1. **旧浏览器只认属性像素**：每个 `<img>` 都写真实 `width` / `height`，IE6 靠它排版；
    现代浏览器再用 CSS 覆盖，不反过来依赖 CSS 给 IE6 算尺寸。
 2. **现代浏览器多拿一张原图**：只有实际格式是 WebP / AVIF 才输出
-   `<picture><source type=… srcset=原图><img src=/legacy/img/<token>.jpg …></picture>`；
-   不判 UA，同一份 HTML 给所有浏览器。
+    `<picture><source type=… srcset=原图><img src=/legacy/img/<token>.jpg …></picture>`；
+    IE1–4 由 `LegacyOldBrowserRedirectMiddleware` 统一 302 到 `/legacy-retro/...`
+    （新表格前端；IE3 继续用 GBK）；`/legacy-new/...` 旧预览地址 301 到
+    `/legacy-retro/...`。旧 `/legacy/` 的 IE4/IE3 降级输出与 `legacy-ie4.css` /
+    `legacy-ie3.css` 仍保留作单元测试和兜底；其余浏览器仍拿到同一份 HTML。
 3. **服务端只缩不放**：正文图和头图不放大，小图保持原始像素；只有固定框裁切会先等比盖满。
 4. **失败必须有可见出口**：缺原图、SVG/HEIC 转不了、转换失败、图片额度用尽，
    都要落到文字或占位 JPEG，不能把 404 地址或空 body 交给 `<img>`。
@@ -97,6 +102,33 @@ FileField / Attachment
 | IE9–11 | 忽略 `<picture>`，只显示 `<img>` JPEG | 认 `max-width` |
 | IE7/8 | 同上，JPEG | 基础层 `html>body` 的 `max-width`（不认媒体查询） |
 | IE6 | 同上，JPEG | 不认 `max-width`，只按属性像素 + `* html` 补丁 |
+| IE5/IE5.5 | 同上，JPEG | 只有 `base.html` 的内联补丁；不认媒体查询 |
+| IE1–4 | `/legacy/...` 302 到 `/legacy-retro/...`；IE3 为 GBK，IE4 为 UTF-8 | 表格布局 + `legacy-retro.css` |
+| IE4（旧 `/legacy/` 降级，仅兜底） | 单类名 HTML（多类名会被 IE4 忽略）+ `legacy-ie4.css` | 无 `float`/定位/inline-block/@media，图片高度属性会被去掉 |
+| IE3（旧 `/legacy/` 降级，仅兜底） | GBK 字节 + 单类无连字符 HTML + `legacy-ie3.css` | 不认 `<style>`、`border`、宽高、PNG/BMP；用表格与外部 CSS 文本属性 |
+
+## 旧版浏览器分支（2026-12 增补）
+
+- **IE1–4 / retro**：`LegacyOldBrowserRedirectMiddleware` 把 `/legacy`、`/legacy/...`
+  302 到 `/legacy-retro` 对应子路径（保留查询串）；`/legacy-new` 及其子路径 301
+  到 `/legacy-retro/...`。`/legacy-retro/` 页面用表格布局和 `legacy-retro.css`，
+  IE3 走 GBK，IE4 走 UTF-8。nginx 必须同时代理 `/legacy-retro/` 与 `/legacy-new`。
+- **IE5/IE5.5**：仍使用标准 HTML + `legacy.css`，由 `base.html` 的
+  `<!--[if lt IE 6]><style>` 内联补丁覆盖宽度/浮动问题；IE6 走标准 HTML 加
+  `legacy.css` 末尾的 `* html` 补丁。两者共享标准页面的 HTML，因此不需要 UA 分支。
+- **IE4**：`views._is_ie4()` 只匹配 UA 里的 `MSIE 4.`；页面带单类名 class、去掉
+  `<img>` 的 `height` 属性、链接 `legacy-ie4.css`。IE4 不认多类名、`inline-block`、
+  `position`、`@media`，所以降级样式只用 CSS1 单类/标签选择器。
+- **IE3**：`views._is_ie3()` 只匹配 `MSIE 3.`；响应以 GBK 字节写出（页面
+  `meta`/响应头声明 gb2312，GBK 是超集），链接 `legacy-ie3.css`。降级 HTML 会把
+  类名去连字符、换成单类、把数字字符引用归一成命名实体/字符、用 `<hr>` 补分隔线；
+  正文里 PNG/BMP/TIFF 走 JPEG 兜底（`sanitize_legacy_html(..., ie3=True)`）。
+  IE3 不解析 `<style>` 和 `border`/`width`/`height`，布局用表格属性（`bgcolor`、
+  `width`、`cellpadding`）和外部 CSS 文本属性完成。`legacy-ie3.css` 由
+  `_tools/mk_ie3_css.py` 从 `legacy-ie4.css` 生成，改 IE4 CSS 后要重新生成。
+- **缓存**：`_render` 对 IE4/IE3 分支的输出加 `Vary: User-Agent`，避免公共缓存把
+  降级页发给现代浏览器（或反过来）；IE6/IE8 和现代浏览器仍拿到相同 HTML，
+  内容测试会验证这一点。
 
 ### 新增一个图片位的检查顺序
 
@@ -141,10 +173,11 @@ legacy 因此要在页面上把「你在哪」说清楚，否则读者分不清�
 
 两个 HTTPS 地址写在 `views.py` 顶部（`PRODUCTION_URL` / `TEST_ENV_URL`），与
 `frontend/src/constants.ts` 是同一对值；`SiteEnvironmentTest` 会读那个文件比对字面值，
-改一边忘了另一边会当场失败。HTTP 页面**只**在 `_site_meta(request)` 里把「返回生产」换成
-`settings.LEGACY_HTTP_PRODUCTION_URL`（明文 80），否则 IE6 一点又跳回 HTTPS。
-**测试入口不跟明文走**：测试环境自 2026-12 起只有 HTTPS，而生产 IP 带 HSTS，
-`http://…:52604/` 会被浏览器升级成 `https://…:52604/`，那个 vhost 只监听明文 → 400。
+改一边忘了另一边会当场失败。HTTP 页面在 `_site_meta(request)` 里按协议切换入口：
+「返回生产」用 `settings.LEGACY_HTTP_PRODUCTION_URL`（明文 80），「测试环境」用
+`settings.LEGACY_HTTP_TEST_URL`（明文 52604 的 `/legacy/`）；HTTPS 页面则指向
+`TEST_ENV_URL` 对应测试站的 `/legacy/`。这样 IE6/7 从 HTTP 页面点两个入口都不会
+跳回 TLS；HSTS 只影响现代浏览器，它们不会进入明文页。
 横幅只能用 class——CSP 是 `style-src 'self'`，内联样式会被拦。
 
 ## 首页侧栏小工具（2026-12）
@@ -228,10 +261,9 @@ legacy 同时保留 HTTPS 和 HTTP 两条入口：
 | 生产 | `https://8.153.145.175/legacy/` | `http://8.153.145.175/legacy/` |
 | 测试 | `https://8.153.145.175:52603/legacy/` | `http://8.153.145.175:52604/legacy/` |
 
-**页脚只链接 HTTPS 那两列。** 生产 IP 带 HSTS，页面上的明文测试入口会被浏览器先升级成
-`https://…:52604/`，而 52604 只监听明文 vhost → 400（2026-12 线上实测；PR #460 把
-`TEST_ENV_URL` 改成 HTTPS 了，明文页的覆盖分支还留着）。测试的 HTTP 入口因此降级为
-**手工/IE6 直连入口**——IE6 不认 HSTS，照常能开。
+**页脚按当前页面协议链接对应列**：HTTPS 页链 HTTPS 列，HTTP 页链 HTTP 列
+（`LEGACY_HTTP_TEST_URL` 指向 52604 的 `/legacy/`）。生产 IP 的 HSTS 会把现代浏览器的
+明文入口升级成 `https://…:52604/`，但能进入明文页面的 IE6/7 不认 HSTS，明文入口对它们有效。
 
 HTTP 只给 legacy 只读页，不是整站明文；测试的 `/legacy/` 仍走 Basic（页面、
 legacy CSS、图片都要求同一组测试账号），只是传输换成明文。nginx、防火墙和
@@ -241,8 +273,10 @@ HSTS 注意事项见 [`deploy/legacy-http.md`](../deploy/legacy-http.md)。
 TLS 1.0），所以「在 HTTPS 页面里给旧浏览器提示再跳 legacy」对它们等于不存在——
 `frontend/template.html` 里那段 `#legacy-notice` 只服务 IE9–11 / 老 Firefox。IE6 能到的只有
 明文 80，因此 80 上：老 UA（`MSIE [2-8]`、`Trident/[4-7]`、`Opera/[89]`、`Firefox/3`）
-`302 /old-browser/`，落地页 `static/legacy/old-browser.html`（HTML 4.01、样式内联、零外部
-请求）给说明和「进入精简版」按钮；其余 UA 保持 301 到 HTTPS；`/legacy/` 与
+`302 /old-browser/`，落地页 `static/legacy/old-browser.html`（HTML 4.01、GB2312/GBK
+编码、纯 HTML 属性与表格布局、零外部请求、不含 `<style>`）给说明和「进入精简版」按钮；
+IE3 不认 UTF-8，统一用 GBK 输出；IE4/IE5 不认 `margin:auto`，用 `<center>` + 620px 表格居中；
+IE3 解析 `<style>` 不完整，不能依赖无单位 `line-height`；其余 UA 保持 301 到 HTTPS；`/legacy/` 与
 `/static/legacy/` 用 `^~` 先命中，老浏览器不会在去 legacy 的路上被拦回来。分流响应带
 `Vary: User-Agent`，否则 301 会被缓存给所有 UA。nginx 片段见
 [`deploy/legacy-http.md`](../deploy/legacy-http.md)。
@@ -258,7 +292,7 @@ IE6 的结果定 API（服务端预缩/裁切、`<img>` 写死像素）。IE7/8 
 IE7/8 的缩放通道（2026-12 已补）：**它们既不认媒体查询、也不认 IE6 的 `* html`**，所以
 `.article-hero` / `.prose` / `.exhibit-media` / `.media-box` 的缩放规则同时写在基础层，
 选择器统一以 `html>body` 开头——IE7/8 认 CSS 2.1 子选择器，IE6 不认、整条丢弃，仍按
-`<img>` 属性排版。展品封面不再被 `overflow: hidden` 裁掉右边，正文图在 1024 窗下
+`<img>` 属性排版。展品封面不再被 `overflow: hidden` 裁掉右边，正文图在 1000 窗下
 也不会穿出栏框。
 
 依据仍是官方表（`cc351024`，列依次为 IE5 / 5.5 / IE6 / IE7 / IE8 / IE9）：
@@ -311,7 +345,7 @@ IE7/8 的缩放通道（2026-12 已补）：**它们既不认媒体查询、也�
    而且解码完不重排——限速 40 KB/s 的对照页（`slow/prose-fill.html`）里带
    `height: auto` 的两组一律变形，只给属性、CSS 不碰尺寸的那组永远正确
    （本地 `file://` 看不到，图几毫秒就解码完）。
-   已知下限：窗口窄到约 1108px 以下时 IE6 的正文栏不足 700px（1024 窗约 642px），
+   已知下限：窗口窄到约 1108px 以下时 IE6 的正文栏不足 700px（1000 窗约 627px），
    图会探出右边约 58px——IE6 没有 `max-width`，只能靠窗口宽度兜住；IE7/8 与现代
    浏览器有下面的 `html>body` 规则，不受影响。
    现代浏览器与 IE7/8 走基础层那条 `html>body .prose img / .article-hero img`
@@ -391,9 +425,13 @@ SECRET_KEY=dev DJANGO_DEBUG=1 python manage.py test legacy
 - **CSS 改了没生效**：链接带内容指纹 `?v=<md5 前 8 位>`（nginx 对 `/static/` 给 7 天缓存）；
   指纹由 `views._asset_version()` 在进程启动时算一次 —— 改了 CSS 要**重启进程**才换指纹（发版天然满足）。
 - **`/legacy` 这一跳也要算只读路径**：`accounts/middleware.py` 的
-  `is_legacy_readonly_path()` 同时认 `/legacy` 与 `/legacy/**`；只写前缀会让 301
-  响应带上设备 Cookie 与 `Vary: Cookie`，共享缓存再也命中不了这一跳。
+  `is_legacy_readonly_path()` 同时认 `/legacy`、`/legacy-retro`、`/legacy-new`
+  及其带尾斜杠/子路径前缀；只写前缀会让 301 响应带上设备 Cookie 与 `Vary: Cookie`，
+  共享缓存再也命中不了这一跳。新增只读入口时这三处（路径、nginx 代理、只读豁免）
+  必须一起补。
 - **`/legacy/` 下任何没匹配上的路径**：走 `urls.py` 末尾的兜底路由，回 legacy 自己的中文 404 页。
+- **新入口 404**：`/legacy-retro/` 或 `/legacy-new` 在线上打到 `location /` 的
+  `return 404` / SPA 兜底，通常是 nginx 没补对应 location；见 `deploy/legacy-http.md`。
 - **改了 WebP 处理逻辑后现代浏览器也看不到图**：说明兜底被写成了唯一路径。检查模板是否
   还在用 `<picture>`、`cover_mime` 是否为空（空 `type` 会让浏览器跳过 `<source>`）。
 - **图片被压扁**：封面走服务端裁切（`crop_url()`），裁切比例与框完全一致，所以 IE6 里同时

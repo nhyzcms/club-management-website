@@ -1,0 +1,81 @@
+{% extends "legacy_retro/base.html" %}
+{% block title %}新闻 · 南汇一中传媒社{% endblock %}
+{% block content %}
+<span class="crumb"><a href="{% url 'legacy_retro:home' %}">主页</a> / 新闻</span><br><br>
+<span class="pagehead">新闻</span><br>
+<span class="smalldim">社团公告、回顾与通知。</span>
+<hr size="1" noshade>
+<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+<td width="72%" valign="top">
+  {% if feature %}
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
+  <table width="100%" cellpadding="10" cellspacing="0" border="0"><tr>
+  <td width="330" valign="top">
+    {% if feature.feature_crop %}<a href="{% url 'legacy_retro:news_detail' feature.id %}"><img src="{{ feature.feature_crop }}" alt="{{ feature.title }}" width="330" height="165" border="0"></a>
+    {% elif feature.thumb_fallback %}<a href="{% url 'legacy_retro:news_detail' feature.id %}"><img src="{{ feature.thumb_fallback }}" alt="{{ feature.title }}" width="330" height="165" border="0"></a>
+    {% elif feature.thumb %}<a href="{% url 'legacy_retro:news_detail' feature.id %}"><img src="{{ feature.thumb }}" alt="{{ feature.title }}" width="330" height="165" border="0"></a>
+    {% else %}<table width="330" height="165" cellpadding="0" cellspacing="0" border="0" bgcolor="#eef2f7"><tr><td align="center" valign="middle"><span class="muted">{{ feature.thumb_note|default:"暂无封面" }}</span></td></tr></table>{% endif %}
+  </td>
+  <td valign="top">
+    <span class="tagblue">头条</span><br><br>
+    <a class="titlelink" href="{% url 'legacy_retro:news_detail' feature.id %}">{{ feature.title }}</a><br>
+    {% if feature.summary %}<span class="summary">{{ feature.summary }}</span><br>{% endif %}<br>
+    <span class="date">{{ feature.date|date:"Y.m.d" }} &nbsp;·&nbsp; {{ feature.author }} &nbsp;·&nbsp; 阅读 {{ feature.views }}</span>
+  </td>
+  </tr></table>
+  </td></tr></table><br>
+  {% endif %}
+  {% if keyword %}<p class="small">关键词「{{ keyword }}」的结果；<a href="{% url 'legacy_retro:news_list' %}">清除筛选</a></p>{% endif %}
+  {% for item in items %}
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
+  <table width="100%" cellpadding="10" cellspacing="0" border="0"><tr>
+  <td width="150" valign="top">
+    {% if item.thumb_crop %}<a href="{% url 'legacy_retro:news_detail' item.id %}"><img src="{{ item.thumb_crop }}" alt="{{ item.title }}" width="150" height="95" border="0"></a>
+    {% elif item.thumb_fallback %}<a href="{% url 'legacy_retro:news_detail' item.id %}"><img src="{{ item.thumb_fallback }}" alt="{{ item.title }}" width="150" height="95" border="0"></a>
+    {% elif item.thumb %}<a href="{% url 'legacy_retro:news_detail' item.id %}"><img src="{{ item.thumb }}" alt="{{ item.title }}" width="150" height="95" border="0"></a>
+    {% else %}<table width="150" height="95" cellpadding="0" cellspacing="0" border="0" bgcolor="#eef2f7"><tr><td align="center" valign="middle"><span class="muted">{{ item.thumb_note|default:"暂无配图" }}</span></td></tr></table>{% endif %}
+  </td>
+  <td valign="top">
+    <span class="date">{{ item.date|date:"Y.m.d" }}</span><br>
+    <a class="titlelink" href="{% url 'legacy_retro:news_detail' item.id %}">{{ item.title }}</a><br>
+    {% if item.summary %}<span class="summary">{{ item.summary }}</span><br>{% endif %}
+    <span class="smalldim">阅读 {{ item.views }}</span>
+  </td>
+  </tr></table>
+  </td></tr></table><br>
+  {% empty %}
+  <p class="empty">{% if keyword %}该关键词下暂无公开内容。{% else %}暂无公开新闻。{% endif %}</p>
+  {% endfor %}
+  {% if page.paginator.num_pages > 1 %}
+  <table width="100%" cellpadding="6" cellspacing="0" border="0"><tr>
+  <td>{% if page.has_previous %}<a href="?page={{ page.previous_page_number }}{% if keyword %}&amp;q={{ keyword|urlencode }}{% endif %}">&laquo; 上一页</a>{% else %}<span class="muted">&laquo; 上一页</span>{% endif %}</td>
+  <td align="center"><span class="muted">第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span></td>
+  <td align="right">{% if page.has_next %}<a href="?page={{ page.next_page_number }}{% if keyword %}&amp;q={{ keyword|urlencode }}{% endif %}">下一页 &raquo;</a>{% else %}<span class="muted">下一页 &raquo;</span>{% endif %}</td>
+  </tr></table>
+  {% endif %}
+</td>
+<td width="2%">&nbsp;</td>
+<td width="26%" valign="top">
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">搜索新闻</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="8" cellspacing="0" border="0"><tr><td>
+    <form method="get" action="{% url 'legacy_retro:news_list' %}">
+    <input type="text" name="q" value="{{ keyword }}" size="18" maxlength="40"> <input type="submit" value="搜索">
+    </form>
+  </td></tr></table></td></tr>
+  </table><br>
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">热门阅读</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
+  {% for n in hot %}
+  <tr><td class="chip" valign="top">{{ forloop.counter|stringformat:"02d" }}.</td><td><a href="{% url 'legacy_retro:news_detail' n.id %}">{{ n.title }}</a><br><span class="date">阅读 {{ n.views }}</span></td></tr>
+  {% empty %}<tr><td class="muted">暂无数据</td></tr>{% endfor %}
+  </table></td></tr>
+  </table><br>
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">标签</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="8" cellspacing="0" border="0"><tr><td>{% for t in tags %}<span class="chip">{{ t.name }} · {{ t.cnt }}</span> &nbsp;{% empty %}<span class="muted">暂无标签</span>{% endfor %}</td></tr></table></td></tr>
+  </table>
+</td>
+</tr></table>
+{% endblock %}

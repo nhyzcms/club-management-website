@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 const { registerMock, memberIdentityMock } = vi.hoisted(() => ({
   registerMock: vi.fn(),
@@ -127,5 +127,52 @@ describe("RegisterPage（注册页）· 教师部门", () => {
     await waitFor(() => expect(registerMock).toHaveBeenCalledTimes(1));
     const fd = registerMock.mock.calls[0][0] as FormData;
     expect(fd.get("department")).toBeNull();
+  });
+});
+
+describe("RegisterPage（注册页）· 注册成功后的认证引导", () => {
+  function renderWithRoutes() {
+    return render(
+      <MemoryRouter initialEntries={["/register"]}>
+        <Routes>
+          <Route path="/register" element={<RegisterPage />} />
+          <Route path="/profile" element={<div>PROFILE_ROUTE</div>} />
+          <Route path="/" element={<div>HOME_ROUTE</div>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  }
+
+  async function submitRegister() {
+    fireEvent.change(screen.getByLabelText("用户名"), { target: { value: "newbie2" } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "StrongPass123!" } });
+    fireEvent.change(screen.getByLabelText("确认密码"), { target: { value: "StrongPass123!" } });
+    fireEvent.change(screen.getByLabelText("真实姓名"), { target: { value: "李四" } });
+    fireEvent.change(screen.getByLabelText("身份"), { target: { value: "student" } });
+    fireEvent.click(screen.getByRole("button", { name: "注册" }));
+  }
+
+  it("成功页显示「去完成身份认证」，点击跳到 /profile?tab=verification", async () => {
+    registerMock.mockResolvedValueOnce({ logged_in: true });
+    memberIdentityMock.mockResolvedValueOnce({ enabled: false, bound: null, candidates: [] });
+    renderWithRoutes();
+
+    await submitRegister();
+    const btn = await screen.findByRole("button", { name: "去完成身份认证" });
+    fireEvent.click(btn);
+
+    await waitFor(() => expect(screen.getByText("PROFILE_ROUTE")).toBeInTheDocument());
+  });
+
+  it("保留「先进入首页」按钮，点击回首页", async () => {
+    registerMock.mockResolvedValueOnce({ logged_in: true });
+    memberIdentityMock.mockResolvedValueOnce({ enabled: false, bound: null, candidates: [] });
+    renderWithRoutes();
+
+    await submitRegister();
+    const btn = await screen.findByRole("button", { name: "先进入首页" });
+    fireEvent.click(btn);
+
+    await waitFor(() => expect(screen.getByText("HOME_ROUTE")).toBeInTheDocument());
   });
 });

@@ -1,0 +1,48 @@
+{% extends "legacy_retro/base.html" %}
+{% block title %}{{ card.title }} · 南汇一中传媒社{% endblock %}
+{% block content %}
+<span class="crumb"><a href="{% url 'legacy_retro:home' %}">主页</a> / <a href="{% url 'legacy_retro:news_list' %}">新闻</a> / {{ card.title }}</span><br><br>
+<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+<td width="72%" valign="top">
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
+  <table width="100%" cellpadding="14" cellspacing="0" border="0"><tr><td>
+    <h1>{{ card.title }}</h1>
+    <span class="date">{{ author }} &nbsp;·&nbsp; {{ card.date|date:"Y.m.d" }} &nbsp;·&nbsp; 阅读 {{ card.views }} &nbsp;·&nbsp; 来源：传媒社</span>
+    {% if cover_fallback %}<br><br><img src="{{ cover_fallback }}" alt="{{ card.title }}" width="600" border="0">
+    {% elif cover %}<br><br><img src="{{ cover }}" alt="{{ card.title }}" width="600" border="0">
+    {% elif cover_note %}<p class="smalldim">{{ cover_note }}，因此这里不显示封面。</p>{% endif %}
+    {% if external_total %}<p class="smalldim">本页有 {{ external_total }} 张外链图片未自动加载（正文中以文字链接给出原图地址）。</p>{% endif %}
+    {% if unsupported_total %}<p class="smalldim">本页有 {{ unsupported_total }} 张图片的格式无法转换（如 SVG），旧版浏览器打不开，已改为文字说明。</p>{% endif %}
+    <hr size="1" noshade>
+    <div class="prose">
+    {% if content_html %}{{ content_html|safe }}{% else %}<p>（暂无正文）</p>{% endif %}
+    </div>
+    {% if news.tags.all %}<p>{% for t in news.tags.all %}<span class="chip">{{ t.name }}</span> &nbsp;{% endfor %}</p>{% endif %}
+    <hr size="1" noshade>
+    <a href="{% url 'legacy_retro:news_list' %}">&laquo; 返回列表</a>
+  </td></tr></table>
+  </td></tr></table>
+</td>
+<td width="2%">&nbsp;</td>
+<td width="26%" valign="top">
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">文章信息</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
+  <tr><td class="muted">发布</td><td align="right">{{ card.date|date:"Y.m.d" }}</td></tr>
+  <tr><td class="muted">来源</td><td align="right">传媒社</td></tr>
+  <tr><td class="muted">阅读</td><td align="right">{{ card.views }}</td></tr>
+  </table></td></tr>
+  </table><br>
+  {% if related %}
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">相关阅读</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
+  {% for r in related %}
+  <tr><td><a href="{% url 'legacy_retro:news_detail' r.id %}">{{ r.title }}</a><br><span class="date">{{ r.date|date:"Y.m.d" }}</span></td></tr>
+  {% endfor %}
+  </table></td></tr>
+  </table>
+  {% endif %}
+</td>
+</tr></table>
+{% endblock %}

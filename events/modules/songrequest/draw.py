@@ -119,7 +119,10 @@ def ensure_day(season, day) -> list[SongDraw]:
         draw = SongDraw.objects.select_related("grade", "klass", "submission").get(pk=locked.pk)
         draw.status = SongDraw.STATUS_SCHEDULED
         draw.scheduled_date = day
-        draw.save(update_fields=["status", "scheduled_date"])
+        update_fields = ["status", "scheduled_date"]
+        if lifecycle.clear_stop_note(draw):
+            update_fields.extend(["note", "undo_state"])
+        draw.save(update_fields=update_fields)
         populate_draw(draw, season)
 
     return list(
@@ -370,6 +373,7 @@ def teacher_redraw(draw_id: int, actor) -> SongDraw:
             "klass": draw.klass_id,
             "scheduled_date": draw.scheduled_date.isoformat() if draw.scheduled_date else None,
             "status": draw.status,
+            "previous_note": draw.note or "",
             "at": timezone.now().isoformat(),
         }
         draw.submission = None
@@ -431,7 +435,7 @@ def undo_redraw(draw_id: int, actor) -> SongDraw:
         draw.submission = old
         draw.klass_id = state.get("klass") or draw.klass_id
         draw.status = SongDraw.STATUS_SCHEDULED if draw.scheduled_date else SongDraw.STATUS_DEFERRED
-        draw.note = "撤销重抽"
+        draw.note = state.get("previous_note", "") or ""
         draw.undo_state = {}
         draw.decided_by = actor
         draw.decided_at = now

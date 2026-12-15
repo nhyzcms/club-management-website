@@ -130,14 +130,18 @@ DEBUG = _parse_debug(os.environ.get("DJANGO_DEBUG"))
 SITE_ENV = os.environ.get("SITE_ENV", "production").strip().lower() or "production"
 
 # 旧浏览器只读版的明文入口。HTTPS 页面继续用 legacy/views.py 里的固定 HTTPS
-# 地址；只有 request.is_secure() 为 False 时才把「返回生产」换成这个明文地址，
-# 避免 IE6 从 HTTP 页面点“返回生产”又跳回 TLS。
-# 测试入口没有对应的明文地址：测试环境自 2026-12 起只开 HTTPS（52603 复用生产
-# IP 证书）。生产 IP 带 HSTS，明文页面上挂 http://…:52604/ 会被浏览器升级成
-# https://…:52604/，而那个 vhost 只监听明文 → 400（线上实测）。
+# 地址；只有 request.is_secure() 为 False 时才把「返回生产」和页脚测试入口换成
+# 对应的明文地址，避免 IE6 从 HTTP 页面点“返回生产”或测试入口又跳回 TLS。
 LEGACY_HTTP_PRODUCTION_URL = (
     os.environ.get("LEGACY_HTTP_PRODUCTION_URL", "").strip()
     or "http://8.153.145.175/legacy/"
+)
+# 测试环境 legacy 页的明文入口（52604）。HTTPS 页面继续用 TEST_ENV_URL 的
+# 52603/legacy/；52604 只监听明文，HSTS 是浏览器层面的，IE6/7 不认，所以要让
+# 明文页面上的测试入口走 52604，而不是把 IE6/7 送到只能 HTTPS 的 52603。
+LEGACY_HTTP_TEST_URL = (
+    os.environ.get("LEGACY_HTTP_TEST_URL", "").strip()
+    or "http://8.153.145.175:52604/legacy/"
 )
 # 测试运行没有 .env 也要能起：仅测试期允许公开占位密钥（测试库每次清空）。
 SECRET_KEY = _secret_key(os.environ.get("SECRET_KEY"), debug=DEBUG or TESTING)
@@ -193,6 +197,8 @@ MIDDLEWARE = [
     'common.middleware.AdminIPAllowlistMiddleware',
     # 429 给浏览器导航一张人看的页面（SPA/API 仍是 JSON）。
     'common.middleware.ThrottleHTMLMiddleware',
+    # IE1-4 的 /legacy/ 入口转到旧浏览器页面 /legacy-retro/，在路由前判定（保持缓存可区分）
+    'legacy.middleware.LegacyOldBrowserRedirectMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'corsheaders.middleware.CorsMiddleware',

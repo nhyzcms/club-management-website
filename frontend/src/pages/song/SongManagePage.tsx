@@ -11,6 +11,7 @@ import {
   type SongSubmission,
   type SongWeekReport,
 } from "../../api/song";
+import ConfirmModal from "../../components/ConfirmModal";
 import AITab from "../../components/song/admin/AITab";
 import SubmissionsTab from "../../components/song/admin/SubmissionsTab";
 import AuditTab from "../../components/song/admin/AuditTab";
@@ -82,6 +83,7 @@ interface InactiveGrade {
   key: string;
   label: string;
   classes: ClassDraft[];
+  inactiveClasses: ClassDraft[];
 }
 
 interface SeasonDraft {
@@ -185,14 +187,34 @@ export default function SongManagePage() {
   const [season, setSeason] = useState<SeasonDraft>(EMPTY_SEASON);
   const [grades, setGrades] = useState<GradeDraft[]>([]);
   const [inactiveGrades, setInactiveGrades] = useState<InactiveGrade[]>([]);
-  /** 本学期已知年级（含已停用）：用于勾选恢复时取回原 id，避免建重复行。 */
+  /** 本次编辑中刚取消勾选的年级草稿：重新勾选时按当前勾选状态恢复（不复活停用班级）。 */
+  const [closedGrades, setClosedGrades] = useState<Record<string, GradeDraft>>({});
+  /** 本学期已知年级（含已停用）：用于勾选恢复时取回原 id，并区分启用 / 停用班级。 */
   const knownGrades = useMemo(() => {
-    const map = new Map<string, { label: string; classes: { id?: number; name: string }[] }>();
-    inactiveGrades.forEach((grade) => {
-      map.set(grade.key, { label: grade.label, classes: grade.classes });
-    });
+    const map = new Map<string, {
+      label: string;
+      classes: ClassDraft[];
+      inactiveClasses: ClassDraft[];
+    }>();
     (config?.grades || []).forEach((grade) => {
-      map.set(grade.key, { label: grade.label, classes: grade.classes });
+      map.set(grade.key, {
+        label: grade.label,
+        classes: grade.classes
+          .filter((klass) => klass.active !== false)
+          .map((klass) => ({ id: klass.id, name: klass.name })),
+        inactiveClasses: grade.classes
+          .filter((klass) => klass.active === false)
+          .map((klass) => ({ id: klass.id, name: klass.name })),
+      });
+    });
+    inactiveGrades.forEach((grade) => {
+      if (!map.has(grade.key)) {
+        map.set(grade.key, {
+          label: grade.label,
+          classes: grade.classes,
+          inactiveClasses: grade.inactiveClasses,
+        });
+      }
     });
     return map;
   }, [config, inactiveGrades]);
@@ -222,7 +244,9 @@ export default function SongManagePage() {
     const names = new Set<string>();
     for (let index = 1; index <= standardCount; index += 1) names.add(`${index}班`);
     grades.find((grade) => grade.key === key)?.classes.forEach((klass) => names.add(klass.name));
-    knownGrades.get(key)?.classes.forEach((klass) => names.add(klass.name));
+    const known = knownGrades.get(key);
+    known?.classes.forEach((klass) => names.add(klass.name));
+    known?.inactiveClasses.forEach((klass) => names.add(klass.name));
     return [...names].sort(classSort);
   }
 
@@ -236,15 +260,49 @@ export default function SongManagePage() {
   function toggleGrade(key: string, label: string, enabled: boolean) {
     if (!enabled) {
       // 取消勾选 = 停用（保存时后端置 active=False，历史投稿与排期保留）。
+      // 记住当前勾选结果，重新勾选时按它恢复，避免把已单独停用的班级重新启用。
+      const current = grades.find((grade) => grade.key === key);
+      if (current) {
+        setClosedGrades((prev) => ({
+          ...prev,
+          [key]: {
+            ...current,
+            classes: current.classes.map((klass) => ({ ...klass })),
+            inactiveClasses: current.inactiveClasses.map((klass) => ({ ...klass })),
+          },
+        }));
+      }
       setGrades((prev) => prev.filter((grade) => grade.key !== key));
+      return;
+    }
+    const closed = closedGrades[key];
+    if (closed) {
+      setClosedGrades((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setGrades((prev) => (prev.some((grade) => grade.key === key) ? prev : [
+        ...prev,
+        {
+          ...closed,
+          label,
+          classes: closed.classes.map((klass) => ({ ...klass })),
+          inactiveClasses: closed.inactiveClasses.map((klass) => ({ ...klass })),
+        },
+      ]));
       return;
     }
     const known = knownGrades.get(key);
     setGrades((prev) => (prev.some((grade) => grade.key === key) ? prev : [
       ...prev,
-      // 重新勾选时把该年级已知的班级一并带回来（沿用原 id），避免「一取消全停用」。
-      { key, label, classes: (known?.classes || []).map((klass) => ({ ...klass })),
-        inactiveClasses: [] },
+      // 重新勾选只恢复此前处于启用状态的班级；单独停用的班级保持停用。
+      {
+        key,
+        label,
+        classes: (known?.classes || []).map((klass) => ({ ...klass })),
+        inactiveClasses: (known?.inactiveClasses || []).map((klass) => ({ ...klass })),
+      },
     ]));
   }
 
@@ -261,6 +319,9 @@ export default function SongManagePage() {
   }
   const [inheritedFrom, setInheritedFrom] = useState<{ id: number; name: string } | null>(null);
   const [canUnarchive, setCanUnarchive] = useState(false);
+  const [suspendOpen, setSuspendOpen] = useState(false);
+  const [suspendReason, setSuspendReason] = useState("");
+  const [suspendError, setSuspendError] = useState("");
   const [rule, setRule] = useState({ ...EMPTY_RULE });
   const [rejectNotes, setRejectNotes] = useState<Record<number, string>>({});
 
@@ -275,6 +336,7 @@ export default function SongManagePage() {
 
   const applyConfig = useCallback((data: SongConfig) => {
     setConfig(data);
+    setClosedGrades({});
     if (data.season) {
       setSeason({
         id: data.season.id, name: data.season.name, start_date: data.season.start_date,
@@ -300,7 +362,12 @@ export default function SongManagePage() {
       id: g.id,
       key: g.key,
       label: g.label,
-      classes: g.classes.map((c) => ({ id: c.id, name: c.name })),
+      classes: g.classes
+        .filter((c) => c.active !== false)
+        .map((c) => ({ id: c.id, name: c.name })),
+      inactiveClasses: g.classes
+        .filter((c) => c.active === false)
+        .map((c) => ({ id: c.id, name: c.name })),
     })));
     setInheritedFrom(data.inherited_from ?? null);
     if (data.rule) {
@@ -575,6 +642,48 @@ export default function SongManagePage() {
     }
   }
 
+  async function submitSuspend() {
+    if (!seasonId) return;
+    const reason = suspendReason.trim();
+    if (!reason) {
+      setSuspendError("请填写中止原因");
+      return;
+    }
+    setLoading(true);
+    setSuspendError("");
+    setError("");
+    try {
+      await songApi.adminSeason("suspend", seasonId, reason);
+      setSuspendOpen(false);
+      setSuspendReason("");
+      await loadSeasons(seasonId);
+      await loadConfig(seasonId);
+      setNotice("点歌服务已中止，学生页会显示中止提示与原因。");
+    } catch (err) {
+      setSuspendError(errMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function resumeService() {
+    if (!seasonId) return;
+    if (!window.confirm("恢复服务后学生可正常进入点歌页面，确定恢复？")) return;
+    setLoading(true);
+    setError("");
+    setNotice("");
+    try {
+      await songApi.adminSeason("resume", seasonId);
+      await loadSeasons(seasonId);
+      await loadConfig(seasonId);
+      setNotice("点歌服务已恢复。");
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
   function copyStructure() {
     const structure = config?.previous_structure;
     if (!structure) return;
@@ -591,6 +700,7 @@ export default function SongManagePage() {
       inactiveClasses: [],
     })));
     setInactiveGrades([]);
+    setClosedGrades({});
     setNotice(`已复制《${structure.season.name}》的年级班级结构。`);
   }
 
@@ -768,6 +878,9 @@ export default function SongManagePage() {
                   <span className={`badge ${selectedSeason.writable ? "badge-brand" : "badge-neutral"}`}>
                     {selectedSeason.status_label}
                   </span>
+                  {selectedSeason.suspended && (
+                    <span className="badge badge-warning">已中止服务</span>
+                  )}
                   <span className="muted">
                     投稿 {selectedSeason.counts.submissions} · 班级覆盖{" "}
                     {selectedSeason.counts.covered_classes}/{selectedSeason.counts.classes}
@@ -776,6 +889,20 @@ export default function SongManagePage() {
               )}
               {!writable && (
                 <span className="song-readonly-hint">历史学期只读</span>
+              )}
+            </div>
+          )}
+
+          {selectedSeason?.suspended && (
+            <div className="song-alert song-alert-warn song-suspend-banner">
+              <div className="song-suspend-banner-text">
+                <strong>点歌服务已中止</strong>
+                <span>学生页现在只显示「点歌系统暂时中止服务，请等待系统恢复。」及下方原因。</span>
+                <span>原因：{selectedSeason.suspend_reason}</span>
+              </div>
+              {canManage && selectedSeason.writable && (
+                <button className="btn btn-primary btn-sm" type="button" disabled={loading}
+                  onClick={() => void resumeService()}>恢复服务</button>
               )}
             </div>
           )}
@@ -802,8 +929,21 @@ export default function SongManagePage() {
                         onClick={() => void changeSeason("activate")}>启用学期</button>
                     )}
                     {selectedSeason.status === "active" && (
-                      <button className="btn btn-ghost btn-sm" type="button"
-                        onClick={() => void changeSeason("archive")}>归档学期</button>
+                      <>
+                        {selectedSeason.suspended ? (
+                          <button className="btn btn-primary btn-sm" type="button"
+                            onClick={() => void resumeService()}>恢复服务</button>
+                        ) : (
+                          <button className="btn btn-danger btn-sm" type="button"
+                            onClick={() => {
+                              setSuspendReason("");
+                              setSuspendError("");
+                              setSuspendOpen(true);
+                            }}>中止服务</button>
+                        )}
+                        <button className="btn btn-ghost btn-sm" type="button"
+                          onClick={() => void changeSeason("archive")}>归档学期</button>
+                      </>
                     )}
                     {selectedSeason.status === "archived" && canUnarchive && (
                       <button className="btn btn-secondary btn-sm" type="button"
@@ -1312,6 +1452,43 @@ export default function SongManagePage() {
           )}
         </div>
       </div>
+
+      {suspendOpen && canManage && (
+        <ConfirmModal
+          title="中止点歌服务"
+          confirmLabel="确认中止"
+          danger
+          busy={loading}
+          onCancel={() => {
+            if (loading) return;
+            setSuspendOpen(false);
+            setSuspendError("");
+          }}
+          onConfirm={() => void submitSuspend()}
+        >
+          <p>
+            中止后，学生页只显示「点歌系统暂时中止服务，请等待系统恢复。」以及下方原因；
+            学生无法投稿、登记或撤回，管理员可随时恢复服务。
+          </p>
+          <label className="field">
+            <span>中止原因（必填，最多 200 字）</span>
+            <textarea
+              className="input song-suspend-input"
+              value={suspendReason}
+              maxLength={200}
+              rows={3}
+              autoFocus
+              placeholder="例如：操场施工，本周跑操暂停"
+              onChange={(e) => {
+                setSuspendReason(e.target.value);
+                if (suspendError) setSuspendError("");
+              }}
+            />
+          </label>
+          <div className="song-suspend-count">{suspendReason.length} / 200</div>
+          {suspendError && <p className="song-hint-error">{suspendError}</p>}
+        </ConfirmModal>
+      )}
     </AppShell>
   );
 }

@@ -64,6 +64,20 @@ function fmt(iso: string | null): string {
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 }
 
+const TRANSIENT_REVIEW_NOTES = new Set([
+  "播放当日链接失效", "今日停跑顺延", "撤销播放", "撤销链接失效", "撤销重抽", "链接失效",
+]);
+
+/** 只展示与当前状态相关的审核备注，历史瞬时动作备注不当作当前提示。 */
+function visibleReviewNote(sub: SongSubmission): string {
+  const note = (sub.review_note || "").trim();
+  if (!note) return "";
+  if (sub.status === "rejected" || sub.status === "invalid" || sub.status === "withdrawn") {
+    return note;
+  }
+  return TRANSIENT_REVIEW_NOTES.has(note) ? "" : note;
+}
+
 function SongPage() {
   const isMobile = isMobileDevice();
   const body = <SongContent />;
@@ -362,6 +376,26 @@ function SongContent() {
     return <div className="song-loading">正在加载点歌台…</div>;
   }
 
+  const suspended = Boolean(portal?.suspended ?? portal?.season?.suspended);
+  const suspendReason = (portal?.suspend_reason ?? portal?.season?.suspend_reason ?? "").trim();
+  if (suspended) {
+    return (
+      <div className="song-page">
+        <div className="card card-pad song-suspended" role="status">
+          <h2>点歌系统暂时中止服务，请等待系统恢复。</h2>
+          {suspendReason && <p className="song-suspended-reason">{suspendReason}</p>}
+        </div>
+        {portal?.is_admin && (
+          <div className="song-admin-bar">
+            <span>管理员可见</span>
+            <a href="#/song/manage">管理端</a>
+            {portal.can_broadcast && <a href="#/song/broadcast">广播台</a>}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   if (studentReady && announcement && !announcementAcknowledged) {
     return (
       <div className="song-page">
@@ -616,7 +650,9 @@ function SongContent() {
                       <a href={sub.url} target="_blank" rel="noopener noreferrer">打开单曲页</a>
                     </div>
                     {sub.ai_comment && <p className="song-sub-note">AI：{sub.ai_comment}</p>}
-                    {sub.review_note && <p className="song-sub-note">教师：{sub.review_note}</p>}
+                    {visibleReviewNote(sub) && (
+                      <p className="song-sub-note">教师：{visibleReviewNote(sub)}</p>
+                    )}
                     <div className="song-sub-actions">
                       {sub.can_withdraw && (
                         <button className="btn btn-ghost btn-sm" type="button" disabled={busy}

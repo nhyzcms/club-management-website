@@ -1,11 +1,14 @@
 {% load static %}<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" "http://www.w3.org/TR/html4/loose.dtd">
 <html lang="zh-CN">
 <head>
-<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<meta http-equiv="Content-Type" content="text/html; charset={% if is_ie3 %}gb2312{% else %}utf-8{% endif %}">
 <meta http-equiv="X-UA-Compatible" content="IE=edge">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}南汇一中 · 传媒社{% endblock %}</title>
-<link rel="stylesheet" type="text/css" href="{% static 'legacy/legacy.css' %}?v={{ asset_version }}">
+{% if is_ie3 %}<link rel="stylesheet" type="text/css" href="{% static 'legacy/legacy-ie3.css' %}?v={{ asset_version }}">
+{% elif is_ie4 %}<link rel="stylesheet" type="text/css" href="{% static 'legacy/legacy-ie4.css' %}?v={{ asset_version }}">
+{% else %}<link rel="stylesheet" type="text/css" href="{% static 'legacy/legacy.css' %}?v={{ asset_version }}">
+{% endif %}
 <!--[if lt IE 6]><style type="text/css">
 /* IE 5.0/5.01/5.5 专属补丁（真机 Win2000 + IE 5.01 实测，2026-12）：
    1) 文件末尾那节 * html { height: 1% } 是给 IE6 开 hasLayout 用的，IE6 把 1% 当 auto；
@@ -44,6 +47,11 @@
 * html .act-line .badge, * html .article-meta .badge { margin-right: 6px; }
 * html .wrap, * html .topbar-inner, * html .hero-inner, * html .footer-inner
 { width: auto; margin-left: 20px; margin-right: 20px; }
+/* 新闻详情：最小桌面宽度 1000px 下正文栏 72% 扣掉内边距后装不下 700px 头图，
+   IE5/6 又不认 max-width，头图会撑宽正文栏把侧栏挤下去；这里给详情页两栏
+   留出 79% + 19% 的余量。 */
+* html .article-col { width: 79%; }
+* html .detail-side { width: 19%; }
 /* 展品卡片：legacy.css 里给 IE6 的 `* html .exhibit-media { height: 1%; }`
    在 IE5 上会被算成 1% 高 + overflow:hidden，把展品图整块裁掉（只剩标题）。
    这里还原成 auto；无封面占位文字也按 IE6 那套改成静态块。 */
@@ -62,9 +70,40 @@
 * html .changelog-current { float: right; }
 </style><![endif]-->
 </head>
-<body>
-{% if is_test_env %}<div class="test-banner"><span class="test-badge">TEST</span>测试环境 · 数据与生产隔离 · 请勿录入真实数据<a class="test-banner-link" href="{{ production_url }}">返回生产 →</a></div>
-{% endif %}<div class="topbar"><div class="topbar-inner">
+<body{% if is_ie3 %} bgcolor="#f4f7fb" text="#1f2a36" link="#1577d6" vlink="#6b7686" alink="#1577d6"{% endif %}>
+<!--[if lt IE 7]><table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td width="100%" valign="top"><table width="1000" height="1" cellpadding="0" cellspacing="0" border="0"><tr><td height="1"></td></tr></table>
+<![endif]-->
+{% if is_test_env %}{% if is_ie3 %}<table width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#fdf0cf"><tr><td align="center" class="test-banner"><span class="test-badge">TEST</span>测试环境 · 数据与生产隔离 · 请勿录入真实数据<a class="test-banner-link" href="{{ production_url }}">返回生产 →</a></td></tr></table>
+{% else %}<div class="test-banner"><span class="test-badge">TEST</span>测试环境 · 数据与生产隔离 · 请勿录入真实数据<a class="test-banner-link" href="{{ production_url }}">返回生产 →</a></div>{% endif %}
+{% endif %}{% if is_ie3 %}
+<table width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" class="topbar"><tr><td>
+<table width="96%" cellpadding="6" cellspacing="0" border="0" align="center" class="topbar-inner"><tr><td>
+<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+<td valign="middle"><h1><a href="{% url 'legacy:home' %}">南汇一中 · 传媒社</a></h1></td>
+<td align="right" valign="middle"><p class="navright">
+    <a href="{% url 'legacy:home' %}">首页</a> &nbsp;|&nbsp;
+    <a href="{% url 'legacy:news_list' %}">新闻</a> &nbsp;|&nbsp;
+    <a href="{% url 'legacy:activities_list' %}">活动</a> &nbsp;|&nbsp;
+    <a href="{% url 'legacy:about' %}">关于我们</a> &nbsp;|&nbsp;
+    <a href="/">进入完整版</a>
+  </p></td>
+</tr></table>
+</td></tr></table>
+</td></tr></table>
+{% elif is_ie4 %}
+<table width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" class="topbar"><tr><td>
+<table width="96%" cellpadding="0" cellspacing="8" border="0" align="center" class="topbar-inner"><tr>
+<td valign="middle"><h1><a href="{% url 'legacy:home' %}">南汇一中 · 传媒社</a></h1></td>
+<td align="right" valign="middle"><p class="topbarnav">
+  <a href="{% url 'legacy:home' %}">首页</a> &nbsp;|&nbsp;
+  <a href="{% url 'legacy:news_list' %}">新闻</a> &nbsp;|&nbsp;
+  <a href="{% url 'legacy:activities_list' %}">活动</a> &nbsp;|&nbsp;
+  <a href="{% url 'legacy:about' %}">关于我们</a> &nbsp;|&nbsp;
+  <a href="/">进入完整版</a>
+</p></td>
+</tr></table>
+</td></tr></table>
+{% else %}<div class="topbar"><div class="topbar-inner">
   <h1><a href="{% url 'legacy:home' %}">南汇一中 · 传媒社</a></h1>
   <ul class="topbar-nav">
     <li><a href="{% url 'legacy:home' %}">首页</a></li>
@@ -73,11 +112,35 @@
     <li><a href="{% url 'legacy:about' %}">关于我们</a></li>
     <li><a href="/">进入完整版</a></li>
   </ul>
-</div></div>
+</div></div>{% endif %}
 {% block hero %}{% endblock %}
+{% if is_ie3 %}
+<table width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f4f7fb"><tr><td>
+<table width="96%" cellpadding="14" cellspacing="0" border="0" align="center" bgcolor="#ffffff"><tr><td>
+{% else %}
 <div class="wrap">
+{% endif %}
 {% block content %}{% endblock %}
+{% if is_ie3 %}
+</td></tr></table>
+</td></tr></table>
+{% else %}
 </div>
+{% endif %}
+{% if is_ie3 %}
+<table width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#052b56" class="footer"><tr><td>
+<table width="96%" cellpadding="8" cellspacing="0" border="0" align="center" class="footer-inner"><tr><td>
+  <p class="footer-note">
+    <strong>本页为兼容性精简版，仅提供阅读</strong>；内容可能滞后，完整功能请使用现代浏览器访问 <a href="/">主站</a>。
+    <br>南汇一中传媒社 · 社团管理系统
+  </p>
+  <p class="footer-meta">
+    {% if not is_test_env %}<a class="footer-test-env" href="{{ test_env_url }}">测试环境</a>{% endif %}<span class="footer-version" title="{{ version_title }}">{{ version_label }}</span>
+    <a class="footer-changelog" href="{{ changelog_url }}">更新日志</a>
+  </p>
+</td></tr></table>
+</td></tr></table>
+{% else %}
 <div class="footer"><div class="footer-inner">
   <p class="footer-note">
     <strong>本页为兼容性精简版，仅提供阅读</strong>；内容可能滞后，完整功能请使用现代浏览器访问 <a href="/">主站</a>。
@@ -88,5 +151,7 @@
     <a class="footer-changelog" href="{{ changelog_url }}">更新日志</a>
   </p>
 </div></div>
+{% endif %}
+<!--[if lt IE 7]></td></tr></table><![endif]-->
 </body>
 </html>

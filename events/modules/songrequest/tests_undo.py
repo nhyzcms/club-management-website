@@ -49,6 +49,47 @@ class UndoBroadcastTests(SongFixture):
             recipient=student.user, category="songrequest", event="correction",
         ).exists())
 
+    def test_undo_played_clears_action_note(self):
+        self.row.note = "原备注"
+        self.row.save(update_fields=["note"])
+        lifecycle.mark_played(self.row.pk, self.teacher)
+        resp = self.client.post(f"/events/song/broadcast/draws/{self.row.pk}/undo/played/")
+        self.assertEqual(resp.status_code, 200)
+        self.row.refresh_from_db()
+        self.assertEqual(self.row.note, "原备注")
+
+    def test_undo_invalid_restores_notes(self):
+        old = self.row.submission
+        old.review_note = "原审核备注"
+        old.save(update_fields=["review_note"])
+        self.row.note = "原备注"
+        self.row.save(update_fields=["note"])
+        lifecycle.mark_invalid(self.row.pk, self.teacher)
+        self.row.refresh_from_db()
+        old.refresh_from_db()
+        self.assertEqual(old.status, SongSubmission.STATUS_INVALID)
+        self.assertNotEqual(old.review_note, "原审核备注")
+        self.assertEqual(self.row.note, "原曲链接失效，已补位")
+
+        resp = self.client.post(f"/events/song/broadcast/draws/{self.row.pk}/undo/invalid/")
+        self.assertEqual(resp.status_code, 200)
+        self.row.refresh_from_db()
+        old.refresh_from_db()
+        self.assertEqual(old.status, SongSubmission.STATUS_SCHEDULED)
+        self.assertEqual(old.review_note, "原审核备注")
+        self.assertEqual(self.row.note, "原备注")
+
+    def test_resume_day_clears_stop_note(self):
+        self.row.note = "原备注"
+        self.row.save(update_fields=["note"])
+        lifecycle.stop_day(self.season, self.today, self.teacher)
+        self.row.refresh_from_db()
+        self.assertEqual(self.row.note, "今日停跑顺延")
+        lifecycle.resume_day(self.season, self.today, self.teacher)
+        self.row.refresh_from_db()
+        self.assertEqual(self.row.note, "原备注")
+        self.assertEqual(self.row.status, SongDraw.STATUS_SCHEDULED)
+
     def test_undo_invalid_restores_original_and_releases_refill(self):
         lifecycle.mark_invalid(self.row.pk, self.teacher)
         self.row.refresh_from_db()
@@ -111,6 +152,8 @@ class UndoRedrawTests(SongFixture):
 
     def test_undo_redraw(self):
         old_id = self.row.submission_id
+        self.row.note = "原备注"
+        self.row.save(update_fields=["note"])
         draw.teacher_redraw(self.row.pk, self.teacher)
         self.row.refresh_from_db()
         new_id = self.row.submission_id
@@ -126,6 +169,7 @@ class UndoRedrawTests(SongFixture):
         self.assertEqual(old.status, SongSubmission.STATUS_SCHEDULED)
         self.assertEqual(new.status, SongSubmission.STATUS_APPROVED)
         self.assertEqual(self.row.submission_id, old_id)
+        self.assertEqual(self.row.note, "原备注")
 
     def test_undo_redraw_blocked_after_play(self):
         draw.teacher_redraw(self.row.pk, self.teacher)

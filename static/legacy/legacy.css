@@ -14,6 +14,7 @@
 /* ---------- 基础 ---------- */
 html, body { margin: 0; padding: 0; }
 body {
+  min-width: 1000px;
   background: #f8fafc;
   color: #1f2a36;
   font: 15px/1.6 "PingFang SC", "Microsoft YaHei", "Noto Sans SC", Arial, sans-serif;
@@ -371,9 +372,10 @@ html>body .media-box img { display: block; max-width: 100%; height: auto; margin
 .opt-table th { background: #f4f7fa; font-weight: 700; color: #1f2a36; }
 .opt-table .num { text-align: right; font-family: Consolas, "Courier New", monospace; white-space: nowrap; }
 
-/* 展品两栏：48.5% × 2 + 3% 间距 = 100% */
+/* 展品两栏：47.5% × 2 + 3% 间距 + 两侧 1px 边框仍在 100% 内。
+   原 48.5% × 2 + 3% 在标准盒模型下会因 4px 边框多出 4px，第二张必换行。 */
 .exhibit-grid { margin-top: 4px; overflow: hidden; }
-.exhibit-card { float: left; width: 48.5%; margin: 0 3% 18px 0; background: #ffffff; border: 1px solid #e2e8ef; }
+.exhibit-card { float: left; width: 47.5%; margin: 0 3% 18px 0; background: #ffffff; border: 1px solid #e2e8ef; }
 .exhibit-card.last { margin-right: 0; }
 .exhibit-media { position: relative; height: 180px; overflow: hidden; background: #eef2f7; border-bottom: 1px solid #e2e8ef; text-align: center; line-height: 180px; }
 /* 展品框里只有一张图时，行盒高度要有一个显式参照：只给 line-height 时，
@@ -427,6 +429,9 @@ html>body .exhibit-media:before {
    也没有覆盖横竖屏切换、超长标题、超大表格等边界。 */
 
 @media only screen and (max-width: 720px) {
+  /* 手机窄屏不套桌面版最小宽度；桌面版在宽窗下保持版心下限。 */
+  body { min-width: 0; }
+
   /* ---------- 版心：留白收窄 ---------- */
   .wrap, .topbar-inner, .hero-inner, .footer-inner { width: 92%; }
 
@@ -594,6 +599,9 @@ html>body .exhibit-media:before {
 body { word-wrap: break-word; }
 * html .feature-body { height: 240px; }
 * html .btn-mini { margin-left: 4px; font-family: "PingFang SC", "Microsoft YaHei", Arial, sans-serif; }
+/* 侧栏搜索框在最小桌面宽度下只剩较窄的宽度：60% 输入框 + padding/border
+   再加浮动按钮会超出卡片内容宽，按钮掉到下一行；给 IE5/6 缩到 45%。 */
+* html .search-input { width: 45%; }
 /* 定框封面（第 5 条）：服务端已按 2 倍像素裁好（440×280 / 960×480），这里把宽高都写死，
    不再留 height: auto —— IE6 在图片尺寸未知时先拿行高/容器高去摆，图片解码完又不重排，
    表现就是「第一次进来是扁的、点进详情再回来才正常」。宽高与裁切比例一致，不会变形。 */
@@ -643,6 +651,10 @@ body { word-wrap: break-word; }
 * html .article pre,
 * html .prose pre,
 * html .media-box { height: 1%; }
+/* 新闻详情最小宽度：72% 正文栏在 1000px 下扣掉内边距放不下 700px 头图，
+   IE6 不认 max-width，头图会撑宽正文栏把侧栏挤到下面；这里和 IE5 补丁一致，
+   给两栏留出余量（base.html 的 lt IE 6 块只作用于 IE5，IE6 要靠这条）。 */
+* html .article-col { width: 79%; }
+* html .detail-side { width: 19%; }
 /* 头条卡（见第 8 条）：媒体框是定死 480px 的浮动，正文是普通块 + margin-left 跟进，
    不依赖百分比，两种内核结果一致；框里的图由上面的两条规则钉死宽高。 */
-
