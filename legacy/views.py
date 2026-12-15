@@ -393,17 +393,17 @@ def _site_meta(request=None):
     """每页都要的站点元信息：环境、版本、两个入口。
 
     ``build_info()`` 自带 lru_cache，这里不再包一层；一次调用就是取缓存 + 拼串。
-    明文 HTTP 页面只把「返回生产」切成明文地址：生产 80 是给 IE6 的，从 HTTP 页
-    点回 HTTP 才不跳 TLS。测试入口没有明文版本——测试环境自 PR #460 起只开
-    HTTPS（52603 复用生产 IP 证书），而生产 IP 带 HSTS：页脚若再挂
-    ``http://…:52604/``，浏览器会先升级成 ``https://…:52604/``，那个 vhost 只监听
-    明文，于是 400（2026-12 线上实测）。
+    明文 HTTP 页面的两个入口都切成明文地址：生产 80 是给 IE6 的，从 HTTP 页
+    点回 HTTP 才不跳 TLS；测试环境也按页面协议分别指向 52604（明文）或 52603
+    （HTTPS）的 ``/legacy/``。能进入明文页的 IE6/7 不识别 HSTS，不会被升级。
     """
     info = build_info()
     env = _site_env()
     production_url = PRODUCTION_URL
+    test_env_url = TEST_ENV_URL.rstrip("/") + "/legacy/"
     if request is not None and not request.is_secure():
         production_url = settings.LEGACY_HTTP_PRODUCTION_URL or production_url
+        test_env_url = settings.LEGACY_HTTP_TEST_URL or test_env_url
     return {
         "site_env": env,
         "is_test_env": env == "test",
@@ -411,7 +411,7 @@ def _site_meta(request=None):
         "version_title": _version_title(info),
         "changelog_url": reverse("legacy:changelog"),
         "production_url": production_url,
-        "test_env_url": TEST_ENV_URL,
+        "test_env_url": test_env_url,
     }
 
 

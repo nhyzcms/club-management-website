@@ -296,6 +296,15 @@ class LegacyIE4CssTest(TestCase):
 class IE3LayoutTest(LegacyTestCase):
     """IE 3.01 / Win95 真机实测：GB2312 + 外部 IE3 样式表 + 单类名。"""
 
+    @override_settings(SITE_ENV="test")
+    def test_ie3_test_banner_uses_full_width_table(self):
+        body = self.client.get("/legacy/", headers={"user-agent": IE3_UA}).content.decode("gbk")
+        self.assertIn(
+            '<table width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#fdf0cf">',
+            body,
+        )
+        self.assertIn('class="testbanner"', body)
+
     def test_ie3_gets_gb2312_degraded_stylesheet(self):
         modern = self.client.get("/legacy/").content.decode()
         response = self.client.get("/legacy/", headers={"user-agent": IE3_UA})
@@ -1966,15 +1975,14 @@ class SiteEnvironmentTest(TestCase):
         body = self._body()
         self.assertNotIn('class="test-banner"', body)
         self.assertIn('class="footer-test-env"', body)
-        self.assertIn(TEST_ENV_URL, body)
+        self.assertIn(TEST_ENV_URL + "legacy/", body)
 
-    def test_http_page_keeps_the_https_test_entry(self):
-        # 测试入口只有 HTTPS 一个（PR #460）。明文页若换回 http://…:52604/，
-        # 生产 IP 的 HSTS 会把它升级成 https://…:52604/，而那个 vhost 只监听
-        # 明文，访客看到的是 400（2026-12 线上实测）。
+    def test_http_page_uses_http_test_legacy_entry(self):
+        # 明文页走 52604 的 legacy，HTTPS 页走 52603 的 legacy，避免 IE6 从 HTTP
+        # 页面点测试环境时跳回 TLS。
         body = self._body(secure=False)
-        self.assertIn(TEST_ENV_URL, body)
-        self.assertNotIn(":52604", body)
+        self.assertIn(settings.LEGACY_HTTP_TEST_URL, body)
+        self.assertNotIn(TEST_ENV_URL + "legacy/", body)
 
     @override_settings(SITE_ENV="test")
     def test_test_not_found_http_page_returns_to_http_production(self):
@@ -2157,7 +2165,8 @@ class OldBrowserLandingTest(TestCase):
     PAGE = Path(__file__).resolve().parent.parent / "static" / "legacy" / "old-browser.html"
 
     def setUp(self):
-        self.html = self.PAGE.read_text(encoding="utf-8")
+        # IE3 不认 UTF-8；落地页用 GBK(GB2312 兼容) 编码，让 IE3/4/5 都能读中文。
+        self.html = self.PAGE.read_text(encoding="gbk")
 
     def test_page_ships_with_the_image(self):
         # nginx 用 alias 直接指 collectstatic 产物；文件没了，80 的 302 就是 404，
@@ -2166,6 +2175,14 @@ class OldBrowserLandingTest(TestCase):
 
     def test_page_is_html4_and_self_contained(self):
         self.assertIn("<!DOCTYPE HTML PUBLIC", self.html)
+        self.assertIn("charset=gb2312", self.html)
+        # IE4/IE5 不支持 margin:auto 居中；用 <center> + 定宽表格兜底。
+        self.assertIn("<center>", self.html)
+        self.assertIn('width="620"', self.html)
+        # IE3 对 <style> 块解析不完整（无单位 line-height 会把多行压在一起）。
+        self.assertNotIn("<style", self.html.lower())
+        # HTML 4.01 不允许 <p> 里放块级 <table>；去掉外层 <p> 避免 IE3 解析异常。
+        self.assertNotIn("<p><table", self.html.lower())
         # IE6 里任何外链都可能拖慢甚至拖垮首屏，页面必须一眼就能开。
         self.assertNotIn("<script", self.html.lower())
         self.assertNotIn('rel="stylesheet"', self.html)
