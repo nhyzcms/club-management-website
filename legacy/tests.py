@@ -289,6 +289,9 @@ class LegacyIE4CssTest(TestCase):
                 for char in (">", "+", ":", "[", "]"):
                     self.assertNotIn(char, part, part)
 
+    def test_test_banner_is_centered(self):
+        self.assertRegex(self.code, r"\.test-banner\s*\{[^}]*text-align:\s*center")
+
 
 class IE3LayoutTest(LegacyTestCase):
     """IE 3.01 / Win95 真机实测：GB2312 + 外部 IE3 样式表 + 单类名。"""
@@ -403,6 +406,9 @@ class LegacyIE3CssTest(TestCase):
                 self.assertNotIn("-", part, part)
                 for char in (">", "+", ":", "[", "]"):
                     self.assertNotIn(char, part, part)
+
+    def test_test_banner_is_centered(self):
+        self.assertRegex(self.code, r"\.testbanner\s*\{[^}]*text-align:\s*center")
 
 
 class SanitizeTest(TestCase):
