@@ -58,9 +58,14 @@ class ReviewInput(serializers.Serializer):
 class SeasonActionInput(serializers.Serializer):
     action = serializers.ChoiceField(choices=[
         ("activate", "激活"), ("archive", "归档"), ("unarchive", "取消归档"),
+        ("suspend", "中止服务"), ("resume", "恢复服务"),
     ])
     #: 管理端可切换历史学期；缺省 = 当前进行中 / 最近一个学期。
     season_id = serializers.IntegerField(required=False, min_value=1)
+    #: 中止原因必填（视图校验）；恢复服务忽略该项。
+    reason = serializers.CharField(
+        max_length=200, required=False, allow_blank=True, default="", trim_whitespace=True,
+    )
 
 
 class AIConfigInput(serializers.Serializer):
