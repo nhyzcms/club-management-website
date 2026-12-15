@@ -11,6 +11,8 @@
 import hashlib
 import re
 from functools import lru_cache, wraps
+from html import escape as html_escape
+from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import Path
 
@@ -96,8 +98,8 @@ def _own_hosts(request):
     return hosts
 
 
-def _asset_version():
-    """静态资源指纹：取 legacy.css 内容的 MD5 前 8 位。
+def _asset_version(name="legacy.css"):
+    """静态资源指纹：取指定样式内容的 MD5 前 8 位。
 
     nginx 对 /static/ 下非哈希文件给 7 天缓存（scripts/install.sh:298-301），
     样式改了但 URL 不变，老访客最多 7 天看不到新样式；带上这个参数后，
@@ -105,8 +107,8 @@ def _asset_version():
     是为了避免"改了 CSS 忘了改版本号"。
     """
     for path in (
-        Path(settings.STATIC_ROOT) / "legacy" / "legacy.css",
-        Path(settings.BASE_DIR) / "static" / "legacy" / "legacy.css",
+        Path(settings.STATIC_ROOT) / "legacy" / name,
+        Path(settings.BASE_DIR) / "static" / "legacy" / name,
     ):
         try:
             if path.is_file():
@@ -117,6 +119,223 @@ def _asset_version():
 
 
 LEGACY_ASSET_VERSION = _asset_version()
+LEGACY_IE4_ASSET_VERSION = _asset_version("legacy-ie4.css")
+LEGACY_IE3_ASSET_VERSION = _asset_version("legacy-ie3.css")
+
+#: IE 4.01 / Win95 真机实测：IE4 不认条件注释、@media、position:absolute、
+#: inline-block，且带多类名（class="a b"）的元素会丢掉全部类样式；只有多类名
+#: 归一成单个类之后，`a b` 的兜底类规则在 IE4 上才真正可用。
+#: 这里只保留有语义的变体类（按钮/状态/当前标签），其余修饰（last、inline 等）
+#: 直接丢掉，由 legacy-ie4.css 的基础类兜住。
+_IE4_VARIANT_CLASSES = {
+    "btn btn-primary": "btn-primary",
+    "btn btn-ghost": "btn-ghost",
+    "type-tab active": "type-tab-active",
+}
+_IE4_ST_CLASS = re.compile(r"^st (st-[a-z]+)$")
+_HTML_CLASS_ATTR = re.compile(r'(?<=\s)class=(["\'])(.*?)\1')
+_IE4_LABEL_VALUE = re.compile(r'</span>(\s*)<span class="v">')
+
+
+def _is_ie4(request):
+    """IE 4.x（Windows 95/98/NT）访问时返回 True。"""
+    if request is None:
+        return False
+    ua = request.META.get("HTTP_USER_AGENT", "")
+    return "MSIE 4." in ua
+
+
+def _is_ie3(request):
+    """IE 3.x（Windows 95）访问时返回 True；UA 为 Mozilla/2.0 (MSIE 3.01)。"""
+    if request is None:
+        return False
+    ua = request.META.get("HTTP_USER_AGENT", "")
+    return "MSIE 3." in ua
+
+
+def _degrade_ie4_html(html):
+    """把多类名压成一个类，绕开 IE4「多类名元素整条类规则失效」的限制。"""
+    def replace(match):
+        tokens = match.group(2).split()
+        if not tokens:
+            return 'class=""'
+        name = " ".join(tokens)
+        mapped = _IE4_VARIANT_CLASSES.get(name)
+        if mapped is None:
+            st = _IE4_ST_CLASS.match(name)
+            mapped = st.group(1) if st else tokens[0]
+        return 'class="%s"' % mapped
+
+    html = _HTML_CLASS_ATTR.sub(replace, html)
+    # IE4 不认行内 span 的 margin/padding，标签和值之间用真正的空格隔开。
+    html = _IE4_LABEL_VALUE.sub('</span>&#160;<span class="v">', html)
+    return _strip_ie4_img_heights(html)
+
+
+def _degrade_ie3_html(html):
+    """IE3：压单类、类名去连字符、标签/值间插 &nbsp;、图片补 border=0。
+
+    probe-ie3c 实测：IE3 不认带连字符的类选择器（.x-y 失效），所以 HTML
+    里的类名和 legacy-ie3.css 的选择器都统一去掉连字符；同时 IE3 不认
+    数字字符引用，标签和值之间用真正的 &nbsp;。
+    """
+    def replace(match):
+        tokens = match.group(2).split()
+        if not tokens:
+            return 'class=""'
+        name = " ".join(tokens)
+        mapped = _IE4_VARIANT_CLASSES.get(name)
+        if mapped is None:
+            st = _IE4_ST_CLASS.match(name)
+            mapped = st.group(1) if st else tokens[0]
+        return 'class="%s"' % mapped.replace("-", "")
+
+    html = _HTML_CLASS_ATTR.sub(replace, html)
+    html = _IE4_LABEL_VALUE.sub('</span>&nbsp;<span class="v">', html)
+    # IE3 只认少量命名实体；probe-ie3c 未确认 &larr; / &rsaquo;，换成基础实体。
+    html = html.replace("&larr;", "&lt;-").replace("&rsaquo;", "&gt;")
+    html = _normalize_ie3_entities(html)
+    html = _add_ie3_dividers(html)
+    return _strip_ie4_img_heights(html, add_border=True)
+
+
+_IE3_HR = '<hr size="1" noshade color="#d0d7e2">'
+_IE3_NUMERIC_ENTITY = re.compile(r"&#(?:x([0-9a-fA-F]+)|([0-9]+));")
+_IE3_ENTITY_MAP = {
+    34: "&quot;",
+    38: "&amp;",
+    39: "'",
+    60: "&lt;",
+    62: "&gt;",
+    160: "&nbsp;",
+    171: "&laquo;",
+    187: "&raquo;",
+    8250: "&gt;",
+    8592: "&lt;-",
+}
+
+
+def _normalize_ie3_entities(html):
+    """IE3 不认数字字符引用：能换成命名实体的就换，其余直接还原成字符。"""
+    def replace(match):
+        try:
+            code = int(match.group(1), 16) if match.group(1) else int(match.group(2))
+            if code <= 0 or code > 0x10FFFF:
+                return match.group(0)
+            return _IE3_ENTITY_MAP.get(code) or chr(code)
+        except (ValueError, OverflowError):
+            return match.group(0)
+
+    return _IE3_NUMERIC_ENTITY.sub(replace, html)
+
+
+def _add_ie3_dividers(html):
+    """IE3 不支持 CSS border；用历史浏览器能画的 <hr> 补回分隔线。"""
+    html = re.sub(
+        r'(<div class="(?:newsitem|propcard|relitem|sidecard|card)">)',
+        _IE3_HR + r'\1',
+        html,
+    )
+    for cls in ("sectionhead", "metarow", "articlemeta"):
+        html = re.sub(
+            r'(<div class="%s">)(.*?)(</div>)' % cls,
+            lambda m: m.group(1) + m.group(2) + _IE3_HR + m.group(3),
+            html,
+            flags=re.S,
+        )
+    # 页头页尾没有单独类可挂线，就在页头后的主体容器前补一条线。
+    html = re.sub(
+        r'(<div class="(?:newslayout|listwrap|aboutlayout|article)">)',
+        _IE3_HR + r'\1',
+        html,
+    )
+    html = html.replace('<p class="footernote">', _IE3_HR + '<p class="footernote">')
+    # 只有本来靠 CSS 下边框分行的列表才补 <hr>，正文里的 <ul>/<ol> 不动。
+    html = re.sub(
+        r'(<(?:ul|ol) class="(?:newslist|actlist|toollist|plainlist|hotlist)">)(.*?)(</(?:ul|ol)>)',
+        lambda m: m.group(1) + m.group(2).replace('</li>', '</li>' + _IE3_HR) + m.group(3),
+        html,
+        flags=re.S,
+    )
+    html = re.sub(
+        r'(<div class="aboutnavinner">)(.*?)(</div>)',
+        lambda m: m.group(1) + m.group(2).replace('</li>', '</li>' + _IE3_HR) + m.group(3),
+        html,
+        flags=re.S,
+    )
+    return html
+
+
+class _IE4ImageTagRewriter(HTMLParser):
+    """删掉 <img> 的 height 属性，只改 img 开始标签，其余字节原样保留。
+
+    IE4 真机实测（probe6）：同时有 width/height 属性、CSS 只覆盖 width 时，
+    height 属性仍然保留，图片会被拉成错误比例；只留 width 时 IE4 会按比例
+    算高度。所以 IE4 页面不能带 height 属性。属性值里的 `>` / `height=`
+    必须按 HTML 词法解析，不能拿正则截标签。
+    """
+
+    def __init__(self, text, add_border=False):
+        super().__init__(convert_charrefs=True)
+        self._text = text
+        self._add_border = add_border
+        self._line_starts = [0]
+        for match in re.finditer("\n", text):
+            self._line_starts.append(match.end())
+        self.edits = []
+
+    def _offset(self):
+        line, column = self.getpos()
+        index = line - 1
+        if index < 0 or index >= len(self._line_starts):
+            return None
+        return self._line_starts[index] + column
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "img":
+            self._rewrite(attrs)
+
+    def handle_startendtag(self, tag, attrs):
+        if tag == "img":
+            self._rewrite(attrs)
+
+    def _rewrite(self, attrs):
+        has_height = any((name or "").lower() == "height" for name, _value in attrs)
+        has_border = any((name or "").lower() == "border" for name, _value in attrs)
+        if not has_height and not (self._add_border and not has_border):
+            return
+        raw = self.get_starttag_text()
+        start = self._offset()
+        if not raw or start is None or self._text[start:start + len(raw)] != raw:
+            return
+        kept = []
+        for name, value in attrs:
+            if (name or "").lower() == "height":
+                continue
+            if value is None:
+                kept.append(name or "")
+            else:
+                kept.append('%s="%s"' % (name, html_escape(value, quote=True)))
+        if self._add_border and not has_border:
+            kept.append('border="0"')
+        tag = "<img"
+        if kept:
+            tag += " " + " ".join(kept)
+        tag += ">"
+        self.edits.append((start, start + len(raw), tag))
+
+
+def _strip_ie4_img_heights(html, add_border=False):
+    rewriter = _IE4ImageTagRewriter(html, add_border=add_border)
+    try:
+        rewriter.feed(html)
+        rewriter.close()
+    except Exception:  # noqa: BLE001 - 解析失败时宁可保留原样，也不要输出半截 HTML
+        return html
+    text = html
+    for start, end, replacement in sorted(rewriter.edits, reverse=True):
+        text = text[:start] + replacement + text[end:]
+    return text
 
 LEGACY_CSP = (
     "default-src 'none'; style-src 'self'; img-src 'self'; "
@@ -197,19 +416,42 @@ def _site_meta(request=None):
 
 
 def _render(template_name, context, status=200, request=None):
-    context.setdefault("asset_version", LEGACY_ASSET_VERSION)
+    is_ie4 = _is_ie4(request)
+    is_ie3 = _is_ie3(request)
+    if is_ie3:
+        is_ie4 = False
+    context.setdefault(
+        "asset_version",
+        LEGACY_IE3_ASSET_VERSION if is_ie3
+        else (LEGACY_IE4_ASSET_VERSION if is_ie4 else LEGACY_ASSET_VERSION),
+    )
+    context.setdefault("is_ie4", is_ie4)
+    context.setdefault("is_ie3", is_ie3)
     # 环境与版本逐页注入：横幅在 404 上也要出现（测试环境最容易撞见的就是 404）。
     for key, value in _site_meta(request).items():
         context.setdefault(key, value)
     body = render_to_string(template_name, context)
-    response = HttpResponse(
-        body, content_type="text/html; charset=utf-8", status=status,
-    )
+    if is_ie3:
+        body = _degrade_ie3_html(body)
+    elif is_ie4:
+        body = _degrade_ie4_html(body)
+    if is_ie3:
+        response = HttpResponse(
+            body.encode("gbk", "replace"),
+            content_type="text/html; charset=gb2312",
+            status=status,
+        )
+    else:
+        response = HttpResponse(
+            body, content_type="text/html; charset=utf-8", status=status,
+        )
     response["Content-Security-Policy"] = LEGACY_CSP
     response["X-Robots-Tag"] = "noindex, nofollow"
     response["X-Frame-Options"] = "DENY"
     response["X-Content-Type-Options"] = "nosniff"
     response["Referrer-Policy"] = "no-referrer"
+    # HTML 按 UA 分 IE3 / IE4 / 其他三套字节；共享缓存必须按 UA 分键。
+    response["Vary"] = "User-Agent"
     if status in (200, 404):
         # 允许反代短缓存；内容层是活的，60 秒足够削峰又不至于让撤稿停留太久。
         # 404 也缓存：扫目录的脚本一晚上能打出上万次未命中，缓存后只打一次。
@@ -297,7 +539,9 @@ def changelog(request):
 @require_http_methods(["GET", "HEAD"])
 def home(request):
     page = AboutPage.objects.first()
-    intro_html, _, _ = sanitize_legacy_html(page.intro if page else "", _own_hosts(request))
+    intro_html, _, _ = sanitize_legacy_html(
+        page.intro if page else "", _own_hosts(request), ie3=_is_ie3(request)
+    )
     return _render("legacy/home.html", {
         "page": page,
         "intro_html": intro_html,
@@ -333,7 +577,8 @@ def _about_document(block):
 def about(request):
     page = AboutPage.objects.first()
     hosts = _own_hosts(request)
-    intro_html, _, _ = sanitize_legacy_html(page.intro if page else "", hosts)
+    ie3 = _is_ie3(request)
+    intro_html, _, _ = sanitize_legacy_html(page.intro if page else "", hosts, ie3=ie3)
     blocks = []
     external_total = 0
     unsupported_total = 0
@@ -344,7 +589,7 @@ def about(request):
         if is_panorama:
             html = ""
         else:
-            html, external, unsupported = sanitize_legacy_html(block.content, hosts)
+            html, external, unsupported = sanitize_legacy_html(block.content, hosts, ie3=ie3)
             external_total += external
             unsupported_total += unsupported
         blocks.append({
@@ -402,7 +647,7 @@ def news_detail(request, pk):
             "what": "这篇新闻不存在，或尚未公开。",
         }, status=404, request=request)
     content_html, external_total, unsupported_total = sanitize_legacy_html(
-        news.content, _own_hosts(request),
+        news.content, _own_hosts(request), ie3=_is_ie3(request),
     )
     cover = cover_box(news)
     # 头图同样交给服务端缩放：旧浏览器只认 <img> 的 width/height 属性，
@@ -568,7 +813,7 @@ def activity_detail(request, pk):
             "what": "这个活动不存在，或没有对游客公开。",
         }, status=404, request=request)
     body_html, external_total, unsupported_total = sanitize_legacy_html(
-        activity.body, _own_hosts(request),
+        activity.body, _own_hosts(request), ie3=_is_ie3(request),
     )
     options = vote_options(activity) if activity.type == "deliberation" else []
     exhibits = exhibit_cards(activity) if activity.type == "exhibition" else []

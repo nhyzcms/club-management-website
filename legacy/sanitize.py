@@ -39,6 +39,7 @@ from django.core.cache import cache
 from .images import (
     CACHE_TTL_SECONDS,
     UNSUPPORTED_EXTS,
+    detect_format,
     fallback_url,
     intrinsic_size,
     needs_fallback,
@@ -352,10 +353,15 @@ def _missing_placeholder():
     return '<span class="legacy-extimg">这张图片的原图已丢失，无法显示。</span>'
 
 
-def _is_unsupported(path):
+_IE3_FALLBACK_FORMATS = frozenset({"png", "bmp", "tiff"})
+
+
+def _is_unsupported(path, ie3=False):
     # 按文件头判断实际格式：上传图常被改名（.jpg 里其实是 WebP），
     # 只看扩展名会让 IE 拿到解不了的图。读不到文件时 needs_fallback 会退回扩展名。
-    return needs_fallback(path)
+    if needs_fallback(path):
+        return True
+    return ie3 and detect_format(path) in _IE3_FALLBACK_FORMATS
 
 
 class _ImageRewriter(HTMLParser):
@@ -365,10 +371,11 @@ class _ImageRewriter(HTMLParser):
     再经历一次序列化（那会把 &nbsp; 之类的实体改成裸字符，凭空扩大 diff）。
     """
 
-    def __init__(self, text, hosts):
+    def __init__(self, text, hosts, ie3=False):
         HTMLParser.__init__(self, convert_charrefs=True)
         self._text = text
         self._hosts = hosts
+        self._ie3 = ie3
         self._line_starts = [0]
         for match in re.finditer("\n", text):
             self._line_starts.append(match.end())
@@ -428,7 +435,7 @@ class _ImageRewriter(HTMLParser):
         # 否则「缺失的 SVG」会被误报成「格式不支持」。
         if not source_exists(path):
             return _missing_placeholder()
-        if _is_unsupported(path):
+        if _is_unsupported(path, self._ie3):
             scaled = scaled_fallback(path)
             if scaled:
                 url, width, height = scaled
@@ -452,8 +459,8 @@ class _ImageRewriter(HTMLParser):
         return _tag("img", sized)
 
 
-def _rewrite_images(cleaned, hosts):
-    rewriter = _ImageRewriter(cleaned, hosts)
+def _rewrite_images(cleaned, hosts, ie3=False):
+    rewriter = _ImageRewriter(cleaned, hosts, ie3=ie3)
     try:
         rewriter.feed(cleaned)
         rewriter.close()
@@ -475,8 +482,9 @@ def _clip(text):
     return text[:cut], True
 
 
-def _cache_key(text, hosts):
+def _cache_key(text, hosts, ie3=False):
     digest = hashlib.sha1(CACHE_TAG.encode("ascii"))
+    digest.update(b"\x1d" + (b"ie3" if ie3 else b"std"))
     for host in sorted(hosts):
         digest.update(b"\x1f")
         digest.update(host.encode("utf-8", "replace"))
@@ -499,7 +507,7 @@ def _store(key, value):
         pass
 
 
-def sanitize_legacy_html(html, own_hosts=()):
+def sanitize_legacy_html(html, own_hosts=(), ie3=False):
     """清洗正文，返回 (安全 HTML, 跨域图片张数, 格式不支持张数)。
 
     own_hosts 是本机认可的主机名集合（见 views._own_hosts），
@@ -511,7 +519,7 @@ def sanitize_legacy_html(html, own_hosts=()):
     text, truncated = _clip(html)
     key = None
     if len(text) >= CACHE_MIN_CHARS:
-        key = _cache_key(text, hosts)
+        key = _cache_key(text, hosts, ie3)
         hit = _cached(key)
         if hit is not None:
             out, external, unsupported = hit
@@ -528,7 +536,7 @@ def sanitize_legacy_html(html, own_hosts=()):
         strip=True,
         strip_comments=True,
     )
-    out, external, unsupported = _rewrite_images(cleaned, hosts)
+    out, external, unsupported = _rewrite_images(cleaned, hosts, ie3=ie3)
     if key is not None:
         _store(key, (out, external, unsupported))
     if truncated:
