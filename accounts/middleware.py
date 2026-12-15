@@ -36,20 +36,24 @@ VALIDITY_CHECK_INTERVAL_SECONDS = 300
 _VALIDITY_CHECKED_AT_KEY = "validity_checked_at"
 
 
-# 旧浏览器只读版（/legacy/）承诺「不读 Cookie、不写 Cookie、不碰 session」：
-# 账号相关的三个闸门整段豁免，保证访客拿到的是不带任何 Cookie 的响应，
-# 响应头里也不会出现 Vary: Cookie（否则共享缓存无法命中）。
-LEGACY_READONLY_PREFIX = "/legacy/"
+# 旧浏览器只读版（/legacy/、/legacy-retro/ 及 /legacy-new 跳转）承诺
+# 「不读 Cookie、不写 Cookie、不碰 session」：账号相关的三个闸门整段豁免，
+# 保证访客拿到的是不带任何 Cookie 的响应，响应头里也不会出现 Vary: Cookie
+# （否则共享缓存无法命中）。
+LEGACY_READONLY_EXACT = ("/legacy", "/legacy-retro", "/legacy-new")
+LEGACY_READONLY_PREFIXES = ("/legacy/", "/legacy-retro/", "/legacy-new/")
 
 
 def is_legacy_readonly_path(path):
-    """/legacy 与 /legacy/** 都算旧浏览器只读版。
+    """/legacy、/legacy-retro 与 /legacy-new 及其子路径都算旧浏览器只读版。
 
     只匹配前缀会漏掉 "/legacy" 本身（301 跳到 /legacy/ 的那一跳同样会穿过
     这三个中间件），结果首页跳转的响应里带着设备 Cookie 和 Vary: Cookie，
-    共享缓存从此再也命中不了这一跳（审计 2026-11）。
+    共享缓存从此再也命中不了这一跳（审计 2026-11）。推广到 retro 前端后，
+    /legacy-retro、/legacy-retro/** 与旧预览地址 /legacy-new、/legacy-new/**
+    同样必须豁免，否则只读页和 301 会带上设备 Cookie。
     """
-    return path == "/legacy" or path.startswith(LEGACY_READONLY_PREFIX)
+    return path in LEGACY_READONLY_EXACT or path.startswith(LEGACY_READONLY_PREFIXES)
 
 
 def _is_admin_login_post(request):
