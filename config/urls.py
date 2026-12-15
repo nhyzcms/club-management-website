@@ -19,7 +19,7 @@ import re
 from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
-from django.http import HttpResponseRedirect
+from django.http import HttpResponsePermanentRedirect, HttpResponseRedirect
 from django.urls import path, include, re_path
 from django.views.decorators.cache import never_cache
 from django.views.generic import RedirectView, TemplateView
@@ -87,6 +87,16 @@ def spa_deep_link(request, path):
         target += "?" + query
     return HttpResponseRedirect(target)
 
+
+def legacy_new_redirect(request, rest=""):
+    """旧 /legacy-new/ 预览地址 301 到 /legacy-retro/，保留子路径和查询串。"""
+    target = "/legacy-retro/" + (rest or "")
+    query = request.META.get("QUERY_STRING", "")
+    if query:
+        target += "?" + query
+    return HttpResponsePermanentRedirect(target)
+
+
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('healthz/', healthz, name='healthz'),
@@ -113,6 +123,10 @@ urlpatterns = [
 
     # 旧浏览器只读版：服务端直出的纯 HTML（无 JS、无 CSS 变量），不经过 SPA。
     # 必须排在下面两条 SPA 入口之前，否则 /legacy/ 会被兜底路由吃掉。
+    path('legacy-retro/', include('legacy.retro_urls')),
+    path('legacy-retro', RedirectView.as_view(pattern_name='legacy_retro:home', permanent=True)),
+    # 旧预览地址保留 301，避免之前发出去的链接失效。
+    re_path(r'^legacy-new(?:/(?P<rest>.*))?$', legacy_new_redirect),
     path('legacy/', include('legacy.urls')),
     # 少了斜杠也必须到得了：否则 /legacy 会落进下面的 SPA 兜底，
     # 旧浏览器看到的又是白屏——正是本功能要解决的问题本身。

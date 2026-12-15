@@ -47,7 +47,7 @@
 * html .act-line .badge, * html .article-meta .badge { margin-right: 6px; }
 * html .wrap, * html .topbar-inner, * html .hero-inner, * html .footer-inner
 { width: auto; margin-left: 20px; margin-right: 20px; }
-/* 新闻详情：最小桌面宽度 1024px 下正文栏 72% 扣掉内边距后装不下 700px 头图，
+/* 新闻详情：最小桌面宽度 1000px 下正文栏 72% 扣掉内边距后装不下 700px 头图，
    IE5/6 又不认 max-width，头图会撑宽正文栏把侧栏挤下去；这里给详情页两栏
    留出 79% + 19% 的余量。 */
 * html .article-col { width: 79%; }
@@ -71,7 +71,7 @@
 </style><![endif]-->
 </head>
 <body{% if is_ie3 %} bgcolor="#f4f7fb" text="#1f2a36" link="#1577d6" vlink="#6b7686" alink="#1577d6"{% endif %}>
-<!--[if lt IE 7]><table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td width="100%" valign="top"><table width="1024" height="1" cellpadding="0" cellspacing="0" border="0"><tr><td height="1"></td></tr></table>
+<!--[if lt IE 7]><table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td width="100%" valign="top"><table width="1000" height="1" cellpadding="0" cellspacing="0" border="0"><tr><td height="1"></td></tr></table>
 <![endif]-->
 {% if is_test_env %}{% if is_ie3 %}<table width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#fdf0cf"><tr><td align="center" class="test-banner"><span class="test-badge">TEST</span>测试环境 · 数据与生产隔离 · 请勿录入真实数据<a class="test-banner-link" href="{{ production_url }}">返回生产 →</a></td></tr></table>
 {% else %}<div class="test-banner"><span class="test-badge">TEST</span>测试环境 · 数据与生产隔离 · 请勿录入真实数据<a class="test-banner-link" href="{{ production_url }}">返回生产 →</a></div>{% endif %}

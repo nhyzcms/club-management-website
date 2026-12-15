@@ -121,6 +121,7 @@ def _asset_version(name="legacy.css"):
 LEGACY_ASSET_VERSION = _asset_version()
 LEGACY_IE4_ASSET_VERSION = _asset_version("legacy-ie4.css")
 LEGACY_IE3_ASSET_VERSION = _asset_version("legacy-ie3.css")
+LEGACY_RETRO_ASSET_VERSION = _asset_version("legacy-retro.css")
 
 #: IE 4.01 / Win95 真机实测：IE4 不认条件注释、@media、position:absolute、
 #: inline-block，且带多类名（class="a b"）的元素会丢掉全部类样式；只有多类名
@@ -409,32 +410,44 @@ def _site_meta(request=None):
         "is_test_env": env == "test",
         "version_label": _version_label(info),
         "version_title": _version_title(info),
-        "changelog_url": reverse("legacy:changelog"),
+        "changelog_url": reverse(
+            "legacy_retro:changelog"
+            if getattr(request, "legacy_retro", False)
+            else "legacy:changelog"
+        ),
         "production_url": production_url,
         "test_env_url": test_env_url,
     }
 
 
 def _render(template_name, context, status=200, request=None):
+    retro = getattr(request, "legacy_retro", False)
     is_ie4 = _is_ie4(request)
     is_ie3 = _is_ie3(request)
     if is_ie3:
         is_ie4 = False
-    context.setdefault(
-        "asset_version",
-        LEGACY_IE3_ASSET_VERSION if is_ie3
-        else (LEGACY_IE4_ASSET_VERSION if is_ie4 else LEGACY_ASSET_VERSION),
-    )
+    if retro:
+        template_name = template_name.replace("legacy/", "legacy_retro/", 1)
+    if retro:
+        version = LEGACY_RETRO_ASSET_VERSION
+    elif is_ie3:
+        version = LEGACY_IE3_ASSET_VERSION
+    elif is_ie4:
+        version = LEGACY_IE4_ASSET_VERSION
+    else:
+        version = LEGACY_ASSET_VERSION
+    context.setdefault("asset_version", version)
     context.setdefault("is_ie4", is_ie4)
     context.setdefault("is_ie3", is_ie3)
     # 环境与版本逐页注入：横幅在 404 上也要出现（测试环境最容易撞见的就是 404）。
     for key, value in _site_meta(request).items():
         context.setdefault(key, value)
     body = render_to_string(template_name, context)
-    if is_ie3:
-        body = _degrade_ie3_html(body)
-    elif is_ie4:
-        body = _degrade_ie4_html(body)
+    if not retro:
+        if is_ie3:
+            body = _degrade_ie3_html(body)
+        elif is_ie4:
+            body = _degrade_ie4_html(body)
     if is_ie3:
         response = HttpResponse(
             body.encode("gbk", "replace"),

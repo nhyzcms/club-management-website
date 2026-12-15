@@ -1,0 +1,13 @@
+{% extends "legacy_retro/base.html" %}
+{% block title %}内容不存在 · 南汇一中传媒社{% endblock %}
+{% block content %}
+<span class="crumb"><a href="{% url 'legacy_retro:home' %}">主页</a> / 内容不存在</span><br><br>
+<span class="pagehead">内容不存在</span>
+<hr size="1" noshade>
+<table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
+<table width="100%" cellpadding="14" cellspacing="0" border="0"><tr><td>
+<p>{{ what|default:"这个页面不存在，可能已被撤下。" }}</p>
+<p>你可以返回 <a href="{% url 'legacy_retro:news_list' %}">新闻列表</a>，或回到 <a href="{% url 'legacy_retro:home' %}">首页</a>。</p>
+</td></tr></table>
+</td></tr></table>
+{% endblock %}
