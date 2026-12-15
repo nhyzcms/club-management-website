@@ -4,6 +4,17 @@ import { api } from "../../api/client";
 import { songApi, type SongDraw } from "../../api/song";
 import "../../styles/song.css";
 
+const UNDO_ACTION_NOTES = new Set(["撤销播放", "撤销链接失效", "撤销重抽"]);
+
+/** 只展示与当前状态相关的排期备注；历史撤销 / 停跑已恢复的备注不显示。 */
+function visibleDrawNote(row: SongDraw): string {
+  const note = (row.note || "").trim();
+  if (!note) return "";
+  if (UNDO_ACTION_NOTES.has(note)) return "";
+  if (note === "今日停跑顺延" && row.status !== "deferred") return "";
+  return note;
+}
+
 export default function SongBroadcastPage() {
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [draws, setDraws] = useState<SongDraw[]>([]);
@@ -169,7 +180,9 @@ export default function SongBroadcastPage() {
                     {row.song ? row.song.artist : "没有候选歌曲"}
                     {row.song?.student_name ? ` · ${row.song.student_name}` : ""}
                   </p>
-                  <p className="muted">{row.status_label}{row.note ? ` · ${row.note}` : ""}</p>
+                  <p className="muted">
+                    {row.status_label}{visibleDrawNote(row) ? ` · ${visibleDrawNote(row)}` : ""}
+                  </p>
                 </div>
                 <div className="song-broadcast-buttons">
                   {row.song && (
