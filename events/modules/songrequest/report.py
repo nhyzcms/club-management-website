@@ -23,6 +23,7 @@ from django.utils import timezone
 
 from messaging.services import notify_perm
 
+from . import lifecycle
 from .models import SongDraw, SongWeek
 from .timeutils import song_today
 
@@ -84,7 +85,7 @@ def build_report(week: SongWeek) -> dict:
             "status_label": draw.get_status_display(),  # type: ignore[attr-defined]
             "scheduled_date": draw.scheduled_date.isoformat() if draw.scheduled_date else None,
             "deferred_from": draw.deferred_from.isoformat() if draw.deferred_from else None,
-            "note": draw.note,
+            "note": lifecycle.visible_draw_note(draw),
         })
     start, end = _iso_bounds(week.iso_year, week.iso_week)
     return {

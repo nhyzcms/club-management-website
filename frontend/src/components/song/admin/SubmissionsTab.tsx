@@ -49,6 +49,7 @@ export default function SubmissionsTab({
   const [data, setData] = useState<SongSubmissionPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [editing, setEditing] = useState<SongSubmission | null>(null);
+  const [undoingId, setUndoingId] = useState<number | null>(null);
   const [profileForm, setProfileForm] = useState({
     real_name: "", grade_key: "", class_name: "", unlock: false,
   });
@@ -180,6 +181,22 @@ export default function SubmissionsTab({
     }
   }
 
+  async function undoReview(sub: SongSubmission) {
+    if (!window.confirm("撤销这次审核？投稿会回到待人工审核。")) return;
+    setUndoingId(sub.id);
+    onError("");
+    onNotice("");
+    try {
+      await songApi.undoReview(sub.id);
+      onNotice("已撤销审核，投稿回到待人工审核。");
+      await load(data?.page || 1);
+    } catch (err) {
+      onError(errMessage(err));
+    } finally {
+      setUndoingId(null);
+    }
+  }
+
   async function exportExcel() {
     onError("");
     onNotice("");
@@ -307,6 +324,13 @@ export default function SubmissionsTab({
                       {sub.can_restore && (
                         <button className="btn btn-ghost btn-sm" type="button"
                           onClick={() => void restoreSubmission(sub)}>恢复投稿</button>
+                      )}
+                      {sub.can_undo_review && (
+                        <button className="btn btn-ghost btn-sm" type="button"
+                          disabled={undoingId === sub.id}
+                          onClick={() => void undoReview(sub)}>
+                          {undoingId === sub.id ? "撤销中…" : "撤销审核"}
+                        </button>
                       )}
                     </td>
                     <td className="song-cell-clip" title={sub.ai_comment}>

@@ -38,6 +38,18 @@ DAILY_LIMIT = 2
 SUCCESS_LIMIT = 1
 RECENT_PLAYED_DAYS = 30
 
+_ACTIVE_STATUS_HINTS = {
+    SongSubmission.STATUS_AI_PENDING: "在 AI 初审中",
+    SongSubmission.STATUS_MANUAL_PENDING: "待人工审核",
+    SongSubmission.STATUS_APPROVED: "在待播池等待排期",
+    SongSubmission.STATUS_SCHEDULED: "已排期，等待播放",
+}
+
+
+def active_submission_hint(status: str) -> str:
+    """学生已有一首活跃投稿时的准确状态描述（覆盖已排期）。"""
+    return _ACTIVE_STATUS_HINTS.get(status, "正在处理中")
+
 
 def account_real_name(user) -> str:
     """账户实名（``AccountIdentity.real_name``），点歌档案姓名唯一来源。
@@ -237,10 +249,14 @@ def create_submission(
         day_used = student.day_submit_count if student.last_submit_date == today else 0
         if day_used >= DAILY_LIMIT:
             raise SubmissionError(f"每天最多提交 {DAILY_LIMIT} 次，明天再来吧")
-        if SongSubmission.objects.filter(
+        active_status = SongSubmission.objects.filter(
             student=student, status__in=SongSubmission.ACTIVE_STATUSES,
-        ).exists():
-            raise SubmissionError("你已有一首歌在审核中 / 待播放，等它播完、撤回或被打回后再提交")
+        ).values_list("status", flat=True).first()
+        if active_status is not None:
+            raise SubmissionError(
+                f"你已有一首歌{active_submission_hint(active_status)}，"
+                "请等待处理完成、撤回或被打回后再提交"
+            )
 
         _lock_duplicate_keys(
             season,
@@ -321,7 +337,7 @@ def quotas(season, user) -> dict:
     elif day_used >= DAILY_LIMIT:
         reason = "今日提交次数已用完"
     elif active is not None:
-        reason = "已有一首歌在审核中 / 待播放"
+        reason = f"已有一首歌{active_submission_hint(active.status)}"
     return {
         "registered": True,
         "submit_limit": SUBMIT_LIMIT,

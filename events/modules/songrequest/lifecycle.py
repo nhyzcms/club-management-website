@@ -26,6 +26,65 @@ class SongStateError(ValueError):
     """状态迁移不允许；``str(exc)`` 可直接展示给用户。"""
 
 
+STOP_DAY_NOTE = "今日停跑顺延"
+DEFAULT_INVALID_NOTE = "播放当日链接失效"
+UNDO_DRAW_NOTES = frozenset({"撤销播放", "撤销链接失效", "撤销重抽"})
+
+
+def visible_draw_note(draw: SongDraw) -> str:
+    """按当前状态过滤历史瞬时动作备注（用于广播台 / 导出）。"""
+    note = (draw.note or "").strip()
+    if not note or note in UNDO_DRAW_NOTES:
+        return ""
+    if note == STOP_DAY_NOTE and draw.status != SongDraw.STATUS_DEFERRED:
+        return ""
+    return note
+
+
+def visible_review_note(submission: SongSubmission) -> str:
+    """按当前状态过滤失效后未清理的历史备注（用于学生端 / 导出）。"""
+    note = (submission.review_note or "").strip()
+    if note == DEFAULT_INVALID_NOTE and submission.status != SongSubmission.STATUS_INVALID:
+        return ""
+    return note
+
+
+def clear_stop_note(draw: SongDraw) -> bool:
+    """清除「今日停跑顺延」瞬时备注，恢复停跑前的备注（无则清空）。"""
+    if draw.note != STOP_DAY_NOTE:
+        return False
+    state = dict(draw.undo_state or {})
+    draw.note = state.pop("stop_previous_note", "") or ""
+    draw.undo_state = state
+    return True
+
+
+def can_undo_review(submission: SongSubmission) -> bool:
+    """当前投稿是否允许撤销人工审核（与 ``undo_review`` 的前置守卫一致）。"""
+    if submission.status not in (
+        SongSubmission.STATUS_APPROVED,
+        SongSubmission.STATUS_REJECTED,
+    ):
+        return False
+    if submission.season.status == SongSeason.STATUS_ARCHIVED:
+        return False
+    if submission.status == SongSubmission.STATUS_APPROVED and SongDraw.objects.filter(
+        submission=submission,
+        status__in=[
+            SongDraw.STATUS_SCHEDULED,
+            SongDraw.STATUS_DEFERRED,
+            SongDraw.STATUS_PLAYED,
+        ],
+    ).exists():
+        return False
+    if submission.status == SongSubmission.STATUS_REJECTED and SongSubmission.objects.filter(
+        student_id=submission.student_id,
+        status__in=SongSubmission.ACTIVE_STATUSES,
+    ).exclude(pk=submission.pk).exists():
+        return False
+    return True
+
+
 def audit(season, actor, action: str, *, target_type: str = "", target_id=None, detail=None) -> None:
     """审计只增不改；失败静默（审计不该拖垮主流程）。"""
     try:
@@ -334,10 +393,9 @@ def undo_played(draw_id: int, actor) -> SongDraw:
         draw.status = SongDraw.STATUS_SCHEDULED if draw.scheduled_date else SongDraw.STATUS_DEFERRED
         draw.decided_by = actor
         draw.decided_at = now
-        draw.note = "撤销播放"
         draw.undo_state = {}
         draw.save(update_fields=[
-            "status", "decided_by", "decided_at", "note", "undo_state",
+            "status", "decided_by", "decided_at", "undo_state",
         ])
         audit(
             draw.week.season, actor, "undo_played",
@@ -387,11 +445,12 @@ def undo_invalid(draw_id: int, actor) -> SongDraw:
             refill.save(update_fields=["status", "updated_at"])
             notify_correction(refill, "你的歌曲回到待播池")
         old.status = SongSubmission.STATUS_SCHEDULED
-        old.save(update_fields=["status", "updated_at"])
+        old.review_note = state.get("previous_review_note", "") or ""
+        old.save(update_fields=["status", "review_note", "updated_at"])
         draw.submission = old
         draw.klass_id = state.get("klass") or draw.klass_id
         draw.status = SongDraw.STATUS_SCHEDULED if draw.scheduled_date else SongDraw.STATUS_DEFERRED
-        draw.note = "撤销链接失效"
+        draw.note = state.get("previous_note", "") or ""
         draw.undo_state = {}
         draw.decided_by = actor
         draw.decided_at = now
@@ -473,6 +532,8 @@ def mark_invalid(draw_id: int, actor, note: str = "") -> SongDraw:
             "klass": draw.klass_id,
             "scheduled_date": draw.scheduled_date.isoformat() if draw.scheduled_date else None,
             "status": draw.status,
+            "previous_note": draw.note or "",
+            "previous_review_note": (submission.review_note or "") if submission is not None else "",
             "at": now.isoformat(),
         }
         if submission is not None:
@@ -539,14 +600,18 @@ def stop_day(season, day, actor) -> int:
         )
         now = timezone.now()
         for draw in draws:
+            state = dict(draw.undo_state or {})
+            state["stop_previous_note"] = draw.note or ""
+            draw.undo_state = state
             draw.status = SongDraw.STATUS_DEFERRED
             draw.deferred_from = day
             draw.scheduled_date = None
             draw.decided_by = actor
             draw.decided_at = now
-            draw.note = "今日停跑顺延"
+            draw.note = STOP_DAY_NOTE
             draw.save(update_fields=[
-                "status", "deferred_from", "scheduled_date", "decided_by", "decided_at", "note",
+                "status", "deferred_from", "scheduled_date", "decided_by", "decided_at",
+                "note", "undo_state",
             ])
         audit(
             season, actor, "stop",
@@ -562,6 +627,16 @@ def resume_day(season, day, actor) -> int:
         deleted, _ = SongDayStop.objects.filter(season=season, date=day).delete()
         if not deleted:
             return 0
+        # 撤销停跑时清掉停跑写入的瞬时备注（恢复停跑前备注），
+        # 否则恢复播放后广播台/学生端仍显示「今日停跑顺延」。
+        stopped_draws = list(
+            SongDraw.objects.select_for_update().filter(
+                week__season=season, deferred_from=day,
+            )
+        )
+        for draw in stopped_draws:
+            if clear_stop_note(draw):
+                draw.save(update_fields=["note", "undo_state"])
         audit(
             season, actor, "resume",
             target_type="day", detail={"date": day.isoformat()},
