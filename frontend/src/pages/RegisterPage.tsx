@@ -119,6 +119,9 @@ export default function RegisterPage() {
     openLogin();
   };
 
+  /** 注册成功后的认证入口：直接落到个人中心「账号认证」面板（桌面 / 手机共用）。 */
+  const goVerify = () => navigate("/profile?tab=verification");
+
   /** 注册成功后的三态：核对中 / 认领阶段 / 完成说明。 */
   const renderMemberStage = () => {
     if (memberLoading) {
@@ -158,11 +161,19 @@ export default function RegisterPage() {
             你已自动登录，并已按「姓名 + 校牌号」绑定社员身份档案
             {memberStatus.bound.card_no ? `（校牌号 ${memberStatus.bound.card_no}）` : ""}。
             识别码 {memberStatus.bound.code} 见个人中心「社员身份」。
-            在个人中心「账号认证」完成认证（绑定邮箱或提交身份证明），
+            <strong>下一步：完成账号认证</strong>（绑定邮箱、提交身份证明或兑换认证码），
             即可解锁发帖、发消息、建申报等全部功能。
           </p>
-          <button className="btn btn-primary btn-block" type="button" onClick={() => navigate("/")}>
-            进入首页
+          <button className="btn btn-primary btn-block" type="button" onClick={goVerify}>
+            去完成身份认证
+          </button>
+          <button
+            className="btn btn-secondary btn-block"
+            type="button"
+            style={{ marginTop: "var(--s-3)" }}
+            onClick={() => navigate("/")}
+          >
+            先进入首页
           </button>
         </>
       );
@@ -179,11 +190,19 @@ export default function RegisterPage() {
               : memberErr
                 ? "名册核对暂时失败，可稍后在个人中心「社员身份」里重试。"
                 : "如果社员名单已导入，可稍后在个人中心「社员身份」里试试认领。"}
-          在个人中心「账号认证」完成认证（绑定邮箱或提交身份证明），
+          <strong>下一步：完成账号认证</strong>（绑定邮箱、提交身份证明或兑换认证码），
           即可解锁发帖、发消息、建申报等全部功能。
         </p>
-        <button className="btn btn-primary btn-block" type="button" onClick={() => navigate("/")}>
-          进入首页
+        <button className="btn btn-primary btn-block" type="button" onClick={goVerify}>
+          去完成身份认证
+        </button>
+        <button
+          className="btn btn-secondary btn-block"
+          type="button"
+          style={{ marginTop: "var(--s-3)" }}
+          onClick={() => navigate("/")}
+        >
+          先进入首页
         </button>
       </>
     );
