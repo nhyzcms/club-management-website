@@ -86,8 +86,10 @@ FileField / Attachment
    现代浏览器再用 CSS 覆盖，不反过来依赖 CSS 给 IE6 算尺寸。
 2. **现代浏览器多拿一张原图**：只有实际格式是 WebP / AVIF 才输出
     `<picture><source type=… srcset=原图><img src=/legacy/img/<token>.jpg …></picture>`；
-    IE4/IE3 是例外：`views._is_ie4()` / `_is_ie3()` 按 UA（`MSIE 4.` / `MSIE 3.`）走
-    独立降级 HTML/CSS，响应带 `Vary: User-Agent`；其余浏览器仍拿到同一份 HTML。
+    IE1–4 由 `LegacyOldBrowserRedirectMiddleware` 统一 302 到 `/legacy-retro/...`
+    （新表格前端；IE3 继续用 GBK）；`/legacy-new/...` 旧预览地址 301 到
+    `/legacy-retro/...`。旧 `/legacy/` 的 IE4/IE3 降级输出与 `legacy-ie4.css` /
+    `legacy-ie3.css` 仍保留作单元测试和兜底；其余浏览器仍拿到同一份 HTML。
 3. **服务端只缩不放**：正文图和头图不放大，小图保持原始像素；只有固定框裁切会先等比盖满。
 4. **失败必须有可见出口**：缺原图、SVG/HEIC 转不了、转换失败、图片额度用尽，
    都要落到文字或占位 JPEG，不能把 404 地址或空 body 交给 `<img>`。
@@ -101,11 +103,16 @@ FileField / Attachment
 | IE7/8 | 同上，JPEG | 基础层 `html>body` 的 `max-width`（不认媒体查询） |
 | IE6 | 同上，JPEG | 不认 `max-width`，只按属性像素 + `* html` 补丁 |
 | IE5/IE5.5 | 同上，JPEG | 只有 `base.html` 的内联补丁；不认媒体查询 |
-| IE4 | 单类名 HTML（多类名会被 IE4 忽略）+ `legacy-ie4.css` | 无 `float`/定位/inline-block/@media，图片高度属性会被去掉 |
-| IE3 | GBK 字节 + 单类无连字符 HTML + `legacy-ie3.css` | 不认 `<style>`、`border`、宽高、PNG/BMP；用表格与外部 CSS 文本属性 |
+| IE1–4 | `/legacy/...` 302 到 `/legacy-retro/...`；IE3 为 GBK，IE4 为 UTF-8 | 表格布局 + `legacy-retro.css` |
+| IE4（旧 `/legacy/` 降级，仅兜底） | 单类名 HTML（多类名会被 IE4 忽略）+ `legacy-ie4.css` | 无 `float`/定位/inline-block/@media，图片高度属性会被去掉 |
+| IE3（旧 `/legacy/` 降级，仅兜底） | GBK 字节 + 单类无连字符 HTML + `legacy-ie3.css` | 不认 `<style>`、`border`、宽高、PNG/BMP；用表格与外部 CSS 文本属性 |
 
 ## 旧版浏览器分支（2026-12 增补）
 
+- **IE1–4 / retro**：`LegacyOldBrowserRedirectMiddleware` 把 `/legacy`、`/legacy/...`
+  302 到 `/legacy-retro` 对应子路径（保留查询串）；`/legacy-new` 及其子路径 301
+  到 `/legacy-retro/...`。`/legacy-retro/` 页面用表格布局和 `legacy-retro.css`，
+  IE3 走 GBK，IE4 走 UTF-8。nginx 必须同时代理 `/legacy-retro/` 与 `/legacy-new`。
 - **IE5/IE5.5**：仍使用标准 HTML + `legacy.css`，由 `base.html` 的
   `<!--[if lt IE 6]><style>` 内联补丁覆盖宽度/浮动问题；IE6 走标准 HTML 加
   `legacy.css` 末尾的 `* html` 补丁。两者共享标准页面的 HTML，因此不需要 UA 分支。
@@ -418,9 +425,13 @@ SECRET_KEY=dev DJANGO_DEBUG=1 python manage.py test legacy
 - **CSS 改了没生效**：链接带内容指纹 `?v=<md5 前 8 位>`（nginx 对 `/static/` 给 7 天缓存）；
   指纹由 `views._asset_version()` 在进程启动时算一次 —— 改了 CSS 要**重启进程**才换指纹（发版天然满足）。
 - **`/legacy` 这一跳也要算只读路径**：`accounts/middleware.py` 的
-  `is_legacy_readonly_path()` 同时认 `/legacy` 与 `/legacy/**`；只写前缀会让 301
-  响应带上设备 Cookie 与 `Vary: Cookie`，共享缓存再也命中不了这一跳。
+  `is_legacy_readonly_path()` 同时认 `/legacy`、`/legacy-retro`、`/legacy-new`
+  及其带尾斜杠/子路径前缀；只写前缀会让 301 响应带上设备 Cookie 与 `Vary: Cookie`，
+  共享缓存再也命中不了这一跳。新增只读入口时这三处（路径、nginx 代理、只读豁免）
+  必须一起补。
 - **`/legacy/` 下任何没匹配上的路径**：走 `urls.py` 末尾的兜底路由，回 legacy 自己的中文 404 页。
+- **新入口 404**：`/legacy-retro/` 或 `/legacy-new` 在线上打到 `location /` 的
+  `return 404` / SPA 兜底，通常是 nginx 没补对应 location；见 `deploy/legacy-http.md`。
 - **改了 WebP 处理逻辑后现代浏览器也看不到图**：说明兜底被写成了唯一路径。检查模板是否
   还在用 `<picture>`、`cover_mime` 是否为空（空 `type` 会让浏览器跳过 `<source>`）。
 - **图片被压扁**：封面走服务端裁切（`crop_url()`），裁切比例与框完全一致，所以 IE6 里同时

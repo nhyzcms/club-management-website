@@ -396,6 +396,37 @@ class OldBrowserRedirectTest(LegacyTestCase):
         self.assertEqual(response.status_code, 301)
         self.assertEqual(response["Location"], "/legacy-retro/news/4/?from=share")
 
+    def test_retro_and_legacy_new_are_cookie_free(self):
+        for path in (
+            "/legacy-retro/",
+            "/legacy-retro/news/",
+            "/legacy-retro/img/" + "0" * 40 + ".jpg",
+            "/legacy-new/",
+            "/legacy-new/news/4/?from=share",
+        ):
+            response = self.client.get(path)
+            self.assertIn(response.status_code, (200, 301, 404), path)
+            self.assertNotIn("Set-Cookie", response.headers, path)
+            self.assertNotIn("cookie", (response.headers.get("Vary") or "").lower(), path)
+
+    def test_readonly_path_predicate_covers_retro_and_redirects(self):
+        from accounts.middleware import is_legacy_readonly_path
+
+        for path in (
+            "/legacy",
+            "/legacy/",
+            "/legacy/news/",
+            "/legacy-retro",
+            "/legacy-retro/",
+            "/legacy-retro/news/",
+            "/legacy-new",
+            "/legacy-new/",
+            "/legacy-new/news/4/",
+        ):
+            self.assertTrue(is_legacy_readonly_path(path), path)
+        for path in ("/", "/legacyfoo", "/legacy-retrofoo", "/legacy-newfoo", "/legacyx/news/"):
+            self.assertFalse(is_legacy_readonly_path(path), path)
+
 
 class LegacyIE3CssTest(TestCase):
     """IE3 真机能力已写成 probe-ie3b；这里钉住 IE3 样式表的能力边界。"""
