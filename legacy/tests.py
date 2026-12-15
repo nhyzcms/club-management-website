@@ -49,8 +49,11 @@ def tearDownModule():
 
 IE8_UA = "Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 6.1; Trident/4.0)"
 IE6_UA = "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1; SV1)"
+IE5_UA = "Mozilla/4.0 (compatible; MSIE 5.5; Windows 98)"
 IE4_UA = "Mozilla/4.0 (compatible; MSIE 4.01; Windows 95)"
 IE3_UA = "Mozilla/2.0 (compatible; MSIE 3.01; Windows 95)"
+IE2_UA = "Mozilla/2.0 (compatible; MSIE 2.0; Windows 95)"
+IE1_UA = "Mozilla/2.0 (compatible; MSIE 1.0; Windows 95)"
 
 
 class _AttrNameCollector(HTMLParser):
@@ -195,26 +198,25 @@ class HeaderTest(LegacyTestCase):
 
 
 class IE4LayoutTest(LegacyTestCase):
-    """IE 4.01 / Win95 真机实测：需要独立降级样式 + 多类名压成单类。"""
+    """IE 4.01 / Win95 现在统一跳到 /legacy-retro/；降级 HTML 仍做单元测试。"""
 
-    def test_ie4_gets_degraded_stylesheet(self):
-        modern = self.client.get("/legacy/").content.decode()
+    def test_ie4_redirects_to_retro(self):
         response = self.client.get("/legacy/", headers={"user-agent": IE4_UA})
-        body = response.content.decode()
-        self.assertEqual(response.status_code, 200)
-        self.assertIn("/static/legacy/legacy-ie4.css", body)
-        self.assertNotIn("/static/legacy/legacy.css", body)
-        self.assertIn("/static/legacy/legacy.css", modern)
-        self.assertNotIn("legacy-ie4.css", modern)
-        self.assertIn("user-agent", (response.headers.get("Vary") or "").lower())
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], "/legacy-retro/")
 
-    def test_ie4_html_has_no_multi_class_attributes(self):
-        body = self.client.get("/legacy/", headers={"user-agent": IE4_UA}).content.decode()
-        self.assertIsNone(re.search(r'class="[^"]*\s[^"]*"', body))
-        self.assertIsNone(re.search(r"class='[^']*\s[^']*'", body))
-        self.assertIn('class="hero-link-primary"', body)
-        self.assertIn('class="hero-link-ghost"', body)
-        self.assertIn('</span>&#160;<span class="v">', body)
+    def test_ie4_redirect_preserves_path_and_query(self):
+        response = self.client.get("/legacy/news/?q=abc&page=2", headers={"user-agent": IE4_UA})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], "/legacy-retro/news/?q=abc&page=2")
+
+    def test_ie4_retro_page_uses_retro_stylesheet(self):
+        response = self.client.get("/legacy-retro/", headers={"user-agent": IE4_UA})
+        self.assertEqual(response.status_code, 200)
+        body = response.content.decode()
+        self.assertIn("/static/legacy/legacy-retro.css", body)
+        self.assertNotIn("legacy-ie4.css", body)
+        self.assertIn("user-agent", (response.headers.get("Vary") or "").lower())
 
     def test_ie4_variant_classes_are_collapsed(self):
         from .views import _degrade_ie4_html
@@ -294,46 +296,33 @@ class LegacyIE4CssTest(TestCase):
 
 
 class IE3LayoutTest(LegacyTestCase):
-    """IE 3.01 / Win95 真机实测：GB2312 + 外部 IE3 样式表 + 单类名。"""
+    """IE 3.01 / Win95 现在跳到 /legacy-retro/；GEB2312 由 retro 渲染路径继续处理。"""
 
     @override_settings(SITE_ENV="test")
     def test_ie3_test_banner_uses_full_width_table(self):
-        body = self.client.get("/legacy/", headers={"user-agent": IE3_UA}).content.decode("gbk")
+        body = self.client.get("/legacy-retro/", headers={"user-agent": IE3_UA}).content.decode("gbk")
         self.assertIn(
-            '<table width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#fdf0cf">',
+            '<table width="100%" cellpadding="4" cellspacing="0" border="0" bgcolor="#fdf0cf">',
             body,
         )
-        self.assertIn('class="testbanner"', body)
+        self.assertIn('class="testbadge"', body)
 
-    def test_ie3_gets_gb2312_degraded_stylesheet(self):
-        modern = self.client.get("/legacy/").content.decode()
-        response = self.client.get("/legacy/", headers={"user-agent": IE3_UA})
+    def test_ie3_gets_gb2312_retro_page(self):
+        response = self.client.get("/legacy-retro/", headers={"user-agent": IE3_UA})
         self.assertEqual(response.status_code, 200)
         self.assertIn("charset=gb2312", response.headers["Content-Type"])
         self.assertIn("user-agent", (response.headers.get("Vary") or "").lower())
         body = response.content.decode("gbk")
-        self.assertIn("/static/legacy/legacy-ie3.css", body)
+        self.assertIn("/static/legacy/legacy-retro.css", body)
+        self.assertNotIn("/static/legacy/legacy-ie3.css", body)
         self.assertNotIn("/static/legacy/legacy-ie4.css", body)
         self.assertNotIn("/static/legacy/legacy.css", body)
         self.assertIn("charset=gb2312", body)
-        self.assertNotIn("legacy-ie3.css", modern)
-        self.assertIn("/static/legacy/legacy.css", modern)
 
-    def test_ie3_html_has_no_multi_class_or_numeric_entities(self):
-        body = self.client.get("/legacy/", headers={"user-agent": IE3_UA}).content.decode("gbk")
-        self.assertIsNone(re.search(r'class="[^"]*\s[^"]*"', body))
-        self.assertIsNone(re.search(r'class="[^"]*-', body))
-        self.assertIsNone(re.search(r"&#", body))
-        self.assertIn("</span>&nbsp;<span class=\"v\">", body)
-        self.assertIn('border="0"', body)
-        self.assertIn("了解社团", body)
-
-    def test_ie3_html_uses_table_hero_buttons(self):
-        body = self.client.get("/legacy/", headers={"user-agent": IE3_UA}).content.decode("gbk")
-        self.assertIn('class="herolinkprimary"', body)
-        self.assertIn('class="herolinkghost"', body)
-        self.assertIn('bgcolor="#ffffff"', body)
-        self.assertIn('<table width="320"', body)
+    def test_ie3_redirects_to_retro(self):
+        response = self.client.get("/legacy/", headers={"user-agent": IE3_UA})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response["Location"], "/legacy-retro/")
 
     def test_ie3_replaces_unsupported_named_entities(self):
         from .views import _degrade_ie3_html
@@ -360,10 +349,6 @@ class IE3LayoutTest(LegacyTestCase):
         listing = _degrade_ie3_html('<ul class="newslist"><li>新闻项</li></ul>')
         self.assertIn("</li><hr", listing)
 
-    def test_ie3_news_list_has_hr_dividers(self):
-        body = self.client.get("/legacy/news/", headers={"user-agent": IE3_UA}).content.decode("gbk")
-        self.assertIn('<hr size="1" noshade color="#d0d7e2">', body)
-
     def test_ie3_variant_classes_are_collapsed(self):
         from .views import _degrade_ie3_html
 
@@ -378,6 +363,38 @@ class IE3LayoutTest(LegacyTestCase):
         self.assertIn('width="200"', out)
         self.assertNotIn("height=", out)
         self.assertIn('border="0"', out)
+
+
+class OldBrowserRedirectTest(LegacyTestCase):
+    """IE1–4 统一导流到 /legacy-retro/；IE5+ 和现代浏览器保持旧入口。"""
+
+    def test_ie1_to_ie4_redirects(self):
+        for ua in (IE1_UA, IE2_UA, IE3_UA, IE4_UA):
+            response = self.client.get("/legacy/", headers={"user-agent": ua})
+            self.assertEqual(response.status_code, 302, ua)
+            self.assertEqual(response["Location"], "/legacy-retro/", ua)
+            self.assertIn("user-agent", (response.headers.get("Vary") or "").lower(), ua)
+
+    def test_ie5_and_newer_keep_legacy(self):
+        for ua in (IE5_UA, IE6_UA, IE8_UA):
+            response = self.client.get("/legacy/", headers={"user-agent": ua})
+            self.assertEqual(response.status_code, 200, ua)
+            self.assertIn("/static/legacy/legacy.css", response.content.decode())
+
+    def test_retro_path_is_not_redirected(self):
+        response = self.client.get("/legacy-retro/", headers={"user-agent": IE4_UA})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("/static/legacy/legacy-retro.css", response.content.decode())
+
+    def test_legacy_new_redirects_to_legacy_retro(self):
+        response = self.client.get("/legacy-new/")
+        self.assertEqual(response.status_code, 301)
+        self.assertEqual(response["Location"], "/legacy-retro/")
+
+    def test_legacy_new_subpath_and_query_are_preserved(self):
+        response = self.client.get("/legacy-new/news/4/?from=share")
+        self.assertEqual(response.status_code, 301)
+        self.assertEqual(response["Location"], "/legacy-retro/news/4/?from=share")
 
 
 class LegacyIE3CssTest(TestCase):

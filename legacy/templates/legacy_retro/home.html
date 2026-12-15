@@ -1,0 +1,72 @@
+{% extends "legacy_retro/base.html" %}
+{% block title %}南汇一中 · 传媒社{% endblock %}
+{% block hero %}
+<table width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#052b56"><tr><td>
+<table width="98%" cellpadding="20" cellspacing="0" border="0" align="center"><tr><td>
+<span class="badge">上海市南汇第一中学 · 传媒社</span><br><br>
+<span class="herotitle">用镜头记录青春</span><br>
+<span class="accent">以创新展望未来</span><br><br>
+<span class="herosub">校园影像、新媒体作品的策展窗口；加入社团、社团动态与活动，一站式直达。</span><br><br>
+<table cellpadding="0" cellspacing="0" border="0"><tr>
+<td align="center" valign="middle" bgcolor="#ffffff" width="130" height="30"><a class="btnlight" href="{% url 'legacy_retro:about' %}">了解社团</a></td>
+<td width="8">&nbsp;</td>
+<td align="center" valign="middle" bgcolor="#0c4a80" width="130" height="30"><a class="btndark" href="/">进入完整版</a></td>
+</tr></table>
+</td></tr></table>
+</td></tr></table>
+{% endblock %}
+{% block content %}
+<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+<td width="26%" valign="top">
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">社团概览</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#ffffff">
+    <table width="100%" cellpadding="8" cellspacing="0" border="0">
+    <tr><td class="muted">成立时间</td><td align="right"><b>{{ page.founded|default:"—" }}</b></td></tr>
+    <tr><td class="muted">成员</td><td align="right"><b>{{ members }}</b></td></tr>
+    {% if intro_html %}<tr><td colspan="2">{{ intro_html|safe }}</td></tr>{% endif %}
+    <tr><td colspan="2"><a href="{% url 'legacy_retro:about' %}">查看关于页全文 &raquo;</a></td></tr>
+    </table>
+  </td></tr>
+  </table>
+  <br>
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">小工具</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="8" cellspacing="0" border="0"><tr><td><a href="{% url 'legacy_retro:tutorials_list' %}">教程集锦</a></td></tr></table></td></tr>
+  </table>
+</td>
+<td width="2%">&nbsp;</td>
+<td width="72%" valign="top">
+  <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+  <td><span class="sectiontitle">最新消息</span></td>
+  <td align="right"><span class="small">来自主站新闻栏目，按发布时间倒序。 <a href="{% url 'legacy_retro:news_list' %}">查看全部 &raquo;</a></span></td>
+  </tr></table>
+  <hr size="1" noshade>
+  {% for item in news %}
+  <table width="100%" cellpadding="0" cellspacing="0" border="0">
+  <tr><td class="date">{{ item.date|date:"Y.m.d" }}</td></tr>
+  <tr><td><a class="titlelink" href="{% url 'legacy_retro:news_detail' item.id %}">{{ item.title }}</a></td></tr>
+  {% if item.summary %}<tr><td class="summary">{{ item.summary }}</td></tr>{% endif %}
+  </table>
+  <hr size="1" noshade>
+  {% empty %}
+  <p class="empty">暂无公开消息。</p>
+  {% endfor %}
+  <br>
+  <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+  <td><span class="sectiontitle">近期活动</span></td>
+  <td align="right"><span class="small">只显示对游客公开的活动。 <a href="{% url 'legacy_retro:activities_list' %}">查看全部 &raquo;</a></span></td>
+  </tr></table>
+  <hr size="1" noshade>
+  {% for item in activities %}
+  <table width="100%" cellpadding="0" cellspacing="0" border="0">
+  <tr><td><a class="titlelink" href="{% url 'legacy_retro:activity_detail' item.id %}">{{ item.title }}</a></td></tr>
+  <tr><td class="small"><span class="chip">{{ item.state_label }}</span> &nbsp;<span class="muted">{{ item.type }}</span> &nbsp;<span class="muted">{% if item.permanent %}长期有效{% elif item.end %}截止 {{ item.end|date:"Y.m.d" }}{% else %}不限{% endif %}</span></td></tr>
+  </table>
+  <hr size="1" noshade>
+  {% empty %}
+  <p class="empty">暂无公开活动。</p>
+  {% endfor %}
+</td>
+</tr></table>
+{% endblock %}

@@ -197,6 +197,8 @@ MIDDLEWARE = [
     'common.middleware.AdminIPAllowlistMiddleware',
     # 429 给浏览器导航一张人看的页面（SPA/API 仍是 JSON）。
     'common.middleware.ThrottleHTMLMiddleware',
+    # IE1-4 的 /legacy/ 入口转到旧浏览器页面 /legacy-retro/，在路由前判定（保持缓存可区分）
+    'legacy.middleware.LegacyOldBrowserRedirectMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'corsheaders.middleware.CorsMiddleware',

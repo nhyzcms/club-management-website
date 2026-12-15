@@ -1,0 +1,49 @@
+{% extends "legacy_retro/base.html" %}
+{% block title %}{{ card.title }} · 教程集锦{% endblock %}
+{% block content %}
+<span class="crumb"><a href="{% url 'legacy_retro:home' %}">主页</a> / <a href="{% url 'legacy_retro:tutorials_list' %}">教程集锦</a> / {{ card.title }}</span><br><br>
+<span class="pagehead">{{ card.title }}</span><br>
+<span class="smalldim">{{ card.uploader }} · {{ card.views }} 播放 · {{ card.favorites }} 收藏 · {{ card.date|date:"Y.m.d" }}</span>
+<hr size="1" noshade>
+<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+<td width="72%" valign="top">
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
+  <table width="100%" cellpadding="12" cellspacing="0" border="0"><tr><td>
+    {% if card.cover_src %}<img src="{{ card.cover }}" alt="{{ card.title }}" width="600" border="0">
+    {% elif card.cover %}<img src="{{ card.cover }}" alt="{{ card.title }}" width="600" border="0">
+    {% elif card.cover_note %}<table width="600" height="300" cellpadding="0" cellspacing="0" border="0" bgcolor="#eef2f7"><tr><td align="center" valign="middle"><span class="muted">{{ card.cover_note }}</span></td></tr></table>
+    {% else %}<table width="600" height="300" cellpadding="0" cellspacing="0" border="0" bgcolor="#eef2f7"><tr><td align="center" valign="middle"><span class="muted">{% if card.type_key == "video" %}视频教程{% else %}文档教程{% endif %}</span></td></tr></table>{% endif %}
+    {% if card.type_key == "video" %}<p class="small">旧浏览器不支持网页内嵌播放，本页不内嵌视频；可用下面的链接下载或在新窗口打开原件。</p>{% endif %}
+    {% if card.file_url %}
+    <br>
+    <table width="220" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff" align="center"><table width="100%" cellpadding="8" cellspacing="0" border="0"><tr><td align="center"><a class="btnlink" href="{{ card.file_url }}">打开 / 下载原件（{{ card.file_size }}）</a></td></tr></table></td></tr></table>
+    <p class="small">文件名：{{ card.file_name }}</p>
+    {% else %}<p class="small">原件暂不可用。</p>{% endif %}
+    <hr size="1" noshade>
+    <a href="{% url 'legacy_retro:tutorials_list' %}">&laquo; 返回教程列表</a>
+  </td></tr></table>
+  </td></tr></table>
+  {% if card.desc %}
+  <br>
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
+  <table width="100%" cellpadding="14" cellspacing="0" border="0"><tr><td>
+    <h2>简介</h2>
+    {{ card.desc|linebreaks }}
+  </td></tr></table>
+  </td></tr></table>
+  {% endif %}
+</td>
+<td width="2%">&nbsp;</td>
+<td width="26%" valign="top">
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">条目信息</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
+  <tr><td class="muted">类型</td><td align="right">{{ card.type }}</td></tr>
+  <tr><td class="muted">播放</td><td align="right">{{ card.views }}</td></tr>
+  <tr><td class="muted">收藏</td><td align="right">{{ card.favorites }}</td></tr>
+  <tr><td class="muted">上传</td><td align="right">{{ card.date|date:"Y.m.d" }}</td></tr>
+  </table></td></tr>
+  </table>
+</td>
+</tr></table>
+{% endblock %}

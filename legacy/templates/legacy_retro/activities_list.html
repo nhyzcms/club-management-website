@@ -1,0 +1,29 @@
+{% extends "legacy_retro/base.html" %}
+{% block title %}活动 · 南汇一中传媒社{% endblock %}
+{% block content %}
+<span class="crumb"><a href="{% url 'legacy_retro:home' %}">主页</a> / 活动</span><br><br>
+<span class="pagehead">活动</span><br>
+<span class="smalldim">众议、展示、调研。精简版只列出面向游客公开的部分。</span>
+<hr size="1" noshade>
+<p class="small">
+<a class="{% if not type_key %}tabon{% else %}tab{% endif %}" href="{% url 'legacy_retro:activities_list' %}">全部</a> &nbsp;|&nbsp;
+{% for t in type_tabs %}<a class="{% if type_key == t.key %}tabon{% else %}tab{% endif %}" href="{% url 'legacy_retro:activities_list' %}?type={{ t.key }}">{{ t.label }}</a> &nbsp;|&nbsp; {% endfor %}
+</p>
+{% for item in items %}
+<table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
+<table width="100%" cellpadding="10" cellspacing="0" border="0">
+<tr><td><a class="titlelink" href="{% url 'legacy_retro:activity_detail' item.id %}">{{ item.title }}</a></td></tr>
+<tr><td class="small"><span class="chip">{{ item.state_label }}</span> &nbsp;<span class="muted">{{ item.type }}</span> &nbsp;<span class="muted">{% if item.creator %}{{ item.creator }} · {% endif %}{% if item.permanent %}长期有效{% elif item.end %}截止 {{ item.end|date:"Y.m.d" }}{% else %}不限{% endif %}</span></td></tr>
+</table>
+</td></tr></table><br>
+{% empty %}
+<p class="empty">暂无公开活动。</p>
+{% endfor %}
+{% if page.paginator.num_pages > 1 %}
+<table width="100%" cellpadding="6" cellspacing="0" border="0"><tr>
+<td>{% if page.has_previous %}<a href="?page={{ page.previous_page_number }}{% if type_key %}&amp;type={{ type_key }}{% endif %}">&laquo; 上一页</a>{% else %}<span class="muted">&laquo; 上一页</span>{% endif %}</td>
+<td align="center"><span class="muted">第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span></td>
+<td align="right">{% if page.has_next %}<a href="?page={{ page.next_page_number }}{% if type_key %}&amp;type={{ type_key }}{% endif %}">下一页 &raquo;</a>{% else %}<span class="muted">下一页 &raquo;</span>{% endif %}</td>
+</tr></table>
+{% endif %}
+{% endblock %}
