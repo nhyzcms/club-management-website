@@ -1,0 +1,54 @@
+{% extends "legacy_retro/base.html" %}
+{% block title %}教程集锦 · 南汇一中传媒社{% endblock %}
+{% block content %}
+<span class="crumb"><a href="{% url 'legacy_retro:home' %}">主页</a> / 教程集锦</span><br><br>
+<span class="pagehead">常用教程集锦</span><br>
+<span class="smalldim">视频与文档条目。精简版只提供查看与下载，不含收藏与评论。</span>
+<hr size="1" noshade>
+<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+<td width="72%" valign="top">
+  {% for item in items %}
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
+  <table width="100%" cellpadding="10" cellspacing="0" border="0"><tr>
+  <td width="150" valign="top">
+    {% if item.thumb_crop %}<a href="{% url 'legacy_retro:tutorial_detail' item.id %}"><img src="{{ item.thumb_crop }}" alt="{{ item.title }}" width="150" height="95" border="0"></a>
+    {% elif item.cover_src %}<a href="{% url 'legacy_retro:tutorial_detail' item.id %}"><img src="{{ item.cover }}" alt="{{ item.title }}" width="150" height="95" border="0"></a>
+    {% elif item.cover %}<a href="{% url 'legacy_retro:tutorial_detail' item.id %}"><img src="{{ item.cover }}" alt="{{ item.title }}" width="150" height="95" border="0"></a>
+    {% else %}<table width="150" height="95" cellpadding="0" cellspacing="0" border="0" bgcolor="#eef2f7"><tr><td align="center" valign="middle"><span class="muted">{{ item.cover_note|default:item.type }}</span></td></tr></table>{% endif %}
+  </td>
+  <td valign="top">
+    <span class="date">{{ item.date|date:"Y.m.d" }} · <span class="chip">{{ item.type }}</span>{% if item.uploader %} · {{ item.uploader }}{% endif %}</span><br>
+    <a class="titlelink" href="{% url 'legacy_retro:tutorial_detail' item.id %}">{{ item.title }}</a><br>
+    {% if item.desc %}<span class="summary">{{ item.desc }}</span><br>{% endif %}
+    <span class="smalldim">{{ item.views }} 播放 · {{ item.favorites }} 收藏</span>
+  </td>
+  </tr></table>
+  </td></tr></table><br>
+  {% empty %}
+  <p class="empty">暂无公开教程。</p>
+  {% endfor %}
+  {% if page.paginator.num_pages > 1 %}
+  <table width="100%" cellpadding="6" cellspacing="0" border="0"><tr>
+  <td>{% if page.has_previous %}<a href="?page={{ page.previous_page_number }}">&laquo; 上一页</a>{% else %}<span class="muted">&laquo; 上一页</span>{% endif %}</td>
+  <td align="center"><span class="muted">第 {{ page.number }} / {{ page.paginator.num_pages }} 页</span></td>
+  <td align="right">{% if page.has_next %}<a href="?page={{ page.next_page_number }}">下一页 &raquo;</a>{% else %}<span class="muted">下一页 &raquo;</span>{% endif %}</td>
+  </tr></table>
+  {% endif %}
+</td>
+<td width="2%">&nbsp;</td>
+<td width="26%" valign="top">
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">热门教程</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
+  {% for t in hot %}
+  <tr><td class="chip" valign="top">{{ forloop.counter|stringformat:"02d" }}.</td><td><a href="{% url 'legacy_retro:tutorial_detail' t.id %}">{{ t.title }}</a><br><span class="date">{{ t.views }} 播放</span></td></tr>
+  {% empty %}<tr><td class="muted">暂无数据</td></tr>{% endfor %}
+  </table></td></tr>
+  </table><br>
+  <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">教程形式</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="8" cellspacing="0" border="0"><tr><td>{% for t in types %}<span class="chip">{{ t.name }} · {{ t.cnt }}</span> &nbsp;{% empty %}<span class="muted">暂无教程</span>{% endfor %}</td></tr></table></td></tr>
+  </table>
+</td>
+</tr></table>
+{% endblock %}
