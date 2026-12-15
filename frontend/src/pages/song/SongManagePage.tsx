@@ -11,6 +11,7 @@ import {
   type SongSubmission,
   type SongWeekReport,
 } from "../../api/song";
+import ConfirmModal from "../../components/ConfirmModal";
 import AITab from "../../components/song/admin/AITab";
 import SubmissionsTab from "../../components/song/admin/SubmissionsTab";
 import AuditTab from "../../components/song/admin/AuditTab";
@@ -261,6 +262,9 @@ export default function SongManagePage() {
   }
   const [inheritedFrom, setInheritedFrom] = useState<{ id: number; name: string } | null>(null);
   const [canUnarchive, setCanUnarchive] = useState(false);
+  const [suspendOpen, setSuspendOpen] = useState(false);
+  const [suspendReason, setSuspendReason] = useState("");
+  const [suspendError, setSuspendError] = useState("");
   const [rule, setRule] = useState({ ...EMPTY_RULE });
   const [rejectNotes, setRejectNotes] = useState<Record<number, string>>({});
 
@@ -575,6 +579,48 @@ export default function SongManagePage() {
     }
   }
 
+  async function submitSuspend() {
+    if (!seasonId) return;
+    const reason = suspendReason.trim();
+    if (!reason) {
+      setSuspendError("请填写中止原因");
+      return;
+    }
+    setLoading(true);
+    setSuspendError("");
+    setError("");
+    try {
+      await songApi.adminSeason("suspend", seasonId, reason);
+      setSuspendOpen(false);
+      setSuspendReason("");
+      await loadSeasons(seasonId);
+      await loadConfig(seasonId);
+      setNotice("点歌服务已中止，学生页会显示中止提示与原因。");
+    } catch (err) {
+      setSuspendError(errMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function resumeService() {
+    if (!seasonId) return;
+    if (!window.confirm("恢复服务后学生可正常进入点歌页面，确定恢复？")) return;
+    setLoading(true);
+    setError("");
+    setNotice("");
+    try {
+      await songApi.adminSeason("resume", seasonId);
+      await loadSeasons(seasonId);
+      await loadConfig(seasonId);
+      setNotice("点歌服务已恢复。");
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
   function copyStructure() {
     const structure = config?.previous_structure;
     if (!structure) return;
@@ -768,6 +814,9 @@ export default function SongManagePage() {
                   <span className={`badge ${selectedSeason.writable ? "badge-brand" : "badge-neutral"}`}>
                     {selectedSeason.status_label}
                   </span>
+                  {selectedSeason.suspended && (
+                    <span className="badge badge-warning">已中止服务</span>
+                  )}
                   <span className="muted">
                     投稿 {selectedSeason.counts.submissions} · 班级覆盖{" "}
                     {selectedSeason.counts.covered_classes}/{selectedSeason.counts.classes}
@@ -776,6 +825,20 @@ export default function SongManagePage() {
               )}
               {!writable && (
                 <span className="song-readonly-hint">历史学期只读</span>
+              )}
+            </div>
+          )}
+
+          {selectedSeason?.suspended && (
+            <div className="song-alert song-alert-warn song-suspend-banner">
+              <div className="song-suspend-banner-text">
+                <strong>点歌服务已中止</strong>
+                <span>学生页现在只显示「点歌系统暂时中止服务，请等待系统恢复。」及下方原因。</span>
+                <span>原因：{selectedSeason.suspend_reason}</span>
+              </div>
+              {canManage && selectedSeason.writable && (
+                <button className="btn btn-primary btn-sm" type="button" disabled={loading}
+                  onClick={() => void resumeService()}>恢复服务</button>
               )}
             </div>
           )}
@@ -802,8 +865,21 @@ export default function SongManagePage() {
                         onClick={() => void changeSeason("activate")}>启用学期</button>
                     )}
                     {selectedSeason.status === "active" && (
-                      <button className="btn btn-ghost btn-sm" type="button"
-                        onClick={() => void changeSeason("archive")}>归档学期</button>
+                      <>
+                        {selectedSeason.suspended ? (
+                          <button className="btn btn-primary btn-sm" type="button"
+                            onClick={() => void resumeService()}>恢复服务</button>
+                        ) : (
+                          <button className="btn btn-danger btn-sm" type="button"
+                            onClick={() => {
+                              setSuspendReason("");
+                              setSuspendError("");
+                              setSuspendOpen(true);
+                            }}>中止服务</button>
+                        )}
+                        <button className="btn btn-ghost btn-sm" type="button"
+                          onClick={() => void changeSeason("archive")}>归档学期</button>
+                      </>
                     )}
                     {selectedSeason.status === "archived" && canUnarchive && (
                       <button className="btn btn-secondary btn-sm" type="button"
@@ -1312,6 +1388,43 @@ export default function SongManagePage() {
           )}
         </div>
       </div>
+
+      {suspendOpen && canManage && (
+        <ConfirmModal
+          title="中止点歌服务"
+          confirmLabel="确认中止"
+          danger
+          busy={loading}
+          onCancel={() => {
+            if (loading) return;
+            setSuspendOpen(false);
+            setSuspendError("");
+          }}
+          onConfirm={() => void submitSuspend()}
+        >
+          <p>
+            中止后，学生页只显示「点歌系统暂时中止服务，请等待系统恢复。」以及下方原因；
+            学生无法投稿、登记或撤回，管理员可随时恢复服务。
+          </p>
+          <label className="field">
+            <span>中止原因（必填，最多 200 字）</span>
+            <textarea
+              className="input song-suspend-input"
+              value={suspendReason}
+              maxLength={200}
+              rows={3}
+              autoFocus
+              placeholder="例如：操场施工，本周跑操暂停"
+              onChange={(e) => {
+                setSuspendReason(e.target.value);
+                if (suspendError) setSuspendError("");
+              }}
+            />
+          </label>
+          <div className="song-suspend-count">{suspendReason.length} / 200</div>
+          {suspendError && <p className="song-hint-error">{suspendError}</p>}
+        </ConfirmModal>
+      )}
     </AppShell>
   );
 }

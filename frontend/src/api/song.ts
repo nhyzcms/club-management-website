@@ -16,6 +16,9 @@ export interface SongSeasonInfo {
   run_weekdays: number[];
   status: string;
   status_label: string;
+  /** 活动级中止：学生页只显示提示与原因，管理员可随时恢复。 */
+  suspended?: boolean;
+  suspend_reason?: string;
 }
 
 export interface SongClassOption {
@@ -150,6 +153,9 @@ export interface SongPortal {
   can_broadcast?: boolean;
   /** AI 初审是否已启用且配置完整。 */
   ai_ready?: boolean;
+  /** 当前进行中学期是否已中止服务；原因在 suspend_reason。 */
+  suspended?: boolean;
+  suspend_reason?: string;
   season: SongSeasonInfo | null;
   announcement?: SongAnnouncement | null;
   grades: SongGradeOption[];
@@ -423,10 +429,14 @@ export const songApi = {
     request("/admin/ai/undo/", { method: "POST" }),
   saveConfig: (data: unknown): Promise<SongConfig> =>
     request("/admin/config/", { method: "PUT", body: JSON.stringify(data) }),
-  adminSeason: (action: "activate" | "archive" | "unarchive", seasonId?: number) =>
+  adminSeason: (
+    action: "activate" | "archive" | "unarchive" | "suspend" | "resume",
+    seasonId?: number,
+    reason?: string,
+  ) =>
     request("/admin/season/", {
       method: "POST",
-      body: JSON.stringify({ action, season_id: seasonId }),
+      body: JSON.stringify({ action, season_id: seasonId, reason }),
     }),
   aiConfig: (): Promise<SongAIConfig> => request("/admin/ai/"),
   saveAIConfig: (data: SongAIConfigInput): Promise<SongAIConfig> =>
