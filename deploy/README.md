@@ -130,13 +130,19 @@ sudo -u clubdeploy /opt/club-test/scripts/deploy.sh logs
 
 ## legacy 明文入口
 
-legacy 保留 HTTPS，同时为 IE6/7 增加 HTTP 入口：
+legacy 保留 HTTPS，同时为 IE6/7 增加 HTTP 入口。IE1–4 访问 `/legacy/` 会被应用
+302 到新表格前端 `/legacy-retro/`；旧预览地址 `/legacy-new/` 301 到 `/legacy-retro/`：
 
-- 生产：`https://8.153.145.175/legacy/` + `http://8.153.145.175/legacy/`
-- 测试：`https://8.153.145.175:52603/legacy/` + `http://8.153.145.175:52604/legacy/`
+- 生产：`https://8.153.145.175/legacy/` + `http://8.153.145.175/legacy/`；
+  新前端 `https://8.153.145.175/legacy-retro/` + `http://8.153.145.175/legacy-retro/`
+- 测试：`https://8.153.145.175:52603/legacy/` + `http://8.153.145.175:52604/legacy/`；
+  新前端 `https://8.153.145.175:52603/legacy-retro/` + `http://8.153.145.175:52604/legacy-retro/`
 
-52604 需要安全组/防火墙放行；生产 80 要放行 `/legacy/`、`/static/legacy/`、`/media/`，
-其余路径仍 301 到 HTTPS。完整 nginx、HSTS 和自检见 [legacy-http.md](legacy-http.md)。
+52604 需要安全组/防火墙放行；生产 80 要放行 `/legacy/`、`/legacy-retro/`、
+`/legacy-new`、`/static/legacy/`、`/media/`，其余路径仍 301 到 HTTPS。
+生产 443 和测试 52604 都必须显式代理 `/legacy-retro/` 与 `/legacy-new`，
+否则会落到末尾 `location / { return 404; }` 或 SPA 兜底。完整 nginx、HSTS 和自检见
+[legacy-http.md](legacy-http.md)。
 
 ## 回滚
 

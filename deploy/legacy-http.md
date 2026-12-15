@@ -1,11 +1,16 @@
-# legacy 明文入口（生产 80 / 测试 52604）
+# legacy 只读入口（生产 80/443 / 测试 52603/52604）
 
-旧浏览器只读版（`/legacy/`）保留原有 HTTPS 地址，同时增加明文入口：
+旧浏览器只读版保留原有 `/legacy/` 入口，同时增加明文入口。IE1–4 访问 `/legacy/...`
+会由应用中间件 302 到 `/legacy-retro/...`（表格布局的新前端，IE3 仍走 GBK）；
+旧预览地址 `/legacy-new/...` 301 到 `/legacy-retro/...`。因此 nginx 除了既有
+`/legacy/`，还必须代理 `/legacy-retro/` 与 `/legacy-new`，否则会落到末尾的
+`location / { return 404; }` 或 SPA 兜底。
 
 | 环境 | HTTPS（保留，页脚用这个） | HTTP（新增） |
 | --- | --- | --- |
 | 生产 | `https://8.153.145.175/legacy/` | `http://8.153.145.175/legacy/` |
 | 测试 | `https://8.153.145.175:52603/legacy/` | `http://8.153.145.175:52604/legacy/`（仅手工/IE6 直连） |
+| 新前端 | `https://8.153.145.175/legacy-retro/`（测试 `:52603`） | `http://8.153.145.175/legacy-retro/`（测试 `:52604`） |
 
 主站不变：生产 `https://8.153.145.175/`，测试 `https://8.153.145.175:52603/`。
 HTTP 只给 legacy 只读页，不是整站明文。测试的明文入口**不再出现在页面上**：生产 IP 带
@@ -15,7 +20,8 @@ HSTS，页脚挂 `http://…:52604/` 会被浏览器升级成 `https://…:52604
 ## 生产 nginx:80
 
 80 现在承担两件事：给旧浏览器一个能打开的落地页，给现代浏览器 301 到 HTTPS。
-**这一节只动明文 80，443 一个字都不改。**
+**80 与 443 都要补 `/legacy-retro/`、`/legacy-new` 的代理；443 的 `/legacy/` 不要改成
+301 到 HTTP（见下文）。**
 
 先在 `http` 上下文（`conf.d/*.conf` 顶部即可）定义老浏览器判定。只认确定的旧 UA，
 其余一律默认 0——现代浏览器、机器人、App 壳都必须继续走 HTTPS 301：
@@ -23,7 +29,7 @@ HSTS，页脚挂 `http://…:52604/` 会被浏览器升级成 `https://…:52604
 ```nginx
 map $http_user_agent $club_old_browser {
     default 0;
-    "~*MSIE [2-8]\."    1;   # IE6/7/8 及更早
+    "~*MSIE [1-8]\."    1;   # IE1–8
     "~*Trident/[4-7]\." 1;   # IE9/10/11 的兼容模式（能握手，但跑不了 ES2020）
     "~*Opera/[89]\."    1;
     "~*Firefox/3\."     1;
@@ -43,6 +49,25 @@ server {
     location = /legacy { return 301 /legacy/; }
 
     location ^~ /legacy/ {
+        proxy_pass http://unix:/opt/club/run/gunicorn.sock;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    # IE1–4 从 /legacy/ 302 到 /legacy-retro/，新前端必须能被代理到；
+    # 用 ^~ 先于 location / 命中，老浏览器不会被 UA 分流拦到落地页。
+    location = /legacy-retro { return 301 /legacy-retro/; }
+    location ^~ /legacy-retro/ {
+        proxy_pass http://unix:/opt/club/run/gunicorn.sock;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+    # /legacy-new 与 /legacy-new/... 由应用 301 到 /legacy-retro/，保留子路径与查询串。
+    location ^~ /legacy-new {
         proxy_pass http://unix:/opt/club/run/gunicorn.sock;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -97,9 +122,35 @@ IE6 的实际路径：输入 `8.153.145.175` → 80 → `302 /old-browser/` → 
 现代浏览器会 HTTP→HTTPS→301→HTTP 循环。HTTPS legacy 保留给现代浏览器，
 IE6 直接走 80。
 
+## 生产 nginx:443（现有 server 内补）
+
+443 的 `/legacy/` 保持原样（不 301 到 HTTP），但 `/legacy-retro/`、`/legacy-new`
+也要交给 gunicorn；否则 HTTPS 上的新前端和旧预览跳转会 404。在现有 443 server 中
+补齐（proxy 头照抄相邻 `/legacy/` location）：
+
+```nginx
+location = /legacy-retro { return 301 /legacy-retro/; }
+location ^~ /legacy-retro/ {
+    proxy_pass http://unix:/opt/club/run/gunicorn.sock;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+location ^~ /legacy-new {
+    proxy_pass http://unix:/opt/club/run/gunicorn.sock;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
 ## 测试 nginx:52604
 
-52603 的 TLS 配置不动；52604 是独立明文端口：
+52603 的 `location /` 已全量反代到 `127.0.0.1:18003`，不需要为新路径单独改；
+52604 是独立明文端口，且末尾 `location / { return 404; }`，所以下面每个路径都必须
+显式列出来：
 
 ```nginx
 server {
@@ -109,6 +160,22 @@ server {
     location = /legacy { return 301 /legacy/; }
 
     location ^~ /legacy/ {
+        proxy_pass http://127.0.0.1:18003;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+
+    location = /legacy-retro { return 301 /legacy-retro/; }
+    location ^~ /legacy-retro/ {
+        proxy_pass http://127.0.0.1:18003;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+    location ^~ /legacy-new {
         proxy_pass http://127.0.0.1:18003;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -175,6 +242,10 @@ curl -I http://8.153.145.175:52604/legacy/    # 401（Basic），仅手工/IE6 �
 curl -I https://8.153.145.175/legacy/         # 200
 curl -I https://8.153.145.175:52603/legacy/   # 200，无 401
 curl -I http://8.153.145.175:52604/admin/     # 404
+curl -I http://8.153.145.175/legacy-retro/     # 200
+curl -I http://8.153.145.175/legacy-new/       # 301 → /legacy-retro/
+curl -I http://8.153.145.175/legacy-retro      # 301 → /legacy-retro/
+curl -I -A "Mozilla/4.0 (compatible; MSIE 4.01; Windows 95)" http://8.153.145.175/legacy/  # 302 → /legacy-retro/
 
 # 80 的 UA 分流（2026-12）
 curl -I http://8.153.145.175/                 # 301 → https，且带 Vary: User-Agent
