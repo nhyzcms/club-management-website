@@ -229,7 +229,7 @@
 
 `avatar` 无头像时为 `null`；`birthday` 未填为 `null`；`gender` 可为 `""` / `M` / `F` / `O`（男 / 女 / 其他）。`profile.is_verified` 为账号总认证态（任一通道 `approved` 且未过期）。`role` 四档：`superadmin` 超级管理员（`is_superuser`）＞ `admin` 管理员（`is_staff`，仅徽章展示）＞ `user` 用户（`is_verified`，后台委任通道计入）＞ `visitor` 访客（匿名或已登录未认证）。
 
-**实名资料字段（2026-11）**：`real_name` / `identity` / `card_no` 只经本人接口返回，**不进入他人主页**序列化。`real_name_editable` 表示本人现在能否自助修改姓名：**每个自然年一次**（按 `Asia/Shanghai` 划年，改后锁定到次年 1 月 1 日）；注册时填的姓名不占当年机会，可改时 `real_name_locked_until` 为 `null`。`card_no` 已绑定名册时取 `MemberIdentity.card_no`，否则取待绑的 `AccountIdentity.pending_card_no`。`card_no_editable` 仅在「校牌号为空 + 身份为在校生 / 毕业生」时为 true（只能从空补录一次）；`card_no_locked_reason` ∈ `""` / `filled`（已登记）/ `member`（已绑定名册，以名册为准）。管理员在后台更正姓名不受自然年限制。
+**实名资料字段（2026-11）**：`real_name` / `identity` / `card_no` 只经本人接口返回，**不进入他人主页**序列化。`real_name_editable` 表示本人现在能否自助修改姓名：**每个自然年一次**（按 `Asia/Shanghai` 划年，改后锁定到次年 1 月 1 日）；注册时填的姓名不占当年机会，可改时 `real_name_locked_until` 为 `null`。`card_no` 已绑定名册时取 `MemberIdentity.card_no`，否则取待绑的 `AccountIdentity.pending_card_no`。`card_no_editable` 仅在「校牌号为空 + 身份为在校生 / 毕业生」时为 true（只能从空补录一次）；`card_no_locked_reason` ∈ `""` / `filled`（已登记）/ `member`（已绑定名册，以名册为准）。管理员在后台更正姓名不受自然年限制。**身份（`identity`）自助不可改**：持 `accounts.manage_identity` 的管理员可在 Django 后台「实名资料」更正（仅下位账号、原因必填、通知本人；超管不受层级限制），没有对应 API。
 
 ### 能力投影（`permissions.can_*`）
 

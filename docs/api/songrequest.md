@@ -1,17 +1,17 @@
 # 跑操点歌 API（`events/modules/songrequest`）
 
-`events` 的第二个形态模块（`module_key="songrequest"`）：在校生提交三平台单曲链接 → AI 文本初审 → 教师人工审核 → 每周每年级 1 个名额的班级轮换 → 广播台播放。
+`events` 的第二个形态模块（`module_key="songrequest"`）：在校生与教师提交三平台单曲链接 → AI 文本初审 → 教师人工审核 → 每周每年级 1 个名额的班级轮换 → 广播台播放。
 
 - 后端路由前缀 `/events/song/`（`events/urls.py` 以 `path("song/", include(...))` 挂载）；
-- 学生端 `/#/song`、教师端 `/#/song/manage`、广播台 `/#/song/broadcast`；首页「重大活动」栏有「跑操点歌」入口；2026-12 起手机版首页同名入口也直接可达；
+- 点歌端 `/#/song`（学生 / 教师）、管理端 `/#/song/manage`、广播台 `/#/song/broadcast`；首页「重大活动」栏有「跑操点歌」入口；2026-12 起手机版首页同名入口也直接可达；
 - 权限：`events.manage_songrequest`（配置 / 规则 / 排期）、`events.review_songrequest`（人工审核）、`events.broadcast_songrequest`（播放操作）、`events.unarchive_songrequest`（取消学期归档，默认只授给超管，可按需授予管理员）；能力投影 `can_manage_songrequest` / `can_review_songrequest` / `can_broadcast_songrequest` / `can_unarchive_songrequest`；
 - **平台由链接自动识别**（网易云 / QQ 音乐 / 酷狗），学生不再手选平台；服务端按链接抓平台元数据做「学生填写 × 平台曲目页」交叉校验（酷狗接口需登录态，明确降级为只按学生填写）。开关 `SONGREQUEST_METADATA_FETCH`（默认开，`0` 紧急关闭；测试默认关）。
-- **学期公告（2026-12）**：每学期绑定一份 PDF / Word 公告（≤20 MB），启用学期前必须先上传；学生端点开阅读并「已确认」留痕，确认不阻断投稿。
+- **学期公告（2026-12）**：每学期绑定一份 PDF / Word 公告（≤20 MB），启用学期前必须先上传；投稿人点开阅读并「已确认」留痕，确认不阻断投稿。
 - 表结构、轮换算法与 AI 初审边界见 [跑操点歌指南](../guides/song-request.md)；模块约定见 `events/modules/__init__.py`。
 
 ## 模块约定
 
-- **认证**：公开端点匿名可用；学生端点要求登录，且通过「点歌学生闸门」——账号已完成认证（`is_verified`）且身份为在校生（`identity=student`；超管放行便于测试）。教师 / 广播端点按命名权限收口。
+- **认证**：公开端点匿名可用；点歌端点要求登录，且通过「点歌资格闸门」——账号已完成认证（`is_verified`）且身份为**在校生或教师**（`identity` ∈ `student` / `teacher`，2026-12 起教师也可参与；超管放行便于测试）。管理与广播端点按命名权限收口。
 - **CSRF**：所有写请求带 `X-CSRFToken`；匿名读端点不要求。
 - **节流**：投稿列表 / 提交视图（`/submissions/`、`/my/`，含 GET）按账号 30 次/时（`song_submit`）；链接元数据预览 60 次/时（`song_metadata`）；AI 测试连接 20 次/时（`song_ai_test`）；拉取模型清单 30 次/时（`song_ai_models`）——配额之外的第二道防线。
 - **元数据抓取**：服务端只走标准库 `urllib`，单次 4 秒硬超时、成功结果缓存 24 小时；失败（超时 / 网络 / 响应形状变化 / 无此曲目）一律**不拦投稿**，按学生填写继续，仅在投稿上记 `metadata.status=unavailable`。抓到且归一化后不一致 → 落库前 400 打回，响应带 `code="metadata_mismatch"` 与 `fetched`，前端可一键回填。
@@ -22,16 +22,16 @@
 
 | 方法 | 路径 | 认证 / 权限 | 说明 |
 |---|---|---|---|
-| GET | `/events/song/portal/` | 公开 | 学生点歌台首屏：学期 / 公告 / 年级班级 / 规则 / 本周与今日歌单；登录时附本人配额 |
+| GET | `/events/song/portal/` | 公开 | 点歌台首屏：学期 / 公告 / 年级班级 / 规则 / 本周与今日歌单；登录时附本人配额 |
 | GET | `/events/song/announcement/file/` | 公开（进行中学期）/ `manage_songrequest`（历史学期） | 学期公告原文件（内联预览 / 下载） |
-| POST | `/events/song/announcement/ack/` | 登录 + 点歌学生 | 确认已阅读本学期公告 |
-| POST | `/events/song/profile/` | 登录 + 点歌学生 | 首次登记姓名 / 年级 / 班级（登记即锁定） |
+| POST | `/events/song/announcement/ack/` | 登录 + 点歌资格（在校生 / 教师） | 确认已阅读本学期公告 |
+| POST | `/events/song/profile/` | 登录 + 点歌资格（在校生 / 教师） | 首次登记年级 / 班级（姓名锁定账户实名，登记即锁定） |
 | GET | `/events/song/submissions/`（别名 `/my/`） | 登录 | 我的投稿列表 |
-| POST | `/events/song/submissions/` | 登录 + 点歌学生 | 提交点歌（201）；平台从链接识别，先做元数据交叉校验 |
+| POST | `/events/song/submissions/` | 登录 + 点歌资格（在校生 / 教师） | 提交点歌（201）；平台从链接识别，先做元数据交叉校验 |
 | POST | `/events/song/submissions/{id}/withdraw/` | 登录（本人） | 撤回未播放投稿 |
 | POST | `/events/song/submissions/{id}/appeal/` | 登录（本人） | AI 初审未通过后申请人工复核 |
 | GET | `/events/song/playlist/` | 公开 | 本周 / 今日歌单（不显示学生姓名） |
-| POST | `/events/song/metadata/` | 登录 + 点歌学生 | 链接预览：识别平台并抓平台元数据（提交前核对） |
+| POST | `/events/song/metadata/` | 登录 + 点歌资格（在校生 / 教师） | 链接预览：识别平台并抓平台元数据（提交前核对） |
 | GET | `/events/song/tracks/` | 登录 | 已知曲目索引（前端提交前查重，不含学生信息） |
 | GET / PUT | `/events/song/admin/config/` | `manage_songrequest` | 学期 / 年级班级 / 准入规则配置（GET 附 `previous_structure`） |
 | POST | `/events/song/admin/config/undo/` | `manage_songrequest` | 撤销当前学期上一次配置保存 |
@@ -54,7 +54,7 @@
 | GET | `/events/song/admin/submissions/` | `manage_songrequest` | 投稿检索（状态 / 年级 / 班级 / 关键词 + 分页） |
 | POST | `/events/song/admin/submissions/{pk}/ai-retry/` | `review_songrequest` 或 `manage_songrequest` | 重跑 AI 初审 |
 | POST | `/events/song/admin/submissions/{pk}/restore/` | `manage_songrequest` | 恢复学生已撤回的投稿 |
-| POST | `/events/song/admin/students/{pk}/profile/` | `manage_songrequest` | 更正学生姓名 / 年级 / 班级，可解锁重登记 |
+| POST | `/events/song/admin/students/{pk}/profile/` | `manage_songrequest` | 更正点歌档案姓名 / 年级 / 班级，可解锁重登记（不改账户实名） |
 | POST | `/events/song/admin/students/{pk}/refund/` | `manage_songrequest` | 退还 1 次提交次数 |
 | GET | `/events/song/admin/audit/` | `manage_songrequest` | 审计日志（按动作筛选 + 分页） |
 | GET | `/events/song/admin/export/submissions.xlsx` | `manage_songrequest` | 导出投稿 Excel（受当前筛选条件影响） |
@@ -65,17 +65,18 @@
 | POST | `/events/song/broadcast/stop/` | 同上 | 今日停跑（名额顺延） |
 | POST | `/events/song/broadcast/resume/` | 同上 | 误点「今日停跑」后恢复本日播放 |
 
-## 学生端
+## 点歌端（学生 / 教师）
 
 ### `GET /events/song/portal/`
 
-**认证**：公开。匿名也能看学期、公告、规则、歌单；登录时 `me` 为本人剩余配额，`profile` 为昵称 / 身份 / 是否已认证，`announcement.acknowledged` 表示本人是否已确认公告。
+**认证**：公开。匿名也能看学期、公告、规则、歌单；登录时 `me` 为本人剩余配额，`profile` 为昵称 / 身份 / 部门 / 账户实名 / 是否已认证，`can_participate` 表示当前账号是否满足投稿资格（已认证 + 在校生 / 教师），`announcement.acknowledged` 表示本人是否已确认公告。
 
 ```json
 {
   "authenticated": true,
   "is_admin": false,
   "can_broadcast": false,
+  "can_participate": true,
   "ai_ready": true,
   "user_id": 42,
   "season": {"id": 2, "name": "2026 秋季", "start_date": "2026-09-01", "end_date": "2027-01-20",
@@ -91,7 +92,7 @@
   "me": {"registered": true, "submit_limit": 3, "submit_used": 1, "submit_remaining": 2,
          "daily_limit": 2, "daily_used": 0, "success_limit": 1, "success_used": 0,
          "active": false, "can_submit": true, "reason": ""},
-  "profile": {"nickname": "张三", "identity": "student", "is_verified": true},
+  "profile": {"nickname": "张三", "identity": "student", "department": "", "real_name": "张三", "is_verified": true},
   "week": [{"id": 12, "week": {"iso_year": 2026, "iso_week": 49}, "slot_index": 1,
             "grade": "高一", "class_name": "1班", "scheduled_date": "2026-12-07",
             "status": "scheduled", "status_label": "已排期", "song": {"id": 9, "title": "…"}}],
@@ -104,22 +105,22 @@
 ### 学期公告
 
 - `GET /events/song/announcement/file/?season=<id>`：返回原文件（`Content-Disposition: inline`）。缺省 = 进行中学期；**非进行中学期需要 `manage_songrequest`**。
-- `POST /events/song/announcement/ack/`：登录 + 点歌学生；幂等，返回 `{"acknowledged": true}`。确认只做留痕，**不拦截投稿**。
+- `POST /events/song/announcement/ack/`：登录 + 点歌资格（在校生 / 教师）；幂等，返回 `{"acknowledged": true}`。确认只做留痕，**不拦截投稿**。
 - 公告正文由服务端提取：PDF 用 pypdf、`.docx` 用 docx2txt；旧版 `.doc` 与提取失败不拒绝上传，`extract_note` 写明原因，学生仍可下载原文件。
 
 ### `POST /events/song/profile/`
 
-**认证**：登录 + 点歌学生。JSON：
+**认证**：登录 + 点歌资格（在校生 / 教师）。JSON：
 
 ```json
-{"real_name": "张三", "grade_key": "g1", "class_name": "1班"}
+{"grade_key": "g1", "class_name": "1班"}
 ```
 
-登记成功后该学期**班级锁定**（下学期自动解锁）；重复提交会返回 400「班级已在首次登记时锁定，下学期才会自动解锁」。响应含 `student`（含 `class_locked`）与最新 `me` 配额。
+**姓名不在请求里**：`real_name` 一律取账户实名（`AccountIdentity.real_name`），服务端不接受客户端传入；账户没有真实姓名时返回 400「账户无对应真实姓名，请先在个人资料中补填」，不会回退成登录名。登记成功后该学期**班级锁定**（下学期自动解锁）；重复提交会返回 400「班级已在首次登记时锁定，下学期才会自动解锁」。响应含 `student`（含 `class_locked`）与最新 `me` 配额。
 
 ### `POST /events/song/submissions/`
 
-**认证**：登录 + 点歌学生。JSON：
+**认证**：登录 + 点歌资格（在校生 / 教师）。JSON：
 
 ```json
 {"title": "歌名", "artist": "演唱者", "url": "https://music.163.com/song?id=…"}
@@ -141,7 +142,7 @@
 
 ### 链接预览 `POST /events/song/metadata/`
 
-**认证**：登录 + 点歌学生；60 次/时。请求 `{"url": "…"}`，返回：
+**认证**：登录 + 点歌资格（在校生 / 教师）；60 次/时。请求 `{"url": "…"}`，返回：
 
 ```json
 {
@@ -175,7 +176,7 @@
 
 ### 配置 `GET / PUT /events/song/admin/config/`
 
-`GET` 可带 `?season=<id>` 切换历史学期（缺省 = 进行中 / 最近一个学期），响应含 `season` / `announcement` / `writable` / `grades`（**含已停用**，供恢复）/ `rule` / `can_undo` / `ai`（`configured` / `enabled` / `model`）。`GET ?template=1` 返回**新建学期模板**：`rule` 为最近一个学期已保存的准入规则、`inherited_from` 指明来源学期，`previous_structure` 给出上一个学期的年级班级结构，供「复制上学期年级班级」按钮使用（**只复制名称与顺序，不带投稿 / 播放记录 / 停用状态**；纯前端填充表单，不另设接口）。
+`GET` 可带 `?season=<id>` 切换历史学期（缺省 = 进行中 / 最近一个学期），响应含 `season` / `announcement` / `writable` / `grades`（**含已停用**，供恢复）/ `rule` / `can_undo` / `ai`（`configured` / `enabled` / `model`）。`GET ?template=1` 返回**新建学期模板**：`rule` 为最近一个学期已保存的准入规则、`inherited_from` 指明来源学期，`previous_structure` 给出上一个学期的年级班级结构，供「复制上学期年级班级」按钮使用（**只复制勾选范围**——名称与顺序来自该结构，不带投稿 / 播放记录 / 停用状态；纯前端填充表单，不另设接口）。
 
 - 新建学期（`PUT` 创建）**自动继承上一学期的准入规则**，年级 / 班级不继承——需要沿用结构时用上面的复制按钮。
 
@@ -193,7 +194,7 @@
 ```
 
 - `run_weekdays`：跑操日，ISO 1–7，不能重复；`status` 为 `active` 时会把其他 active 学期归档（唯一约束）。
-- `grades` 至少一个；`key` 唯一；同年级班级名不能重复。`classes` 是字符串数组。年级 / 班级带 `active` 标记：停用的不再出现在学生端，历史记录保留（可在管理端恢复）。
+- `grades` 至少一个；`key` 唯一；同年级班级名不能重复。`classes` 是字符串数组。年级 / 班级带 `active` 标记：停用的不再出现在点歌端，历史记录保留（可在管理端恢复）。管理页 2026-12 起用勾选矩阵（高中各 1～8 班、初中六～九年级各 1～9 班）生成这份配置，手工构造请求仍按本接口的旧形状提交。
 - `blocked_languages`：禁用**歌词语言**（`ja` / `ko` / `en` / `other`）；选 `other` 时把具体语种写在 `blocked_language_other`（空格分隔，如「法语 德语」）。2026-12 起取代旧的「禁播地区」——限制的是歌词语言，不看歌手国籍。
 - 保存前自动写快照；`POST /events/song/admin/config/undo/` 撤销**上一次**保存（学期信息、年级班级的启用状态、准入规则一起回滚；不删除现有年级 / 班级）。
 
@@ -211,14 +212,14 @@
 
 ### AI 配置 `GET / PUT /events/song/admin/ai/`
 
-全局单例；`GET` 只回配置与 `api_key_set`，**`api_key` 永不回显**。`PUT` 字段：`enabled` / `base_url` / `api_key`（留空 = 保持原值）/ `model` / `extra_headers`（字符串键值对）/ `timeout_seconds`（5–120）/ `temperature`（0–2，步进 0.1）/ `prompt_prefix`（≤4000 字）。`enabled` 关闭或缺少 Base URL / 模型时，投稿直接转人工。保存前自动写快照，`POST /events/song/admin/ai/undo/` 撤销上一次保存（快照不保存明文 Key，撤销不会还原 `api_key`）。
+全局单例；`GET` 只回配置与 `api_key_set`，**`api_key` 永不回显**。`PUT` 字段：`enabled` / `base_url` / `api_key`（留空 = 保持原值）/ `model` / `extra_headers`（字符串键值对）/ `timeout_seconds`（5–120）/ `temperature`（0–2，步进 0.1）/ `prompt_prefix`（≤4000 字）。管理页的模型 ID **从服务商 `/models` 列表下拉选择**（打开页面用已保存的连接参数自动拉一次；列表拉取失败才显示手填入口，保存时不允许空模型）；`enabled` 关闭或缺少 Base URL / 模型时，投稿直接转人工。保存前自动写快照，`POST /events/song/admin/ai/undo/` 撤销上一次保存（快照不保存明文 Key，撤销不会还原 `api_key`）。
 
 ### AI 测试 `POST /events/song/admin/ai/test/` / 模型清单 `POST /events/song/admin/ai/models/`
 
 两者都接受与 `PUT` 同名的**草稿参数**（不落库），用于管理员填完还没保存时先验证：
 
 - `test` 返回 `{ok, latency_ms, model, reply}` 或 `{ok: false, error}`（HTTP 200，按 `ok` 展示；不回显 API Key）。限 20 次/时。
-- `models` 代理服务商 `POST {base_url}/models`，只回 `{ok: true, models: ["…"]}` 或 `{ok: false, error}`；不内置写死清单。限 30 次/时。
+- `models` 代理服务商 `POST {base_url}/models`，只回 `{ok: true, models: ["…"]}` 或 `{ok: false, error}`；不内置写死清单，前端用它填下拉框（拉取失败才允许手填）。限 30 次/时。
 
 ### 审核
 
@@ -250,7 +251,7 @@
 
 ### 投稿检索与审计
 
-- `GET /events/song/admin/submissions/`：查询参数 `status` / `grade`（年级键）/ `klass`（班级名）/ `q`（歌名 / 歌手 / 学生姓名 / 用户名）/ `page` / `page_size`（10–100，默认 30）。返回 `{season, total, page, page_size, results}`，每条含学生信息与 `metadata` 快照。
+- `GET /events/song/admin/submissions/`：查询参数 `status` / `grade`（年级键）/ `klass`（班级名）/ `q`（歌名 / 歌手 / 投稿人姓名 / 用户名）/ `page` / `page_size`（10–100，默认 30）。返回 `{season, total, page, page_size, results}`，每条含学生信息与 `metadata` 快照。
 - `GET /events/song/admin/audit/`：查询参数 `action` / `page` / `page_size`（默认 50）。返回 `{season, total, page, page_size, results}`；动作标签覆盖 AI 初审 / 转人工 / 人工通过 / 驳回 / 复核 / 撤销审核 / 撤回 / 恢复撤回 / 播放 / 撤销播放 / 失效 / 撤销失效 / 停跑 / 恢复播放 / 重抽 / 撤销重抽 / 学期启停与取消归档 / 公告上传 / 配置保存与撤销 / AI 测试 / 资料更正 / 退还次数 / 两种导出。
 
 ### 管理端兜底（误操作补偿）
@@ -259,7 +260,7 @@
 
 | 接口 | 权限 | 行为 |
 |---|---|---|
-| `POST /events/song/admin/students/{pk}/profile/` | `manage_songrequest` | 更正姓名 / 年级 / 班级（年级与班级须一起提交）；`{"unlock": true}` 解锁让本人重新登记 |
+| `POST /events/song/admin/students/{pk}/profile/` | `manage_songrequest` | 更正点歌档案姓名 / 年级 / 班级（年级与班级须一起提交，不改账户实名）；`{"unlock": true}` 解锁让本人重新登记 |
 | `POST /events/song/admin/students/{pk}/refund/` | `manage_songrequest` | 退还 1 次提交次数：学期累计次数 -1；若最近一次提交就在今天，当日次数也 -1（均不低于 0）。学生收到站内通知 |
 | `POST /events/song/admin/submissions/{pk}/restore/` | `manage_songrequest` | 恢复学生已撤回的投稿：回待播池 / 待人工审核，**不恢复原排期**；与「同时 1 首」冲突时 400 |
 

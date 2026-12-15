@@ -42,6 +42,7 @@
 | `reviews.handle_report` | 可处理举报案 |
 | `accounts.can_review_identity` | 可审核身份认证 |
 | `accounts.manage_validity` | 可管理账号 / 认证有效期（对下位用户延 / 缩） |
+| `accounts.manage_identity` | 可更正用户身份（仅下位账号；原因必填并通知本人；超管不受层级限制） |
 | `messaging.manage_comment_thread` | 评论区协管 |
 | `messaging.manage_announcement` | 管理横幅公告 |
 | `announcements.manage_announcements` | 发布 / 管理全站弹窗公告（含已读统计） |
