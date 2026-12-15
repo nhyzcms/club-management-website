@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { songApi, type SongAIConfig, type SongSubmission } from "../api/song";
 import AITab from "../components/song/admin/AITab";
+import SubmissionsTab from "../components/song/admin/SubmissionsTab";
 import SongRejectModal from "../components/song/SongRejectModal";
 
 function aiConfig(overrides: Partial<SongAIConfig> = {}): SongAIConfig {
@@ -154,5 +155,46 @@ describe("审核不通过弹窗", () => {
     );
     expect(screen.getByText(/教师审核：不适合校园播放/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "申请人工复核" })).toBeNull();
+  });
+});
+
+describe("投稿检索撤销审核", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("仅在 can_undo_review 的投稿上显示撤销审核并调用接口", async () => {
+    vi.spyOn(songApi, "submissions").mockResolvedValue({
+      season: null,
+      total: 2,
+      page: 1,
+      page_size: 30,
+      results: [
+        submission({
+          id: 11, status: "approved", status_label: "待播放", can_undo_review: true,
+        }),
+        submission({
+          id: 12, status: "scheduled", status_label: "已排期", can_undo_review: false,
+        }),
+      ],
+    });
+    const undo = vi.spyOn(songApi, "undoReview").mockResolvedValue({} as never);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const onError = vi.fn();
+    const onNotice = vi.fn();
+    render(
+      <SubmissionsTab
+        seasonId={1}
+        grades={[]}
+        onError={onError}
+        onNotice={onNotice}
+      />,
+    );
+
+    const buttons = await screen.findAllByRole("button", { name: "撤销审核" });
+    expect(buttons).toHaveLength(1);
+    onError.mockClear();
+    fireEvent.click(buttons[0]);
+    await waitFor(() => expect(undo).toHaveBeenCalledWith(11));
+    expect(onNotice).toHaveBeenCalledWith("已撤销审核，投稿回到待人工审核。");
+    expect(onError.mock.calls.every(([message]) => message === "")).toBe(true);
   });
 });

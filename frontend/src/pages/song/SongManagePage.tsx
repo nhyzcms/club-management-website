@@ -83,6 +83,7 @@ interface InactiveGrade {
   key: string;
   label: string;
   classes: ClassDraft[];
+  inactiveClasses: ClassDraft[];
 }
 
 interface SeasonDraft {
@@ -186,14 +187,34 @@ export default function SongManagePage() {
   const [season, setSeason] = useState<SeasonDraft>(EMPTY_SEASON);
   const [grades, setGrades] = useState<GradeDraft[]>([]);
   const [inactiveGrades, setInactiveGrades] = useState<InactiveGrade[]>([]);
-  /** 本学期已知年级（含已停用）：用于勾选恢复时取回原 id，避免建重复行。 */
+  /** 本次编辑中刚取消勾选的年级草稿：重新勾选时按当前勾选状态恢复（不复活停用班级）。 */
+  const [closedGrades, setClosedGrades] = useState<Record<string, GradeDraft>>({});
+  /** 本学期已知年级（含已停用）：用于勾选恢复时取回原 id，并区分启用 / 停用班级。 */
   const knownGrades = useMemo(() => {
-    const map = new Map<string, { label: string; classes: { id?: number; name: string }[] }>();
-    inactiveGrades.forEach((grade) => {
-      map.set(grade.key, { label: grade.label, classes: grade.classes });
-    });
+    const map = new Map<string, {
+      label: string;
+      classes: ClassDraft[];
+      inactiveClasses: ClassDraft[];
+    }>();
     (config?.grades || []).forEach((grade) => {
-      map.set(grade.key, { label: grade.label, classes: grade.classes });
+      map.set(grade.key, {
+        label: grade.label,
+        classes: grade.classes
+          .filter((klass) => klass.active !== false)
+          .map((klass) => ({ id: klass.id, name: klass.name })),
+        inactiveClasses: grade.classes
+          .filter((klass) => klass.active === false)
+          .map((klass) => ({ id: klass.id, name: klass.name })),
+      });
+    });
+    inactiveGrades.forEach((grade) => {
+      if (!map.has(grade.key)) {
+        map.set(grade.key, {
+          label: grade.label,
+          classes: grade.classes,
+          inactiveClasses: grade.inactiveClasses,
+        });
+      }
     });
     return map;
   }, [config, inactiveGrades]);
@@ -223,7 +244,9 @@ export default function SongManagePage() {
     const names = new Set<string>();
     for (let index = 1; index <= standardCount; index += 1) names.add(`${index}班`);
     grades.find((grade) => grade.key === key)?.classes.forEach((klass) => names.add(klass.name));
-    knownGrades.get(key)?.classes.forEach((klass) => names.add(klass.name));
+    const known = knownGrades.get(key);
+    known?.classes.forEach((klass) => names.add(klass.name));
+    known?.inactiveClasses.forEach((klass) => names.add(klass.name));
     return [...names].sort(classSort);
   }
 
@@ -237,15 +260,49 @@ export default function SongManagePage() {
   function toggleGrade(key: string, label: string, enabled: boolean) {
     if (!enabled) {
       // 取消勾选 = 停用（保存时后端置 active=False，历史投稿与排期保留）。
+      // 记住当前勾选结果，重新勾选时按它恢复，避免把已单独停用的班级重新启用。
+      const current = grades.find((grade) => grade.key === key);
+      if (current) {
+        setClosedGrades((prev) => ({
+          ...prev,
+          [key]: {
+            ...current,
+            classes: current.classes.map((klass) => ({ ...klass })),
+            inactiveClasses: current.inactiveClasses.map((klass) => ({ ...klass })),
+          },
+        }));
+      }
       setGrades((prev) => prev.filter((grade) => grade.key !== key));
+      return;
+    }
+    const closed = closedGrades[key];
+    if (closed) {
+      setClosedGrades((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setGrades((prev) => (prev.some((grade) => grade.key === key) ? prev : [
+        ...prev,
+        {
+          ...closed,
+          label,
+          classes: closed.classes.map((klass) => ({ ...klass })),
+          inactiveClasses: closed.inactiveClasses.map((klass) => ({ ...klass })),
+        },
+      ]));
       return;
     }
     const known = knownGrades.get(key);
     setGrades((prev) => (prev.some((grade) => grade.key === key) ? prev : [
       ...prev,
-      // 重新勾选时把该年级已知的班级一并带回来（沿用原 id），避免「一取消全停用」。
-      { key, label, classes: (known?.classes || []).map((klass) => ({ ...klass })),
-        inactiveClasses: [] },
+      // 重新勾选只恢复此前处于启用状态的班级；单独停用的班级保持停用。
+      {
+        key,
+        label,
+        classes: (known?.classes || []).map((klass) => ({ ...klass })),
+        inactiveClasses: (known?.inactiveClasses || []).map((klass) => ({ ...klass })),
+      },
     ]));
   }
 
@@ -279,6 +336,7 @@ export default function SongManagePage() {
 
   const applyConfig = useCallback((data: SongConfig) => {
     setConfig(data);
+    setClosedGrades({});
     if (data.season) {
       setSeason({
         id: data.season.id, name: data.season.name, start_date: data.season.start_date,
@@ -304,7 +362,12 @@ export default function SongManagePage() {
       id: g.id,
       key: g.key,
       label: g.label,
-      classes: g.classes.map((c) => ({ id: c.id, name: c.name })),
+      classes: g.classes
+        .filter((c) => c.active !== false)
+        .map((c) => ({ id: c.id, name: c.name })),
+      inactiveClasses: g.classes
+        .filter((c) => c.active === false)
+        .map((c) => ({ id: c.id, name: c.name })),
     })));
     setInheritedFrom(data.inherited_from ?? null);
     if (data.rule) {
@@ -637,6 +700,7 @@ export default function SongManagePage() {
       inactiveClasses: [],
     })));
     setInactiveGrades([]);
+    setClosedGrades({});
     setNotice(`已复制《${structure.season.name}》的年级班级结构。`);
   }
 

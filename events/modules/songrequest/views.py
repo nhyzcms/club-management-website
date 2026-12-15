@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import io
 import mimetypes
-from datetime import datetime, timedelta
+from datetime import timedelta
 from urllib.parse import quote
 
 from django.core.cache import cache
@@ -51,7 +51,7 @@ from .models import (
 )
 from .links import LinkError, parse_song_url
 from .permissions import CanBroadcastSong, CanManageSong, CanReviewSong
-from .timeutils import song_today
+from .timeutils import SONG_TZ, song_today
 from .rules import rule_summary
 from .serializers import (
     AIConfigInput,
@@ -397,7 +397,7 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
         "status": sub.status,
         "status_label": sub.get_status_display(),  # type: ignore[attr-defined]
         "ai_comment": sub.ai_comment,
-        "review_note": sub.review_note,
+        "review_note": lifecycle.visible_review_note(sub),
         "created_at": sub.created_at.isoformat(),
         "updated_at": sub.updated_at.isoformat(),
         "played_at": sub.played_at.isoformat() if sub.played_at else None,
@@ -433,10 +433,7 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
                 for marker in ("AI 初审暂不可用", "AI 初审超时", "AI 初审异常", "未启用")
             )
         )
-        data["can_undo_review"] = sub.status in (
-            SongSubmission.STATUS_APPROVED,
-            SongSubmission.STATUS_REJECTED,
-        )
+        data["can_undo_review"] = lifecycle.can_undo_review(sub)
         data["can_restore"] = sub.status == SongSubmission.STATUS_WITHDRAWN
     return data
 
@@ -453,7 +450,7 @@ def _draw_payload(draw: SongDraw, *, public: bool = False) -> dict:
         "status": draw.status,
         "status_label": draw.get_status_display(),  # type: ignore[attr-defined]
         "deferred_from": draw.deferred_from.isoformat() if draw.deferred_from else None,
-        "note": draw.note,
+        "note": lifecycle.visible_draw_note(draw),
         "undo_action": (
             "" if draw.status == SongDraw.STATUS_PLAYED
             else (draw.undo_state or {}).get("action", "")
@@ -1891,7 +1888,7 @@ class AdminAISubmissionRetryView(APIView):
 def _admin_submission_queryset(request, season):
     """管理端投稿检索：状态 / 年级键 / 班级名 / 关键词（歌名、歌手、学生）。"""
     qs = SongSubmission.objects.filter(season=season).select_related(
-        "student__grade", "student__klass", "student__user", "reviewed_by",
+        "season", "student__grade", "student__klass", "student__user", "reviewed_by",
     )
     status_filter = request.query_params.get("status")
     if status_filter and status_filter in dict(SongSubmission.STATUS_CHOICES):
@@ -2164,6 +2161,13 @@ def _styled_sheet(workbook, title: str, columns: list[str], rows: list[list]):
     return sheet
 
 
+def _export_local_time(value) -> str:
+    """导出文件里的时间统一用学校本地时区（Asia/Shanghai），与界面一致。"""
+    if not value:
+        return ""
+    return timezone.localtime(value, SONG_TZ).strftime("%Y-%m-%d %H:%M")
+
+
 class AdminExportSubmissionsView(APIView):
     permission_classes = [CanManageSong]
 
@@ -2181,7 +2185,7 @@ class AdminExportSubmissionsView(APIView):
         for sub in rows:
             student = sub.student
             data.append([
-                sub.created_at.strftime("%Y-%m-%d %H:%M") if sub.created_at else "",
+                _export_local_time(sub.created_at),
                 student.grade.label if student.grade_id else "",
                 student.klass.name if student.klass_id else "",
                 student.real_name,
@@ -2191,11 +2195,11 @@ class AdminExportSubmissionsView(APIView):
                 sub.url,
                 sub.get_status_display(),  # type: ignore[attr-defined]
                 sub.ai_comment,
-                sub.review_note,
+                lifecycle.visible_review_note(sub),
                 (sub.reviewed_by.get_full_name() or sub.reviewed_by.username)
                 if sub.reviewed_by_id else "",
-                sub.reviewed_at.strftime("%Y-%m-%d %H:%M") if sub.reviewed_at else "",
-                sub.played_at.strftime("%Y-%m-%d %H:%M") if sub.played_at else "",
+                _export_local_time(sub.reviewed_at),
+                _export_local_time(sub.played_at),
                 "通过" if (sub.meta_snapshot or {}).get("status") == "matched" else "",
             ])
         workbook = Workbook()
@@ -2205,7 +2209,7 @@ class AdminExportSubmissionsView(APIView):
             target_type="season", target_id=season.pk,
             detail={"count": len(data), "status": request.query_params.get("status", "")},
         )
-        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        stamp = timezone.localtime(timezone.now(), SONG_TZ).strftime("%Y%m%d-%H%M")
         return _xlsx_response(workbook, f"song-submissions-{stamp}.xlsx")
 
 
@@ -2257,7 +2261,7 @@ class AdminExportScheduleView(APIView):
                 sub.student.real_name if sub else "",
                 draw.get_status_display(),  # type: ignore[attr-defined]
                 draw.deferred_from.isoformat() if draw.deferred_from else "",
-                draw.note,
+                lifecycle.visible_draw_note(draw),
             ])
         workbook = Workbook()
         _styled_sheet(
@@ -2271,7 +2275,7 @@ class AdminExportScheduleView(APIView):
                 "count": len(data),
             },
         )
-        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        stamp = timezone.localtime(timezone.now(), SONG_TZ).strftime("%Y%m%d-%H%M")
         return _xlsx_response(
             workbook,
             f"song-schedule-{week.iso_year}-W{week.iso_week:02d}-{stamp}.xlsx",
