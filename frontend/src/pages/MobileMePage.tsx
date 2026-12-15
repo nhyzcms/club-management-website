@@ -92,6 +92,11 @@ export default function MobileMePage() {
    * - 登录设备 / 注销账号：个人资料页内已有。
    */
   const common: Entry[] = [
+    // 未认证用户：直达账号认证面板（/profile → /u/:id?tab=verification），
+    // 注册后 / 宽限期内都能从「我的」一步到达。
+    ...(user && !isVerified
+      ? [{ to: "/profile?tab=verification", label: "账号认证", hint: "完成认证后即可发帖 / 私信 / 申报" }]
+      : []),
     { to: "/m/notifications", label: "通知", badge: "notif" },
     { to: "/messages", label: "私信", badge: "dm" },
     { to: "/profile", label: "个人资料", hint: "资料 / 认证 / 登录设备 / 注销账号" },
