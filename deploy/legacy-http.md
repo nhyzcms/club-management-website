@@ -50,11 +50,21 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     }
 
-    # 老浏览器落地页：static/legacy/old-browser.html 的 collectstatic 产物。
+    # 老浏览器落地页：static/legacy/old-browser.html 的 collectstatic 产物（GBK/GB2312，
+    # 纯 HTML 属性/表格布局，不含 <style>）。
     # alias 指单个文件，gunicorn 挂了也能回；页面零外部请求，断网也能显示。
+    # 不要继承上面的 charset utf-8；IE3 不认 UTF-8，必须让响应头/meta 用 GB2312。
     location = /old-browser/ {
         alias /opt/club/staticfiles/legacy/old-browser.html;
         default_type text/html;
+        charset gb2312;
+    }
+    # 若 /old-browser/ 用 rewrite 落到静态路径，这个精确匹配也要保留 GB2312，
+    # 否则会继承 server 级的 charset utf-8，IE3 仍会乱码。
+    location = /static/legacy/old-browser.html {
+        alias /opt/club/staticfiles/legacy/old-browser.html;
+        default_type text/html;
+        charset gb2312;
     }
 
     # 这两段照抄现有 443 server 的静态/媒体配置（生产是 nginx alias，
@@ -136,14 +146,15 @@ Basic 在 HTTP 下是明文凭据，只用于测试，验完轮换密码。
 
 ```python
 LEGACY_HTTP_PRODUCTION_URL = "http://8.153.145.175/legacy/"
+LEGACY_HTTP_TEST_URL = "http://8.153.145.175:52604/legacy/"
 ```
 
 也可以用同名环境变量覆盖。legacy 只在 `request.is_secure()` 为 False 时用它替换
-「返回生产」；HTTPS 页面继续用 `PRODUCTION_URL`。
+「返回生产」和页脚测试入口；HTTPS 页面继续用 `PRODUCTION_URL` 与 `TEST_ENV_URL`。
 
-**测试入口没有明文配置项了**（2026-12 起，PR #460）：`TEST_ENV_URL` 固定
-`https://8.153.145.175:52603/legacy/`，明文页也照用。原因见下面 HSTS 第三条。
-`ALLOWED_HOSTS` 不用加新域名，Host 仍是 `8.153.145.175`。
+测试页脚按当前请求协议切换：HTTPS 页面给 `https://8.153.145.175:52603/legacy/`，
+明文页面给 `http://8.153.145.175:52604/legacy/`（可用 `LEGACY_HTTP_TEST_URL` 覆盖）。
+原因见下面 HSTS 第三条。`ALLOWED_HOSTS` 不用加新域名，Host 仍是 `8.153.145.175`。
 
 ## HSTS
 
@@ -153,8 +164,8 @@ LEGACY_HTTP_PRODUCTION_URL = "http://8.153.145.175/legacy/"
 - 访问过生产 HTTPS 的现代浏览器会把 `http://8.153.145.175/legacy/`
   升级到 HTTPS；因为 HTTPS legacy 保留，页面仍能打开。
 - 同一 IP 的 `http://8.153.145.175:52604/legacy/` 带同样的 HSTS，现代浏览器会把它
-  升级成 `https://…:52604`，而那个 vhost 只监听明文 → **400**。所以页面不再挂这个
-  链接（页脚一律给 52603）；IE6 不认 HSTS，手工访问 52604 仍然可用。
+  升级成 `https://…:52604`，而那个 vhost 只监听明文 → **400**。所以 HTTPS 页面的
+  页脚给 52603，明文页面才给 52604；IE6/7 不认 HSTS，明文入口对它们有效。
 
 ## 自检
 

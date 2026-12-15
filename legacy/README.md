@@ -166,10 +166,11 @@ legacy 因此要在页面上把「你在哪」说清楚，否则读者分不清�
 
 两个 HTTPS 地址写在 `views.py` 顶部（`PRODUCTION_URL` / `TEST_ENV_URL`），与
 `frontend/src/constants.ts` 是同一对值；`SiteEnvironmentTest` 会读那个文件比对字面值，
-改一边忘了另一边会当场失败。HTTP 页面**只**在 `_site_meta(request)` 里把「返回生产」换成
-`settings.LEGACY_HTTP_PRODUCTION_URL`（明文 80），否则 IE6 一点又跳回 HTTPS。
-**测试入口不跟明文走**：测试环境自 2026-12 起只有 HTTPS，而生产 IP 带 HSTS，
-`http://…:52604/` 会被浏览器升级成 `https://…:52604/`，那个 vhost 只监听明文 → 400。
+改一边忘了另一边会当场失败。HTTP 页面在 `_site_meta(request)` 里按协议切换入口：
+「返回生产」用 `settings.LEGACY_HTTP_PRODUCTION_URL`（明文 80），「测试环境」用
+`settings.LEGACY_HTTP_TEST_URL`（明文 52604 的 `/legacy/`）；HTTPS 页面则指向
+`TEST_ENV_URL` 对应测试站的 `/legacy/`。这样 IE6/7 从 HTTP 页面点两个入口都不会
+跳回 TLS；HSTS 只影响现代浏览器，它们不会进入明文页。
 横幅只能用 class——CSP 是 `style-src 'self'`，内联样式会被拦。
 
 ## 首页侧栏小工具（2026-12）
@@ -253,10 +254,9 @@ legacy 同时保留 HTTPS 和 HTTP 两条入口：
 | 生产 | `https://8.153.145.175/legacy/` | `http://8.153.145.175/legacy/` |
 | 测试 | `https://8.153.145.175:52603/legacy/` | `http://8.153.145.175:52604/legacy/` |
 
-**页脚只链接 HTTPS 那两列。** 生产 IP 带 HSTS，页面上的明文测试入口会被浏览器先升级成
-`https://…:52604/`，而 52604 只监听明文 vhost → 400（2026-12 线上实测；PR #460 把
-`TEST_ENV_URL` 改成 HTTPS 了，明文页的覆盖分支还留着）。测试的 HTTP 入口因此降级为
-**手工/IE6 直连入口**——IE6 不认 HSTS，照常能开。
+**页脚按当前页面协议链接对应列**：HTTPS 页链 HTTPS 列，HTTP 页链 HTTP 列
+（`LEGACY_HTTP_TEST_URL` 指向 52604 的 `/legacy/`）。生产 IP 的 HSTS 会把现代浏览器的
+明文入口升级成 `https://…:52604/`，但能进入明文页面的 IE6/7 不认 HSTS，明文入口对它们有效。
 
 HTTP 只给 legacy 只读页，不是整站明文；测试的 `/legacy/` 仍走 Basic（页面、
 legacy CSS、图片都要求同一组测试账号），只是传输换成明文。nginx、防火墙和
@@ -266,8 +266,10 @@ HSTS 注意事项见 [`deploy/legacy-http.md`](../deploy/legacy-http.md)。
 TLS 1.0），所以「在 HTTPS 页面里给旧浏览器提示再跳 legacy」对它们等于不存在——
 `frontend/template.html` 里那段 `#legacy-notice` 只服务 IE9–11 / 老 Firefox。IE6 能到的只有
 明文 80，因此 80 上：老 UA（`MSIE [2-8]`、`Trident/[4-7]`、`Opera/[89]`、`Firefox/3`）
-`302 /old-browser/`，落地页 `static/legacy/old-browser.html`（HTML 4.01、样式内联、零外部
-请求）给说明和「进入精简版」按钮；其余 UA 保持 301 到 HTTPS；`/legacy/` 与
+`302 /old-browser/`，落地页 `static/legacy/old-browser.html`（HTML 4.01、GB2312/GBK
+编码、纯 HTML 属性与表格布局、零外部请求、不含 `<style>`）给说明和「进入精简版」按钮；
+IE3 不认 UTF-8，统一用 GBK 输出；IE4/IE5 不认 `margin:auto`，用 `<center>` + 620px 表格居中；
+IE3 解析 `<style>` 不完整，不能依赖无单位 `line-height`；其余 UA 保持 301 到 HTTPS；`/legacy/` 与
 `/static/legacy/` 用 `^~` 先命中，老浏览器不会在去 legacy 的路上被拦回来。分流响应带
 `Vary: User-Agent`，否则 301 会被缓存给所有 UA。nginx 片段见
 [`deploy/legacy-http.md`](../deploy/legacy-http.md)。
