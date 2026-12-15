@@ -12,10 +12,10 @@
     {% for item in items %}
     <div class="news-item{% if forloop.last %} last{% endif %}">
       <div class="thumb">
-        {% if item.thumb_crop %}<a href="{% url 'legacy:tutorial_detail' item.id %}"><img src="{{ item.thumb_crop }}" alt="{{ item.title }}"{% if item.thumb_dim %} width="{{ item.thumb_dim.0 }}" height="{{ item.thumb_dim.1 }}"{% endif %}></a>
-        {% elif item.cover_src %}<a href="{% url 'legacy:tutorial_detail' item.id %}"><picture><source type="{{ item.cover_mime }}" srcset="{{ item.cover_src }}"><img src="{{ item.cover }}" alt="{{ item.title }}"{% if item.cover_dim %} width="{{ item.cover_dim.0 }}" height="{{ item.cover_dim.1 }}"{% endif %}></picture></a>
-        {% elif item.cover %}<a href="{% url 'legacy:tutorial_detail' item.id %}"><img src="{{ item.cover }}" alt="{{ item.title }}"{% if item.cover_dim %} width="{{ item.cover_dim.0 }}" height="{{ item.cover_dim.1 }}"{% endif %}></a>
-        {% else %}<span class="ph-img">{{ item.cover_note|default:item.type }}</span>{% endif %}
+        {% if item.thumb_crop %}<a href="{% url 'legacy:tutorial_detail' item.id %}"><img src="{{ item.thumb_crop }}" alt="{{ item.title }}"{% if is_ie3 %} width="220"{% elif item.thumb_dim %} width="{{ item.thumb_dim.0 }}" height="{{ item.thumb_dim.1 }}"{% endif %}></a>
+        {% elif item.cover_src %}<a href="{% url 'legacy:tutorial_detail' item.id %}"><picture><source type="{{ item.cover_mime }}" srcset="{{ item.cover_src }}"><img src="{{ item.cover }}" alt="{{ item.title }}"{% if is_ie3 %} width="220"{% elif item.cover_dim %} width="{{ item.cover_dim.0 }}" height="{{ item.cover_dim.1 }}"{% endif %}></picture></a>
+        {% elif item.cover %}<a href="{% url 'legacy:tutorial_detail' item.id %}"><img src="{{ item.cover }}" alt="{{ item.title }}"{% if is_ie3 %} width="220"{% elif item.cover_dim %} width="{{ item.cover_dim.0 }}" height="{{ item.cover_dim.1 }}"{% endif %}></a>
+        {% else %}{% if is_ie3 %}<table width="220" height="140" cellpadding="0" cellspacing="0" border="0" bgcolor="#eef2f7"><tr><td align="center" valign="middle"><span class="phnote">{{ item.cover_note|default:item.type }}</span></td></tr></table>{% else %}<span class="ph-img">{{ item.cover_note|default:item.type }}</span>{% endif %}{% endif %}
       </div>
       <div class="news-item-body">
         <div class="meta"><span class="date">{{ item.date|date:"Y.m.d" }}</span> · <span class="badge">{{ item.type }}</span>{% if item.uploader %} · <span>{{ item.uploader }}</span>{% endif %}</div>

@@ -49,6 +49,8 @@ def tearDownModule():
 
 IE8_UA = "Mozilla/4.0 (compatible; MSIE 8.0; Windows NT 6.1; Trident/4.0)"
 IE6_UA = "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1; SV1)"
+IE4_UA = "Mozilla/4.0 (compatible; MSIE 4.01; Windows 95)"
+IE3_UA = "Mozilla/2.0 (compatible; MSIE 3.01; Windows 95)"
 
 
 class _AttrNameCollector(HTMLParser):
@@ -173,14 +175,14 @@ class HeaderTest(LegacyTestCase):
             self.assertEqual(response["Cache-Control"], "public, max-age=60")
 
     def test_ie_user_agent_gets_same_document(self):
-        # 服务端不按 UA 分流：旧浏览器拿到的是同一份 HTML，只靠 CSS 退化。
+        # IE6/IE8 仍不分支；只有 IE3/IE4 拿独立输出，但共享缓存必须按 UA 区分。
         ie8 = self.client.get("/legacy/", headers={"user-agent": IE8_UA})
         ie6 = self.client.get("/legacy/", headers={"user-agent": IE6_UA})
         modern = self.client.get("/legacy/")
         self.assertEqual(ie8.content, modern.content)
         self.assertEqual(ie6.content, modern.content)
-        # 不分流就不该对 UA 分缓存：Vary 里不能出现 User-Agent。
-        self.assertNotIn("user-agent", (ie8.headers.get("Vary") or "").lower())
+        self.assertIn("user-agent", (ie8.headers.get("Vary") or "").lower())
+        self.assertIn("user-agent", (modern.headers.get("Vary") or "").lower())
         # 也不该依赖 Cookie：整段豁免账号中间件后，共享缓存才可能命中。
         self.assertNotIn("cookie", (ie8.headers.get("Vary") or "").lower())
         self.assertNotIn("Set-Cookie", ie8.headers)
@@ -190,6 +192,217 @@ class HeaderTest(LegacyTestCase):
         self.assertNotIn("<script", body.lower())
         self.assertNotIn("javascript:", body.lower())
         self.assertIn("/static/legacy/legacy.css", body)
+
+
+class IE4LayoutTest(LegacyTestCase):
+    """IE 4.01 / Win95 真机实测：需要独立降级样式 + 多类名压成单类。"""
+
+    def test_ie4_gets_degraded_stylesheet(self):
+        modern = self.client.get("/legacy/").content.decode()
+        response = self.client.get("/legacy/", headers={"user-agent": IE4_UA})
+        body = response.content.decode()
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("/static/legacy/legacy-ie4.css", body)
+        self.assertNotIn("/static/legacy/legacy.css", body)
+        self.assertIn("/static/legacy/legacy.css", modern)
+        self.assertNotIn("legacy-ie4.css", modern)
+        self.assertIn("user-agent", (response.headers.get("Vary") or "").lower())
+
+    def test_ie4_html_has_no_multi_class_attributes(self):
+        body = self.client.get("/legacy/", headers={"user-agent": IE4_UA}).content.decode()
+        self.assertIsNone(re.search(r'class="[^"]*\s[^"]*"', body))
+        self.assertIsNone(re.search(r"class='[^']*\s[^']*'", body))
+        self.assertIn('class="hero-link-primary"', body)
+        self.assertIn('class="hero-link-ghost"', body)
+        self.assertIn('</span>&#160;<span class="v">', body)
+
+    def test_ie4_variant_classes_are_collapsed(self):
+        from .views import _degrade_ie4_html
+
+        html = (
+            '<a class="btn btn-primary">a</a>'
+            '<span class="st st-open">b</span>'
+            '<a class="type-tab active">c</a>'
+            '<div class="news-item last">d</div>'
+            '<p class="notice notice-inline">e</p>'
+            '<div class="article article-plain">f</div>'
+        )
+        out = _degrade_ie4_html(html)
+        self.assertIn('class="btn-primary"', out)
+        self.assertIn('class="st-open"', out)
+        self.assertIn('class="type-tab-active"', out)
+        self.assertIn('class="news-item"', out)
+        self.assertIn('class="notice"', out)
+        self.assertIn('class="article"', out)
+        self.assertNotIn("btn btn-primary", out)
+
+    def test_ie4_drops_image_height_attributes(self):
+        from .views import _degrade_ie4_html
+
+        html = (
+            '<p><img src="/a.jpg" alt="x>y height=1" width="440" height="280"></p>'
+            '<img src="/b.jpg" width="960" height="480">'
+            '<img src="/c.jpg">'
+        )
+        out = _degrade_ie4_html(html)
+        imgs = re.findall(r"<img\b[^>]*>", out)
+        self.assertEqual(len(imgs), 3)
+        for tag in imgs:
+            self.assertNotIn('height="', tag)
+        self.assertIn('width="440"', imgs[0])
+        self.assertIn('alt="x&gt;y height=1"', imgs[0])
+        self.assertIn('width="960"', imgs[1])
+        self.assertIn('<img src="/c.jpg">', out)
+
+
+class LegacyIE4CssTest(TestCase):
+    """IE 4.01 真机能力已写成 probe4/probe5；这里把 CSS 边界钉在测试里。"""
+
+    CSS_PATH = Path(__file__).resolve().parent.parent / "static" / "legacy" / "legacy-ie4.css"
+
+    def setUp(self):
+        self.css = self.CSS_PATH.read_text(encoding="utf-8")
+        self.code = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+
+    def test_stylesheet_has_rules(self):
+        self.assertTrue(self.css.strip())
+        self.assertIn(".news-item", self.code)
+
+    def test_no_features_ie4_ignores(self):
+        flat = re.sub(r"\s+", "", self.code).lower()
+        for token in (
+            "float:", "position:", "inline-block", "@media",
+            "max-width", "min-width", "overflow", "zoom", "*html",
+            "margin-left:auto", "margin-right:auto", "display:inline",
+            "rgba(", "border-radius", "box-shadow", "opacity",
+            "display:flex", "display:grid", ":last-child", ":nth-child",
+        ):
+            self.assertNotIn(token, flat, "IE4 不认 %s，别写进 legacy-ie4.css" % token)
+
+    def test_selectors_are_single_class_or_element(self):
+        for selector in re.findall(r"([^{}]+)\{", self.code):
+            for part in selector.split(","):
+                part = part.strip()
+                if not part:
+                    continue
+                self.assertNotRegex(part, r"\.[\w-]+\.[\w-]+", part)
+                for char in (">", "+", ":", "[", "]"):
+                    self.assertNotIn(char, part, part)
+
+
+class IE3LayoutTest(LegacyTestCase):
+    """IE 3.01 / Win95 真机实测：GB2312 + 外部 IE3 样式表 + 单类名。"""
+
+    def test_ie3_gets_gb2312_degraded_stylesheet(self):
+        modern = self.client.get("/legacy/").content.decode()
+        response = self.client.get("/legacy/", headers={"user-agent": IE3_UA})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("charset=gb2312", response.headers["Content-Type"])
+        self.assertIn("user-agent", (response.headers.get("Vary") or "").lower())
+        body = response.content.decode("gbk")
+        self.assertIn("/static/legacy/legacy-ie3.css", body)
+        self.assertNotIn("/static/legacy/legacy-ie4.css", body)
+        self.assertNotIn("/static/legacy/legacy.css", body)
+        self.assertIn("charset=gb2312", body)
+        self.assertNotIn("legacy-ie3.css", modern)
+        self.assertIn("/static/legacy/legacy.css", modern)
+
+    def test_ie3_html_has_no_multi_class_or_numeric_entities(self):
+        body = self.client.get("/legacy/", headers={"user-agent": IE3_UA}).content.decode("gbk")
+        self.assertIsNone(re.search(r'class="[^"]*\s[^"]*"', body))
+        self.assertIsNone(re.search(r'class="[^"]*-', body))
+        self.assertIsNone(re.search(r"&#", body))
+        self.assertIn("</span>&nbsp;<span class=\"v\">", body)
+        self.assertIn('border="0"', body)
+        self.assertIn("了解社团", body)
+
+    def test_ie3_html_uses_table_hero_buttons(self):
+        body = self.client.get("/legacy/", headers={"user-agent": IE3_UA}).content.decode("gbk")
+        self.assertIn('class="herolinkprimary"', body)
+        self.assertIn('class="herolinkghost"', body)
+        self.assertIn('bgcolor="#ffffff"', body)
+        self.assertIn('<table width="320"', body)
+
+    def test_ie3_replaces_unsupported_named_entities(self):
+        from .views import _degrade_ie3_html
+
+        out = _degrade_ie3_html("<p>&larr; 返回 &rsaquo; 关于</p>")
+        self.assertIn("&lt;- 返回 &gt; 关于", out)
+        self.assertNotIn("&larr;", out)
+        self.assertNotIn("&rsaquo;", out)
+
+    def test_ie3_normalizes_numeric_entities(self):
+        from .views import _degrade_ie3_html
+
+        out = _degrade_ie3_html(
+            '<p>It&#x27;s &#34;ok&#34; &#60;x&#62; &#8592; &#160;</p>'
+        )
+        self.assertNotIn("&#", out)
+        self.assertIn('It\'s &quot;ok&quot; &lt;x&gt; &lt;- &nbsp;', out)
+
+    def test_ie3_dividers_only_in_list_containers(self):
+        from .views import _degrade_ie3_html
+
+        prose = _degrade_ie3_html('<div class="prose"><ul><li>正文项</li></ul></div>')
+        self.assertNotIn("</li><hr", prose)
+        listing = _degrade_ie3_html('<ul class="newslist"><li>新闻项</li></ul>')
+        self.assertIn("</li><hr", listing)
+
+    def test_ie3_news_list_has_hr_dividers(self):
+        body = self.client.get("/legacy/news/", headers={"user-agent": IE3_UA}).content.decode("gbk")
+        self.assertIn('<hr size="1" noshade color="#d0d7e2">', body)
+
+    def test_ie3_variant_classes_are_collapsed(self):
+        from .views import _degrade_ie3_html
+
+        html = (
+            '<a class="btn btn-primary">a</a>'
+            '<span class="st st-open">b</span>'
+            '<img src="/a.jpg" width="200" height="100">'
+        )
+        out = _degrade_ie3_html(html)
+        self.assertIn('class="btnprimary"', out)
+        self.assertIn('class="stopen"', out)
+        self.assertIn('width="200"', out)
+        self.assertNotIn("height=", out)
+        self.assertIn('border="0"', out)
+
+
+class LegacyIE3CssTest(TestCase):
+    """IE3 真机能力已写成 probe-ie3b；这里钉住 IE3 样式表的能力边界。"""
+
+    CSS_PATH = Path(__file__).resolve().parent.parent / "static" / "legacy" / "legacy-ie3.css"
+
+    def setUp(self):
+        self.css = self.CSS_PATH.read_text(encoding="utf-8")
+        self.code = re.sub(r"/\*.*?\*/", "", self.css, flags=re.S)
+
+    def test_stylesheet_has_rules(self):
+        self.assertTrue(self.css.strip())
+        self.assertIn(".topbar", self.code)
+        self.assertIn("background:", self.code)
+
+    def test_no_properties_ie3_ignores(self):
+        flat = re.sub(r"\s+", "", self.code).lower()
+        for token in (
+            "border:", "width:", "height:", "display:", "float:", "position:",
+            "background-color", "background-image", "max-width", "min-width",
+            "overflow", "line-height", "font-family", "@media", "@import",
+            "margin-left:auto", "margin-right:auto", "rgba(", ":hover",
+            "*html",
+        ):
+            self.assertNotIn(token, flat, "IE3 不认 %s，别写进 legacy-ie3.css" % token)
+
+    def test_selectors_are_ie3_compatible(self):
+        for selector in re.findall(r"([^{}]+)\{", self.code):
+            for part in selector.split(","):
+                part = part.strip()
+                if not part:
+                    continue
+                self.assertNotRegex(part, r"\.[\w-]+\.[\w-]+", part)
+                self.assertNotIn("-", part, part)
+                for char in (">", "+", ":", "[", "]"):
+                    self.assertNotIn(char, part, part)
 
 
 class SanitizeTest(TestCase):
@@ -468,6 +681,42 @@ class ImageBoxTest(TestCase):
         self.assertEqual(box["url"], "")
         self.assertEqual(box["fallback"], "")
         self.assertEqual(box["note"], "")
+
+
+class IE3ImageFallbackTest(TestCase):
+    """IE3 不能显示 PNG / BMP：IE3 页面把正文里这类图转成 JPEG 兜底。"""
+
+    def setUp(self):
+        self.tmp = Path(settings.BASE_DIR) / ".tmp-legacy-ie3-img"
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.media = self.tmp / "media"
+        (self.media / "news").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.overridden = override_settings(MEDIA_ROOT=self.media, DATA_DIR=self.tmp)
+        self.overridden.enable()
+        self.addCleanup(self.overridden.disable)
+        Image.new("RGB", (200, 100), (20, 90, 160)).save(
+            self.media / "news" / "small.png", "PNG"
+        )
+
+    def test_ie3_gets_picture_with_jpeg_fallback(self):
+        body, _external, _unsupported = sanitize_legacy_html(
+            '<p><img src="/media/news/small.png" alt="图"></p>',
+            ["testserver"],
+            ie3=True,
+        )
+        self.assertIn("<picture>", body)
+        self.assertIn("/legacy/img/", body)
+        self.assertIn('width="200"', body)
+        self.assertIn('height="100"', body)
+
+    def test_modern_browser_keeps_png_directly(self):
+        body, _external, _unsupported = sanitize_legacy_html(
+            '<p><img src="/media/news/small.png" alt="图"></p>',
+            ["testserver"],
+        )
+        self.assertNotIn("<picture>", body)
+        self.assertIn('src="/media/news/small.png"', body)
 
 
 class ImageFormatSniffTest(TestCase):
@@ -2274,6 +2523,3 @@ class IntrinsicSizeTest(TestCase):
         self.assertRegex(body, r'src="/legacy/img/[0-9a-f]{40}\.jpg\?[^"]*"')
         # 现代浏览器宽屏仍能取到原图（srcset 指回原路径 + 原始宽）。
         self.assertIn('srcset="/media/news/wide.jpg 1600w"', body)
-
-
-

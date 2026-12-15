@@ -12,11 +12,11 @@
     <div class="tutorial-main">
       <div class="media-box">
         {% if card.cover_src %}
-        <picture><source type="{{ card.cover_mime }}" srcset="{{ card.cover_src }}"><img src="{{ card.cover }}" alt="{{ card.title }}"{% if card.cover_dim %} width="{{ card.cover_dim.0 }}" height="{{ card.cover_dim.1 }}"{% endif %}></picture>
+        <picture><source type="{{ card.cover_mime }}" srcset="{{ card.cover_src }}"><img src="{{ card.cover }}" alt="{{ card.title }}"{% if is_ie3 %} width="640"{% elif card.cover_dim %} width="{{ card.cover_dim.0 }}" height="{{ card.cover_dim.1 }}"{% endif %}></picture>
         {% elif card.cover %}
-        <img src="{{ card.cover }}" alt="{{ card.title }}"{% if card.cover_dim %} width="{{ card.cover_dim.0 }}" height="{{ card.cover_dim.1 }}"{% endif %}>
+        <img src="{{ card.cover }}" alt="{{ card.title }}"{% if is_ie3 %} width="640"{% elif card.cover_dim %} width="{{ card.cover_dim.0 }}" height="{{ card.cover_dim.1 }}"{% endif %}>
         {% elif card.cover_note %}
-        <span class="ph-note">{{ card.cover_note }}</span>
+        {% if is_ie3 %}<table width="640" height="360" cellpadding="0" cellspacing="0" border="0" bgcolor="#eef2f7"><tr><td align="center" valign="middle"><span class="phnote">{{ card.cover_note }}</span></td></tr></table>{% else %}<span class="ph-note">{{ card.cover_note }}</span>{% endif %}
         {% else %}
         <span class="media-ph">{% if card.type_key == "video" %}视频教程{% else %}文档教程{% endif %}</span>
         {% endif %}
@@ -27,7 +27,15 @@
       {% endif %}
 
       {% if card.file_url %}
+      {% if is_ie4 or is_ie3 %}
+      <table cellspacing="0" cellpadding="4" border="0">
+        <tr>
+          <td align="center" valign="middle" bgcolor="#ffffff"><a class="tutorial-file-link" href="{{ card.file_url }}">打开 / 下载原件（{{ card.file_size }}）</a></td>
+        </tr>
+      </table>
+      {% else %}
       <p class="media-actions"><a class="btn btn-primary" href="{{ card.file_url }}">打开 / 下载原件（{{ card.file_size }}）</a></p>
+      {% endif %}
       <p class="media-note">文件名：{{ card.file_name }}</p>
       {% else %}
       <p class="media-note">原件暂不可用。</p>
