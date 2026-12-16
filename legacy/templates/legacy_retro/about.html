@@ -24,7 +24,7 @@
     <div class="prose" id="intro">{% if intro_html %}{{ intro_html|safe }}{% endif %}</div>
     {% for block in blocks %}
     <h2 id="block-{{ block.key }}">{{ block.title }}</h2>
-    {% if block.is_panorama %}<p class="small">校园全景图需要支持 WebGL 的浏览器，请用现代浏览器访问完整版查看。</p>{% else %}{{ block.html|safe }}{% endif %}
+    {% if block.is_panorama %}<p class="small">校园全景图需要支持 WebGL 的浏览器，请用现代浏览器访问完整版查看。</p>{% else %}<div class="prose">{{ block.html|safe }}</div>{% endif %}
     {% if block.doc %}<p class="small">附件：<a href="{{ block.doc.url }}">{{ block.doc.name }}</a>（{{ block.doc.size }}）</p>{% endif %}
     {% empty %}
     <p class="empty">该页面内容暂未填写。</p>

@@ -2065,6 +2065,20 @@ class SiteEnvironmentTest(TestCase):
         self.assertNotIn("* html .feature-body .badge", body)
         self.assertNotIn("* html .feature-body h2", body)
 
+    def test_about_uses_conditional_table_markup_for_old_ie(self):
+        bodies = []
+        for ua in (None, IE5_UA, IE6_UA):
+            headers = {} if ua is None else {"user-agent": ua}
+            response = self.client.get("/legacy/about/", headers=headers)
+            self.assertEqual(response.status_code, 200)
+            body = response.content.decode("utf-8")
+            bodies.append(body)
+            self.assertIn("<!--[if lt IE 7]><table width=\"100%\"", body)
+            self.assertIn('width="22%"', body)
+            self.assertIn("<!--[if lt IE 7]></td></tr></table><![endif]-->", body)
+        self.assertEqual(bodies[0], bodies[1])
+        self.assertEqual(bodies[0], bodies[2])
+
     @override_settings(SITE_ENV="test")
     def test_test_http_page_uses_http_production_entry(self):
         body = self._body(secure=False)
