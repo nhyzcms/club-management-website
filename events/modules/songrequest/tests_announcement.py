@@ -60,6 +60,11 @@ class AnnouncementUploadTests(AnnouncementFixture):
         payload = self.client.get(f"/events/song/admin/config/?season={self.season.pk}")
         self.assertEqual(payload.data["announcement"]["file_name"], "公告.docx")
 
+    def test_extracted_text_nul_bytes_are_stripped(self):
+        from . import announcements
+
+        self.assertEqual(announcements._clean_text("第一行\x00第二行"), "第一行第二行")
+
     def test_rejects_unsupported_extension(self):
         file = SimpleUploadedFile("公告.txt", b"text", content_type="text/plain")
         resp = self.client.post(
