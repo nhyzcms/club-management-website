@@ -1,4 +1,4 @@
-body { color: #1f2a36; font-size: 13px; }
+body { color: #1f2a36; font-weight: normal; }
 a { color: #0b63b4; }
 h1 { color: #052b56; font-size: 24px; font-weight: bold; }
 h2 { color: #052b56; font-size: 20px; font-weight: bold; }
@@ -7,34 +7,38 @@ h4 { color: #052b56; font-size: 15px; font-weight: bold; }
 h5 { color: #052b56; font-size: 14px; font-weight: bold; }
 .navlink { text-decoration: none; }
 .brandlink { color: #052b56; font-size: 24px; font-weight: bold; text-decoration: none; }
-.badge { color: #a9d1f5; font-size: 12px; }
-.herotitle { color: #ffffff; font-size: 34px; font-weight: bold; }
-.accent { color: #7cc4f5; font-size: 34px; font-weight: bold; }
-.herosub { color: #dbe9f7; font-size: 14px; }
+.badge { color: #a9d1f5; }
+.herotitle { color: #ffffff; font-size: 48px; font-weight: bold; }
+.accent { color: #7cc4f5; font-size: 48px; font-weight: bold; }
+.herosub { color: #dbe9f7; }
 .btnlight { color: #0756a2; font-weight: bold; text-decoration: none; }
 .btndark { color: #eaf4ff; font-weight: bold; text-decoration: none; }
 .noticetext { color: #0b3f74; }
-.hd { color: #ffffff; font-weight: bold; font-size: 14px; }
+.hd { color: #ffffff; font-weight: bold; }
 .muted { color: #6b7686; }
-.small { font-size: 12px; }
-.smalldim { color: #6b7686; font-size: 12px; }
-.date { color: #6b7686; font-size: 12px; }
-.titlelink { color: #0756a2; font-size: 16px; font-weight: bold; text-decoration: none; }
+.smalldim { color: #6b7686; }
+.date { color: #6b7686; }
+.titlelink { color: #0756a2; font-size: 20px; font-weight: bold; text-decoration: none; }
 .summary { color: #334155; }
 .sectiontitle { color: #052b56; font-size: 20px; font-weight: bold; }
-.foot { color: #c7d7e6; font-size: 12px; }
+.foot { color: #c7d7e6; }
 .footlink { color: #8fc5ef; }
-.chip { color: #0b4f8a; font-size: 12px; }
-.bigwhite { color: #ffffff; font-size: 18px; font-weight: bold; }
-.tagblue { color: #0c4a80; font-size: 14px; font-weight: bold; }
-.taggreen { color: #157347; font-size: 12px; font-weight: bold; }
-.pagetitle { color: #052b56; font-size: 22px; font-weight: bold; }
+.chip { color: #0b4f8a; }
+.bigwhite { color: #ffffff; font-weight: bold; }
+.tagblue { color: #0c4a80; font-weight: bold; }
+.taggreen { color: #157347; font-weight: bold; }
+.pagetitle { color: #052b56; font-weight: bold; }
 .pagehead { color: #052b56; font-size: 24px; font-weight: bold; }
-.crumb { color: #6b7686; font-size: 12px; }
-.bannertext { color: #7a5a1a; font-size: 13px; }
-.testbadge { color: #7a5a1a; font-size: 12px; font-weight: bold; }
+.crumb { color: #6b7686; }
+.bannertext { color: #7a5a1a; }
+.testbadge { color: #7a5a1a; font-weight: bold; }
 .tab { color: #0b63b4; text-decoration: none; }
 .tabon { color: #052b56; font-weight: bold; text-decoration: none; }
 .btnlink { color: #0756a2; font-weight: bold; text-decoration: none; }
-.prose { color: #1f2a36; font-size: 14px; }
-.empty { color: #6b7686; font-size: 13px; }
+.prose { color: #1f2a36; font-weight: normal; }
+.prose p { color: #1f2a36; font-weight: normal; }
+.prose li { color: #1f2a36; font-weight: normal; }
+.prose dd { color: #1f2a36; font-weight: normal; }
+.prose blockquote { color: #1f2a36; font-weight: normal; }
+.prose b, .prose strong { font-weight: bold; }
+.empty { color: #6b7686; }
