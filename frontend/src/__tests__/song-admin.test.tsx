@@ -107,6 +107,29 @@ describe("点歌 AI 配置", () => {
     );
   });
 
+  it("联网搜索配置可保存，搜索 Key 留空不提交", async () => {
+    vi.spyOn(songApi, "aiConfig").mockResolvedValue(
+      aiConfig({ search_provider: "tavily", search_api_key_set: true }),
+    );
+    vi.spyOn(songApi, "aiModels").mockResolvedValue({ ok: true, models: ["deepseek-v4.1-flash"] });
+    const save = vi.spyOn(songApi, "saveAIConfig").mockResolvedValue(aiConfig());
+    render(<AITab onError={vi.fn()} onNotice={vi.fn()} />);
+    const provider = await screen.findByLabelText(/搜索服务预设/);
+    fireEvent.change(provider, { target: { value: "bocha" } });
+    const keyInput = screen.getByLabelText(/搜索 API Key/);
+    fireEvent.change(keyInput, { target: { value: "bk-new" } });
+    const steps = screen.getByLabelText(/Agent 最大轮数/);
+    fireEvent.change(steps, { target: { value: "8" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存 AI 配置" }));
+    await waitFor(() => expect(save).toHaveBeenCalled());
+    expect(save.mock.calls[0][0]).toMatchObject({
+      search_provider: "bocha",
+      search_api_key: "bk-new",
+      search_max_results: 5,
+      agent_max_steps: 8,
+    });
+  });
+
   it("已存 OpenCode 配置缺请求头时，体检可一键补全", async () => {
     vi.spyOn(songApi, "aiConfig").mockResolvedValue(aiConfig());
     vi.spyOn(songApi, "aiModels").mockResolvedValue({ ok: true, models: ["deepseek-v4.1-flash"] });

@@ -19,6 +19,9 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Q
 
+from common.ai_search import MAX_RESULTS_CAP as SEARCH_MAX_RESULTS_CAP
+from common.ai_search import SEARCH_PROVIDER_CHOICES
+
 from common.uploads import safe_extension
 
 
@@ -547,6 +550,25 @@ class SongAIConfig(models.Model):
     )
     prompt_prefix = models.TextField("前置提示词", blank=True, default="")
     enabled = models.BooleanField("启用 AI 审核", default=False)
+    # ── 联网搜索（AI 审核 agent 工具）────────────────────────────────
+    search_provider = models.CharField(
+        "联网搜索服务", max_length=16, choices=SEARCH_PROVIDER_CHOICES, blank=True, default="",
+        help_text="留空 = 不挂载联网搜索工具；预设走 common.ai_search。",
+    )
+    #: 写后不可读（同 api_key）：管理端只回 search_api_key_set。
+    search_api_key = models.CharField("搜索 API Key", max_length=256, blank=True, default="")
+    search_base_url = models.CharField(
+        "搜索 Base URL", max_length=255, blank=True, default="",
+        help_text="仅 SearXNG 必填；其余预设留空即用预设地址。",
+    )
+    search_max_results = models.PositiveSmallIntegerField(
+        "单次搜索返回条数", default=5,
+        validators=[MinValueValidator(1), MaxValueValidator(SEARCH_MAX_RESULTS_CAP)],
+    )
+    agent_max_steps = models.PositiveSmallIntegerField(
+        "审核 Agent 最大轮数", default=6,
+        validators=[MinValueValidator(2), MaxValueValidator(12)],
+    )
     #: 单例哨兵：约束保证最多一行，避免并发首次保存生成两行互相覆盖。
     singleton = models.BooleanField("单例", default=True, editable=False)
     created_at = models.DateTimeField("创建时间", auto_now_add=True)

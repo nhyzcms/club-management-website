@@ -1,0 +1,248 @@
+"""AI 审核 agent 的联网搜索：服务商预设 + 统一结果格式（零第三方 SDK）。
+
+与 ``common/ai_openai.py`` 同一条底线：走标准库 ``urllib``，不为一次 HTTP
+调用引入 SDK；只保留能验证的协议形状。
+
+预设（2026-12 在阿里云 cn-shanghai 生产容器实测出网可达）：
+
+- ``bocha``   博查 Web Search API —— ``POST https://api.bochaai.com/v1/web-search``，
+  ``Authorization: Bearer <key>``，响应读 ``data.webPages.value[]``；
+- ``tavily``  Tavily Search API —— ``POST https://api.tavily.com/search``，
+  ``Authorization: Bearer <key>``，响应读 ``results[]``；
+- ``serper``  Serper（Google SERP）—— ``POST https://google.serper.dev/search``，
+  ``X-API-KEY: <key>``，响应读 ``organic[]``；
+- ``searxng`` 自建 SearXNG —— ``GET {base_url}/search?q=...&format=json``，
+  响应读 ``results[]``（实例须在 settings.yml 开 json format）。
+
+未设预设的说明：
+
+- Bing Search API 已于 2025-08-11 退役（微软官方生命周期公告），不再设预设；
+- Brave / DuckDuckGo / Google 直连在生产出网实测不可达，不设预设。
+
+所有错误只抛 ``SearchError``（中文结论，不回显 api_key）。
+"""
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+
+#: 单次搜索最多返回条数上限（防模型一次要 50 条把上下文打爆）。
+MAX_RESULTS_CAP = 10
+#: 摘要长度上限（面向模型的证据片段，够判断即可）。
+SNIPPET_MAX = 500
+TITLE_MAX = 200
+URL_MAX = 500
+
+
+class SearchError(Exception):
+    """联网搜索失败；``str(exc)`` 是可直接展示的中文结论。"""
+
+
+#: 预设注册表：key → 元信息。``needs_key`` 为 False 的（searxng）只需 base_url。
+SEARCH_PRESETS: dict[str, dict] = {
+    "bocha": {
+        "label": "博查 Bocha",
+        "base_url": "https://api.bochaai.com/v1/web-search",
+        "needs_key": True,
+        "needs_base_url": False,
+    },
+    "tavily": {
+        "label": "Tavily",
+        "base_url": "https://api.tavily.com/search",
+        "needs_key": True,
+        "needs_base_url": False,
+    },
+    "serper": {
+        "label": "Serper (Google)",
+        "base_url": "https://google.serper.dev/search",
+        "needs_key": True,
+        "needs_base_url": False,
+    },
+    "searxng": {
+        "label": "SearXNG（自建）",
+        "base_url": "",
+        "needs_key": False,
+        "needs_base_url": True,
+    },
+}
+
+#: Django model choices / 管理端下拉共用（顺序即展示顺序）。
+SEARCH_PROVIDER_CHOICES: list[tuple[str, str]] = [
+    (key, str(item["label"])) for key, item in SEARCH_PRESETS.items()
+]
+
+
+def normalize_provider(value) -> str:
+    key = str(value or "").strip().lower()
+    return key if key in SEARCH_PRESETS else ""
+
+
+def is_ready(provider, api_key: str = "", base_url: str = "") -> bool:
+    """这套搜索配置是否能发起调用（未配置 = 审核 agent 不挂联网搜索工具）。"""
+    key = normalize_provider(provider)
+    if not key:
+        return False
+    preset = SEARCH_PRESETS[key]
+    if preset["needs_key"] and not str(api_key or "").strip():
+        return False
+    if preset["needs_base_url"] and not str(base_url or "").strip():
+        return False
+    return True
+
+
+def _clip(value, limit: int) -> str:
+    text = str(value or "").strip()
+    return text[:limit]
+
+
+def _clean_results(items: list) -> list[dict]:
+    results: list[dict] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        url = _clip(item.get("url") or item.get("link"), URL_MAX)
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        results.append({
+            "title": _clip(item.get("title") or item.get("name"), TITLE_MAX),
+            "url": url,
+            "snippet": _clip(
+                item.get("snippet") or item.get("summary") or item.get("content"), SNIPPET_MAX,
+            ),
+        })
+    return results
+
+
+def _http_error_text(code: int, provider: str) -> str:
+    if code in (401, 403):
+        return f"{provider} 鉴权失败：API Key 无效或额度不足"
+    if code == 404:
+        return f"{provider} 接口不存在：请检查搜索 Base URL"
+    if code == 429:
+        return f"{provider} 被上游限流：请稍后重试"
+    if 500 <= code < 600:
+        return f"{provider} 服务暂时不可用（HTTP {code}）"
+    return f"{provider} 请求被拒绝（HTTP {code}）"
+
+
+def _request_json(
+    url: str, *, data: dict | None = None, headers: dict | None = None,
+    timeout: float = 12.0,
+) -> dict:
+    body = json.dumps(data).encode("utf-8") if data is not None else None
+    request = urllib.request.Request(
+        url, data=body, method="POST" if data is not None else "GET",
+        headers={"Content-Type": "application/json", "Accept": "application/json", **(headers or {})},
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as resp:
+        raw = resp.read(1024 * 1024)  # 1 MiB 足够；异常大响应放弃
+    try:
+        parsed = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError as exc:
+        raise SearchError("搜索服务返回的不是 JSON") from exc
+    if not isinstance(parsed, dict):
+        raise SearchError("搜索服务返回结构不认识")
+    return parsed
+
+
+def _search_bocha(query: str, api_key: str, base_url: str, timeout: float, count: int) -> list[dict]:
+    url = base_url or SEARCH_PRESETS["bocha"]["base_url"]
+    payload = _request_json(
+        url,
+        data={"query": query, "summary": True, "count": count, "freshness": "noLimit"},
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=timeout,
+    )
+    code = payload.get("code")
+    if code not in (None, 200, 0, "200"):
+        raise SearchError(f"博查返回错误（code={code}）：{str(payload.get('msg') or '')[:80]}")
+    data = payload.get("data")
+    web_pages = (data.get("webPages") if isinstance(data, dict) else None) or {}
+    value = web_pages.get("value") if isinstance(web_pages, dict) else None
+    return _clean_results(value if isinstance(value, list) else [])
+
+
+def _search_tavily(query: str, api_key: str, base_url: str, timeout: float, count: int) -> list[dict]:
+    url = base_url or SEARCH_PRESETS["tavily"]["base_url"]
+    payload = _request_json(
+        url,
+        data={"query": query, "max_results": count, "search_depth": "basic"},
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=timeout,
+    )
+    results = payload.get("results")
+    return _clean_results(results if isinstance(results, list) else [])
+
+
+def _search_serper(query: str, api_key: str, base_url: str, timeout: float, count: int) -> list[dict]:
+    url = base_url or SEARCH_PRESETS["serper"]["base_url"]
+    payload = _request_json(
+        url,
+        data={"q": query, "num": count},
+        headers={"X-API-KEY": api_key},
+        timeout=timeout,
+    )
+    organic = payload.get("organic")
+    return _clean_results(organic if isinstance(organic, list) else [])
+
+
+def _search_searxng(query: str, api_key: str, base_url: str, timeout: float, count: int) -> list[dict]:
+    base = str(base_url or "").strip().rstrip("/")
+    if not base:
+        raise SearchError("SearXNG 需要填写实例 Base URL")
+    qs = urllib.parse.urlencode({"q": query, "format": "json"})
+    payload = _request_json(f"{base}/search?{qs}", timeout=timeout)
+    results = payload.get("results")
+    cleaned = _clean_results(results if isinstance(results, list) else [])
+    return cleaned[:count]
+
+
+_ADAPTERS = {
+    "bocha": _search_bocha,
+    "tavily": _search_tavily,
+    "serper": _search_serper,
+    "searxng": _search_searxng,
+}
+
+
+def search(
+    query: str, *, provider: str, api_key: str = "", base_url: str = "",
+    timeout: float = 12.0, max_results: int = 5,
+) -> list[dict]:
+    """按预设发起一次网页搜索，返回 ``[{title, url, snippet}]``。
+
+    任何失败 raise ``SearchError``（中文、不回显密钥）。结果可能为空列表。
+    """
+    text = str(query or "").strip()
+    if not text:
+        raise SearchError("搜索关键词不能为空")
+    if len(text) > 300:
+        text = text[:300]
+    key = normalize_provider(provider)
+    if not key:
+        raise SearchError("未选择有效的搜索服务预设")
+    preset = SEARCH_PRESETS[key]
+    if preset["needs_key"] and not str(api_key or "").strip():
+        raise SearchError("尚未填写搜索服务 API Key")
+    if preset["needs_base_url"] and not str(base_url or "").strip():
+        raise SearchError("SearXNG 需要填写实例 Base URL")
+    try:
+        count = max(1, min(int(max_results or 5), MAX_RESULTS_CAP))
+    except (TypeError, ValueError):
+        count = 5
+    try:
+        results = _ADAPTERS[key](
+            text, str(api_key or "").strip(),
+            str(base_url or "").strip(), timeout, count,
+        )
+    except SearchError:
+        raise
+    except urllib.error.HTTPError as exc:
+        raise SearchError(_http_error_text(exc.code, str(preset["label"]))) from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise SearchError(f"{preset['label']} 网络不可达或超时（{type(exc).__name__}）") from exc
+    return results[:count]
