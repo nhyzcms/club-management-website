@@ -31,6 +31,7 @@ p { margin: 0 0 14px; }
 .topbar { background: #ffffff; border-bottom: 1px solid #e2e8ef; }
 .topbar-inner { width: 96%; max-width: 1200px; margin: 0 auto; height: 64px; overflow: hidden; }
 .topbar h1 { float: left; margin: 0; font-size: 18px; line-height: 64px; font-weight: 700; }
+.branddot { font-family: Arial, sans-serif; }
 .topbar h1 a { color: #0756a2; text-decoration: none; }
 .topbar-nav { float: right; margin: 0 -14px 0 0; padding: 0; list-style: none; }
 .topbar-nav li { float: left; line-height: 64px; }
@@ -221,9 +222,9 @@ p { margin: 0 0 14px; }
 .chip { display: inline-block; margin: 0 6px 6px 0; padding: 3px 10px; background: #ecf5fe; border: 1px solid #b3d9fb; color: #0756a2; font-size: 12px; }
 
 .search { overflow: hidden; }
-.search-input { float: left; width: 60%; padding: 6px 8px; border: 1px solid #d2d9e2; font-size: 13px; line-height: 1.4; }
+.search-input { float: left; width: 45%; padding: 6px 8px; border: 1px solid #d2d9e2; font-size: 13px; line-height: 1.4; }
 .btn-mini {
-  display: inline-block; float: left; margin-left: 8px; padding: 6px 12px;
+  display: inline-block; float: left; margin-left: 6px; padding: 6px 10px;
   border: 1px solid #d2d9e2; background: #ffffff; color: #0756a2;
   font-size: 13px; font-family: inherit; cursor: pointer;
 }

@@ -420,6 +420,46 @@ def _site_meta(request=None):
     }
 
 
+_RAW_TEXT_TAGS = {"title", "style", "script"}
+_TAG_TOKEN = re.compile(r"<[^>]*>")
+
+
+def _wrap_middle_dots(html):
+    """把正文文本节点里的 U+00B7 包进 Arial 的 span。
+
+    IE7 在默认字体下对 U+00B7 的回退失败，会把「·」画成方框；只有明确
+    指定 Arial 才正常。这里只改文本节点，跳过属性、title/style/script。
+    """
+    if "·" not in html:
+        return html
+    out = []
+    pos = 0
+    raw_tag = None
+    for match in _TAG_TOKEN.finditer(html):
+        text = html[pos:match.start()]
+        if text:
+            if raw_tag is None and "·" in text:
+                text = text.replace("·", '<span class="branddot">·</span>')
+            out.append(text)
+        tag = match.group(0)
+        out.append(tag)
+        stripped = tag[1:].lstrip("/").lower()
+        name = stripped.split(None, 1)[0].split(">", 1)[0] if stripped else ""
+        if name in _RAW_TEXT_TAGS:
+            if tag.startswith("</"):
+                if raw_tag == name:
+                    raw_tag = None
+            elif not tag.rstrip().endswith("/>"):
+                raw_tag = name
+        pos = match.end()
+    tail = html[pos:]
+    if tail:
+        if raw_tag is None and "·" in tail:
+            tail = tail.replace("·", '<span class="branddot">·</span>')
+        out.append(tail)
+    return "".join(out)
+
+
 def _render(template_name, context, status=200, request=None):
     retro = getattr(request, "legacy_retro", False)
     is_ie4 = _is_ie4(request)
@@ -448,6 +488,8 @@ def _render(template_name, context, status=200, request=None):
             body = _degrade_ie3_html(body)
         elif is_ie4:
             body = _degrade_ie4_html(body)
+        else:
+            body = _wrap_middle_dots(body)
     if is_ie3:
         response = HttpResponse(
             body.encode("gbk", "replace"),
