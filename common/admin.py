@@ -3,6 +3,7 @@ from django.http import HttpResponseRedirect
 from django.urls import reverse
 
 from .models import (
+    AIReviewTrace,
     AuthPolicy,
     ContentPolicy,
     RateLimitPolicy,
@@ -60,3 +61,22 @@ class UploadPolicyAdmin(_SingletonPolicyAdmin):
 @admin.register(ContentPolicy)
 class ContentPolicyAdmin(_SingletonPolicyAdmin):
     """内容侧开关：审核、评论区、私信。"""
+
+
+@admin.register(AIReviewTrace)
+class AIReviewTraceAdmin(admin.ModelAdmin):
+    """AI 审核轨迹（只读）：排障 / 复核用，不可在后台改删。"""
+
+    list_display = [
+        "id", "kind", "target_id", "status", "model", "steps", "tool_calls",
+        "duration_ms", "created_at",
+    ]
+    list_filter = ["kind", "status"]
+    search_fields = ["target_id", "model"]
+    readonly_fields = [field.name for field in AIReviewTrace._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

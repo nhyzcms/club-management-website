@@ -7,6 +7,14 @@ import {
 } from "../../../api/postcardAdmin";
 import { errMessage, isForbidden } from "./pure";
 
+const SEARCH_PROVIDERS = [
+  { key: "", label: "不启用联网搜索" },
+  { key: "bocha", label: "博查 Bocha" },
+  { key: "tavily", label: "Tavily" },
+  { key: "serper", label: "Serper (Google)" },
+  { key: "searxng", label: "SearXNG（自建）" },
+];
+
 /** 服务商预设：只填「接入差异」，模型 ID 仍可在下拉里按订阅自选。 */
 type Preset = {
   key: string;
@@ -86,6 +94,11 @@ export default function AITab() {
   const [headersText, setHeadersText] = useState("{}");
   const [blacklistText, setBlacklistText] = useState("");
   const [promptPrefix, setPromptPrefix] = useState("");
+  const [searchProvider, setSearchProvider] = useState("");
+  const [searchApiKey, setSearchApiKey] = useState("");
+  const [searchBaseUrl, setSearchBaseUrl] = useState("");
+  const [searchMaxResults, setSearchMaxResults] = useState(5);
+  const [agentMaxSteps, setAgentMaxSteps] = useState(6);
   const [modelOptions, setModelOptions] = useState<string[]>([]);
   const [modelsBusy, setModelsBusy] = useState(false);
   const [modelsError, setModelsError] = useState("");
@@ -177,6 +190,10 @@ export default function AITab() {
       setHeadersText(JSON.stringify(cfg.extra_headers || {}, null, 2));
       setBlacklistText((cfg.ip_blacklist || []).join("\n"));
       setPromptPrefix(cfg.prompt_prefix || "");
+      setSearchProvider(cfg.search_provider || "");
+      setSearchBaseUrl(cfg.search_base_url || "");
+      setSearchMaxResults(cfg.search_max_results ?? 5);
+      setAgentMaxSteps(cfg.agent_max_steps ?? 6);
       setSamples(sm.results);
       if (cfg.base_url) {
         // 打开页面就按已保存配置拉一次清单；失败只提示，不影响其他功能。
@@ -264,6 +281,11 @@ export default function AITab() {
     timeout_seconds: timeout,
     temperature,
     prompt_prefix: promptPrefix,
+    search_provider: searchProvider,
+    ...(searchApiKey.trim() ? { search_api_key: searchApiKey.trim() } : {}),
+    search_base_url: searchBaseUrl.trim(),
+    search_max_results: searchMaxResults,
+    agent_max_steps: agentMaxSteps,
     ...(apiKey.trim() ? { api_key: apiKey.trim() } : {}),
   });
 
@@ -287,8 +309,14 @@ export default function AITab() {
           .map((s) => s.trim())
           .filter(Boolean),
         prompt_prefix: promptPrefix,
+        search_provider: searchProvider,
+        ...(searchApiKey.trim() ? { search_api_key: searchApiKey.trim() } : {}),
+        search_base_url: searchBaseUrl.trim(),
+        search_max_results: searchMaxResults,
+        agent_max_steps: agentMaxSteps,
       });
       setApiKey("");
+      setSearchApiKey("");
       setNotice("AI 配置已保存。");
       await load();
     } catch (e) {
@@ -525,6 +553,58 @@ export default function AITab() {
             value={blacklistText}
             onChange={(e) => setBlacklistText(e.target.value)}
             placeholder={"喜羊羊\n熊出没"}
+          />
+        </label>
+        <h3 className="pa-card-title" style={{ marginTop: 16 }}>联网搜索（审核 Agent 工具）</h3>
+        <p className="pa-hint">
+          审核 Agent 可按需联网查证（歌曲/明信片相关信息）；搜索服务全部为预设，留空则不挂载联网搜索工具。
+        </p>
+        <label className="pa-field">
+          <span>搜索服务预设</span>
+          <select value={searchProvider} onChange={(e) => setSearchProvider(e.target.value)}>
+            {SEARCH_PROVIDERS.map((item) => (
+              <option key={item.key} value={item.key}>{item.label}</option>
+            ))}
+          </select>
+        </label>
+        <label className="pa-field">
+          <span>搜索 API Key{config?.search_api_key_set ? "（已设置，留空保持不变）" : ""}</span>
+          <input
+            type="password"
+            value={searchApiKey}
+            autoComplete="new-password"
+            onChange={(e) => setSearchApiKey(e.target.value)}
+            placeholder={config?.search_api_key_set ? "••••••••" : "未配置"}
+          />
+        </label>
+        {searchProvider === "searxng" && (
+          <label className="pa-field">
+            <span>SearXNG 实例 Base URL</span>
+            <input
+              value={searchBaseUrl}
+              onChange={(e) => setSearchBaseUrl(e.target.value)}
+              placeholder="https://searx.example.com"
+            />
+          </label>
+        )}
+        <label className="pa-field">
+          <span>单次搜索返回条数（1–10）</span>
+          <input
+            type="number"
+            min={1}
+            max={10}
+            value={searchMaxResults}
+            onChange={(e) => setSearchMaxResults(Number(e.target.value))}
+          />
+        </label>
+        <label className="pa-field">
+          <span>Agent 最大轮数（2–12）</span>
+          <input
+            type="number"
+            min={2}
+            max={12}
+            value={agentMaxSteps}
+            onChange={(e) => setAgentMaxSteps(Number(e.target.value))}
           />
         </label>
         <label className="pa-field">

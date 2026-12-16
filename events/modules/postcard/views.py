@@ -42,6 +42,7 @@ from rest_framework.pagination import PageNumberPagination
 
 from accounts.turnstile import passes_turnstile, turnstile_error_response
 from accounts.utils import device_id_from_request, get_client_ip
+from common import ai_search
 from common.rich_text import sanitize_html
 from events import lifecycle
 from events.models import Event
@@ -968,13 +969,25 @@ class AdminNewSeasonView(APIView):
         # 不继承（安全侧：换年度等于换一个凭证周期，需管理员重新填写）。
         ai_cfg = PostcardAIConfig.load()
         api_key_cleared = False
-        if ai_cfg is not None and ai_cfg.api_key:
-            ai_cfg.api_key = ""
-            ai_cfg.save(update_fields=["api_key", "updated_at"])
-            api_key_cleared = True
+        search_api_key_cleared = False
+        if ai_cfg is not None:
+            update_fields = []
+            if ai_cfg.api_key:
+                ai_cfg.api_key = ""
+                update_fields.append("api_key")
+                api_key_cleared = True
+            # 搜索 Key 同属凭证：换年度同样不继承。
+            if ai_cfg.search_api_key:
+                ai_cfg.search_api_key = ""
+                update_fields.append("search_api_key")
+                search_api_key_cleared = True
+            if update_fields:
+                update_fields.append("updated_at")
+                ai_cfg.save(update_fields=update_fields)
         _audit(new_event, request, "new_season", f"event#{new_event.pk}", {
             "previous_event": previous_pk,
             "api_key_cleared": api_key_cleared,
+            "search_api_key_cleared": search_api_key_cleared,
         })
         return Response({
             "event_id": new_event.pk,
@@ -1447,6 +1460,7 @@ class AdminAIConfigView(APIView):
         cfg = PostcardAIConfig.load()
         if cfg is None:
             return Response({"configured": False})
+        provider_key = ai_search.normalize_provider(cfg.search_provider)
         return Response({
             "configured": True,
             "enabled": cfg.enabled,
@@ -1459,6 +1473,15 @@ class AdminAIConfigView(APIView):
             "ip_blacklist": cfg.ip_blacklist or [],
             "prompt_prefix": cfg.prompt_prefix or "",
             "api_key_set": bool(cfg.api_key),
+            "search_provider": provider_key,
+            "search_provider_label": ai_search.SEARCH_PRESETS.get(provider_key, {}).get("label", ""),
+            "search_api_key_set": bool(cfg.search_api_key),
+            "search_base_url": cfg.search_base_url or "",
+            "search_max_results": int(cfg.search_max_results or 5),
+            "agent_max_steps": int(cfg.agent_max_steps or 6),
+            "search_ready": ai_search.is_ready(
+                cfg.search_provider, cfg.search_api_key, cfg.search_base_url,
+            ),
         })
 
     def put(self, request):
@@ -1474,8 +1497,14 @@ class AdminAIConfigView(APIView):
         cfg.ip_blacklist = data.get("ip_blacklist", cfg.ip_blacklist)
         cfg.prompt_prefix = data.get("prompt_prefix", cfg.prompt_prefix)
         cfg.enabled = data.get("enabled", cfg.enabled)
+        cfg.search_provider = data.get("search_provider", cfg.search_provider)
+        cfg.search_base_url = data.get("search_base_url", cfg.search_base_url)
+        cfg.search_max_results = data.get("search_max_results", cfg.search_max_results)
+        cfg.agent_max_steps = data.get("agent_max_steps", cfg.agent_max_steps)
         if data.get("api_key"):
             cfg.api_key = data["api_key"]  # 留空 = 保持原值（写后不可读）
+        if data.get("search_api_key"):
+            cfg.search_api_key = data["search_api_key"]
         cfg.save()
         event, _, _ = _phase_guard(admin=True)
         if event is not None:
@@ -1487,12 +1516,20 @@ class AdminAIConfigView(APIView):
                 "api_key_changed": bool(data.get("api_key")),
                 "blacklist_count": len(cfg.ip_blacklist or []),
                 "prompt_prefix_len": len(cfg.prompt_prefix or ""),
+                "search_provider": cfg.search_provider,
+                "search_api_key_changed": bool(data.get("search_api_key")),
+                "agent_max_steps": int(cfg.agent_max_steps or 6),
             })
         return Response({
             "configured": True,
             "enabled": cfg.enabled,
             "ready": cfg.ready,
             "api_key_set": bool(cfg.api_key),
+            "search_provider": cfg.search_provider,
+            "search_api_key_set": bool(cfg.search_api_key),
+            "search_ready": ai_search.is_ready(
+                cfg.search_provider, cfg.search_api_key, cfg.search_base_url,
+            ),
         })
 
 
@@ -1549,6 +1586,25 @@ class _AIConfigView:
             if data.get("prompt_prefix") is not None
             else getattr(base, "prompt_prefix", "") or ""
         )
+        self.search_provider = str(
+            data.get("search_provider")
+            if data.get("search_provider") is not None
+            else getattr(base, "search_provider", "") or ""
+        ).strip().lower()
+        self.search_api_key = str(
+            data.get("search_api_key") or getattr(base, "search_api_key", "") or ""
+        )
+        self.search_base_url = str(
+            data.get("search_base_url")
+            if data.get("search_base_url") is not None
+            else getattr(base, "search_base_url", "") or ""
+        ).strip()
+        self.search_max_results = number(
+            "search_max_results", int, int(getattr(base, "search_max_results", 5) or 5), 1, 10,
+        )
+        self.agent_max_steps = number(
+            "agent_max_steps", int, int(getattr(base, "agent_max_steps", 6) or 6), 2, 12,
+        )
 
     @property
     def ready(self) -> bool:
@@ -1565,7 +1621,10 @@ def _ai_overrides(data) -> dict:
     if not isinstance(data, dict):
         return {}
     overrides: dict = {}
-    for key in ("base_url", "model", "api_key", "prompt_prefix"):
+    for key in (
+        "base_url", "model", "api_key", "prompt_prefix",
+        "search_provider", "search_api_key", "search_base_url",
+    ):
         value = data.get(key)
         if isinstance(value, str) and value.strip():
             overrides[key] = value
@@ -1578,7 +1637,7 @@ def _ai_overrides(data) -> dict:
                 continue
         if isinstance(value, kind):
             overrides[key] = value
-    for key in ("timeout_seconds", "temperature"):
+    for key in ("timeout_seconds", "temperature", "search_max_results", "agent_max_steps"):
         value = data.get(key)
         if value is not None and value != "":
             overrides[key] = value

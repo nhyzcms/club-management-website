@@ -26,7 +26,7 @@ from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 
 from accounts.models import is_verified
-from common import ai_openai
+from common import ai_openai, ai_search
 
 from . import ai as ai_mod
 from . import announcements as announcement_mod
@@ -265,6 +265,25 @@ class _AIDraft:
             if data.get("prompt_prefix") is not None
             else getattr(base, "prompt_prefix", "") or ""
         )
+        self.search_provider = str(
+            data.get("search_provider")
+            if data.get("search_provider") is not None
+            else getattr(base, "search_provider", "") or ""
+        ).strip().lower()
+        self.search_api_key = str(
+            data.get("search_api_key") or getattr(base, "search_api_key", "") or ""
+        )
+        self.search_base_url = str(
+            data.get("search_base_url")
+            if data.get("search_base_url") is not None
+            else getattr(base, "search_base_url", "") or ""
+        ).strip()
+        self.search_max_results = number(
+            "search_max_results", int, int(getattr(base, "search_max_results", 5) or 5), 1, 10,
+        )
+        self.agent_max_steps = number(
+            "agent_max_steps", int, int(getattr(base, "agent_max_steps", 6) or 6), 2, 12,
+        )
 
     @property
     def ready(self) -> bool:
@@ -295,6 +314,13 @@ def _ai_config_payload(cfg) -> dict:
             "temperature": 0.0,
             "prompt_prefix": "",
             "api_key_set": False,
+            "search_provider": "",
+            "search_provider_label": "",
+            "search_api_key_set": False,
+            "search_base_url": "",
+            "search_max_results": 5,
+            "agent_max_steps": 6,
+            "search_ready": False,
             "warnings": [],
             "can_undo": snapshots.has_snapshot(snapshots.SongConfigSnapshot.KIND_AI),
         }
@@ -314,6 +340,17 @@ def _ai_config_payload(cfg) -> dict:
         "temperature": float(cfg.temperature or 0),
         "prompt_prefix": cfg.prompt_prefix or "",
         "api_key_set": bool(cfg.api_key),
+        "search_provider": ai_search.normalize_provider(cfg.search_provider),
+        "search_provider_label": ai_search.SEARCH_PRESETS.get(
+            ai_search.normalize_provider(cfg.search_provider), {},
+        ).get("label", ""),
+        "search_api_key_set": bool(cfg.search_api_key),
+        "search_base_url": cfg.search_base_url or "",
+        "search_max_results": int(cfg.search_max_results or 5),
+        "agent_max_steps": int(cfg.agent_max_steps or 6),
+        "search_ready": ai_search.is_ready(
+            cfg.search_provider, cfg.search_api_key, cfg.search_base_url,
+        ),
         "warnings": warnings,
         "can_undo": snapshots.has_snapshot(snapshots.SongConfigSnapshot.KIND_AI),
     }
@@ -1714,6 +1751,8 @@ class AdminAIConfigView(APIView):
                 for field in (
                     "enabled", "base_url", "model", "extra_headers",
                     "timeout_seconds", "temperature", "prompt_prefix",
+                    "search_provider", "search_base_url", "search_max_results",
+                    "agent_max_steps",
                 ):
                     if field in data:
                         value = data[field]
@@ -1732,6 +1771,8 @@ class AdminAIConfigView(APIView):
                 # 留空 = 保持原值；只有明确带新 key 才覆盖。
                 if data.get("api_key"):
                     target.api_key = data["api_key"]
+                if data.get("search_api_key"):
+                    target.search_api_key = data["search_api_key"]
                 target.save()
 
             try:
@@ -1750,6 +1791,9 @@ class AdminAIConfigView(APIView):
                 "model": cfg.model,
                 "temperature": float(cfg.temperature or 0),
                 "api_key_changed": bool(data.get("api_key")),
+                "search_provider": cfg.search_provider,
+                "search_api_key_changed": bool(data.get("search_api_key")),
+                "agent_max_steps": int(cfg.agent_max_steps or 6),
             },
         )
         return Response(_ai_config_payload(cfg))

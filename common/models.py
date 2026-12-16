@@ -543,3 +543,45 @@ class ContentPolicy(_SingletonPolicy):
     class Meta:
         verbose_name = "内容策略"
         verbose_name_plural = "内容策略"
+
+
+class AIReviewTrace(models.Model):
+    """AI 审核 agent 每次运行的调用轨迹（可观测 / 教师复核留痕）。
+
+    写入走 ``common.ai_trace.save_trace``（失败静默，绝不拖垮审核主流程）。
+    ``trace`` 是 JSON 数组：模型轮次（tool_calls / usage）+ 工具调用（参数 /
+    耗时 / 结果摘要）；``verdict`` 是最终工具调用提交的结构化判定。
+    """
+
+    KIND_SONGREQUEST = "songrequest"
+    KIND_POSTCARD = "postcard"
+    KIND_CHOICES = [
+        (KIND_SONGREQUEST, "跑操点歌 AI 初审"),
+        (KIND_POSTCARD, "明信片 AI 审核"),
+    ]
+    STATUS_OK = "ok"
+    STATUS_FAILED = "failed"
+    STATUS_CHOICES = [(STATUS_OK, "完成"), (STATUS_FAILED, "失败")]
+
+    kind = models.CharField("审核模块", max_length=16, choices=KIND_CHOICES, db_index=True)
+    target_id = models.PositiveBigIntegerField("审核对象 ID", db_index=True)
+    status = models.CharField("状态", max_length=12, choices=STATUS_CHOICES, default=STATUS_OK)
+    model = models.CharField("模型 ID", max_length=128, blank=True, default="")
+    verdict = models.JSONField("判定结果", default=dict, blank=True)
+    trace = models.JSONField("调用轨迹", default=list, blank=True)
+    error = models.TextField("错误信息", blank=True, default="")
+    steps = models.PositiveSmallIntegerField("模型轮数", default=0)
+    tool_calls = models.PositiveSmallIntegerField("工具调用数", default=0)
+    duration_ms = models.PositiveIntegerField("耗时（毫秒）", default=0)
+    created_at = models.DateTimeField("时间", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "AI 审核轨迹"
+        verbose_name_plural = "AI 审核轨迹"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["kind", "target_id", "-created_at"], name="common_aitrace_kind_target"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_kind_display()} #{self.target_id}（{self.get_status_display()}）"

@@ -96,6 +96,13 @@ export interface AIConfig {
   ip_blacklist?: string[];
   prompt_prefix?: string;
   api_key_set?: boolean;
+  search_provider?: string;
+  search_provider_label?: string;
+  search_api_key_set?: boolean;
+  search_base_url?: string;
+  search_max_results?: number;
+  agent_max_steps?: number;
+  search_ready?: boolean;
 }
 
 export interface AIModelsResult {
@@ -114,6 +121,11 @@ export interface AIProbeInput {
   temperature?: number;
   ip_blacklist?: string[];
   prompt_prefix?: string;
+  search_provider?: string;
+  search_api_key?: string;
+  search_base_url?: string;
+  search_max_results?: number;
+  agent_max_steps?: number;
 }
 
 export interface AISample {
@@ -326,6 +338,11 @@ const realPostcardAdminApi = {
     temperature: number;
     ip_blacklist: string[];
     prompt_prefix: string;
+    search_provider: string;
+    search_api_key: string;
+    search_base_url: string;
+    search_max_results: number;
+    agent_max_steps: number;
   }>) =>
     request<AIConfig>("/admin/ai/config/", { method: "PUT", body: JSON.stringify(patch) }),
 

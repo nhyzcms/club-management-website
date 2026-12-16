@@ -12,6 +12,10 @@ from decimal import Decimal
 from rest_framework import serializers
 from rest_framework.utils import html as drf_html
 
+from common import ai_openai
+from common.ai_search import MAX_RESULTS_CAP as SEARCH_MAX_RESULTS_CAP
+from common.ai_search import SEARCH_PROVIDER_CHOICES
+
 from .models import PostcardConfig, PostcardPhoto, PostcardRegistration
 
 _BARCODE_RE = re.compile(r"^\d{7}$")
@@ -195,6 +199,20 @@ class AIConfigInput(serializers.Serializer):
         required=False, allow_blank=True, max_length=4000, trim_whitespace=False,
     )
     enabled = serializers.BooleanField(required=False)
+    # ── 联网搜索（agent 工具）────────────────────────────────────────
+    search_provider = serializers.ChoiceField(
+        choices=SEARCH_PROVIDER_CHOICES, required=False, allow_blank=True,
+    )
+    search_api_key = serializers.CharField(
+        required=False, allow_blank=True, max_length=256, trim_whitespace=True,
+    )
+    search_base_url = serializers.CharField(
+        required=False, allow_blank=True, max_length=255, trim_whitespace=True,
+    )
+    search_max_results = serializers.IntegerField(
+        required=False, min_value=1, max_value=SEARCH_MAX_RESULTS_CAP,
+    )
+    agent_max_steps = serializers.IntegerField(required=False, min_value=2, max_value=12)
 
     def validate_base_url(self, value):
         if value and not value.startswith(("http://", "https://")):
@@ -211,6 +229,15 @@ class AIConfigInput(serializers.Serializer):
 
     def validate_ip_blacklist(self, value):
         return [v for v in (value or []) if v.strip()]
+
+    def validate_search_provider(self, value):
+        return str(value or "").strip().lower()
+
+    def validate_search_base_url(self, value):
+        try:
+            return ai_openai.validate_base_url(value or "")
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
 
 
 class ReviewDecisionInput(serializers.Serializer):
