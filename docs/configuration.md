@@ -61,7 +61,8 @@
 | `SURVEY_UPLOAD_DEVICE_DAILY_BYTES` | `config/settings.py` | 问卷附件上传的**单设备**滚动 24h 字节配额，默认 `20971520`（20MB）；与全局 `survey_upload_daily_bytes`、IP 配额同时生效（issue #381） |
 | `SURVEY_UPLOAD_IP_DAILY_BYTES` | `config/settings.py` | 问卷附件上传的**单 IP** 滚动 24h 字节配额，默认 `104857600`（100MB） |
 | `SONGREQUEST_METADATA_FETCH` | `config/settings.py` | 跑操点歌投稿时是否抓平台元数据做交叉校验；默认 `1`（测试环境默认 `0`）。置 `0` 紧急关闭：投稿只按学生填写的信息校验，不拦投稿 |
-| `LEGACY_HTTP_PRODUCTION_URL` | `config/settings.py` | 旧浏览器只读版的**明文**生产入口，默认 `http://8.153.145.175/legacy/`；只在 `request.is_secure()` 为 False 时使用（HTTPS 页面继续用固定 HTTPS 地址）。test 环境不再有对应变量：自 2026-12 起 test 只开 HTTPS（52603），明文 52604 仅保留给 IE6 手工直连、页面不挂链接 |
+| `LEGACY_HTTP_PRODUCTION_URL` | `config/settings.py` | 旧浏览器只读版的**明文**生产入口，默认 `http://8.153.145.175/legacy/`；只在 `request.is_secure()` 为 False 时使用（HTTPS 页面继续用固定 HTTPS 地址） |
+| `LEGACY_HTTP_TEST_URL` | `config/settings.py` | 旧浏览器只读版的**明文**测试入口（52604），默认 `http://8.153.145.175:52604/legacy/`；只在 `request.is_secure()` 为 False 时替代 HTTPS 测试入口（HTTPS 页继续给 52603 的 `/legacy/`） |
 
 ## 二、Django settings（`config/settings.py`）
 
@@ -105,6 +106,7 @@ news, reviews, tutorials, recruitment, attachments, rest_framework_tus
 | `common.middleware.MaintenanceModeMiddleware` | 维护旗标 `run/MAINTENANCE` 存在时返回 503 HTML；不碰 DB / session，**必须**先于 Session/CSRF/Tus |
 | `common.middleware.AdminIPAllowlistMiddleware` | `/admin/` 的 IP 白名单（`ADMIN_ALLOWED_IPS`，issue #382）：留空 no-op；配置后非白名单来源一律 404；只拦 `/admin`，SPA / API / 静态不受影响 |
 | `common.middleware.ThrottleHTMLMiddleware` | 浏览器导航（`Accept: text/html`）拿到 429 时换成一张说明页；SPA / API 仍是 JSON 契约 |
+| `legacy.middleware.LegacyOldBrowserRedirectMiddleware` | IE1–4（UA `MSIE 1.`–`MSIE 4.`）访问 `/legacy` 或 `/legacy/**` 时 302 到 `/legacy-retro/` 对应路径（保留子路径与查询串，`Vary: User-Agent`）；放在路由前、安全中间件之前 |
 | `django.middleware.security.SecurityMiddleware` | HSTS 等安全头 |
 | `django.contrib.sessions.middleware.SessionMiddleware` | Session 认证基础 |
 | `corsheaders.middleware.CorsMiddleware` | 见 2.4 |

@@ -65,7 +65,7 @@
 - [问卷系统](guides/surveys.md) —— SurveyJS 问卷与作答规则
 - [明信片互寄](guides/postcard.md) —— 登记 / 登记码 / AI 审核 / 复核 / 签收 / 多届
 - [跑操点歌](guides/song-request.md) —— 学生投稿 / AI 初审 / 教师审核 / 班级轮换 / 广播台
-- [旧浏览器精简版](guides/legacy-readonly.md) —— `/legacy/` 只读页面的范围、响应头与维护约束
+- [旧浏览器精简版](guides/legacy-readonly.md) —— `/legacy/` 与复古前端 `/legacy-retro/` 只读页面的范围、响应头与维护约束
 
 ### 运维
 
