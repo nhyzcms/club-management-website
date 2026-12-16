@@ -23,7 +23,9 @@ def file_extension(name: str) -> str:
 
 
 def _clean_text(text: str) -> str:
-    text = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    # PostgreSQL text 不允许 NUL（0x00）；PDF 提取偶尔会带出来，入库前剔除。
+    text = str(text or "").replace("\x00", "")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     lines = [line.strip() for line in text.split("\n")]
     text = "\n".join(lines)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
