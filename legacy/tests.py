@@ -2251,8 +2251,10 @@ class OldBrowserLandingTest(TestCase):
     def test_page_is_html4_and_self_contained(self):
         self.assertIn("<!DOCTYPE HTML PUBLIC", self.html)
         self.assertIn("charset=gb2312", self.html)
-        # IE4/IE5 不支持 margin:auto 居中；用 <center> + 定宽表格兜底。
-        self.assertIn("<center>", self.html)
+        # IE4/IE5 不支持 margin:auto 居中；用定宽表格 align=center 居中，
+        # 单元格左对齐（<center> 在 IE8/IE9 里会连带把按钮居中）。
+        self.assertIn('align="center"', self.html)
+        self.assertIn('align="left"', self.html)
         self.assertIn('width="620"', self.html)
         # IE3 对 <style> 块解析不完整（无单位 line-height 会把多行压在一起）。
         self.assertNotIn("<style", self.html.lower())

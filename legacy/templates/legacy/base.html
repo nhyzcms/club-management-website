@@ -52,6 +52,10 @@
    留出 79% + 19% 的余量。 */
 * html .article-col { width: 79%; }
 * html .detail-side { width: 19%; }
+/* 活动详情里的选项表：IE5 给 width:100% 的表格加单元格 padding 后会把
+   浮动主栏撑宽，侧栏就被挤到下面；IE5 下让表格按内容收窄。 */
+* html .opt-table { width: auto; }
+* html .opt-table th, * html .opt-table td { padding: 4px 6px; }
 /* 展品卡片：legacy.css 里给 IE6 的 `* html .exhibit-media { height: 1%; }`
    在 IE5 上会被算成 1% 高 + overflow:hidden，把展品图整块裁掉（只剩标题）。
    这里还原成 auto；无封面占位文字也按 IE6 那套改成静态块。 */
