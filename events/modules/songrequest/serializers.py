@@ -4,6 +4,8 @@ from __future__ import annotations
 from rest_framework import serializers
 
 from common import ai_openai
+from common.ai_search import MAX_RESULTS_CAP as SEARCH_MAX_RESULTS_CAP
+from common.ai_search import SEARCH_PROVIDER_CHOICES
 
 from .models import SongSeason
 
@@ -92,6 +94,20 @@ class AIConfigInput(serializers.Serializer):
     prompt_prefix = serializers.CharField(
         max_length=4000, required=False, allow_blank=True,
     )
+    # ── 联网搜索（agent 工具）────────────────────────────────────────
+    search_provider = serializers.ChoiceField(
+        choices=SEARCH_PROVIDER_CHOICES, required=False, allow_blank=True,
+    )
+    search_api_key = serializers.CharField(
+        max_length=256, required=False, allow_blank=True, write_only=True,
+    )
+    search_base_url = serializers.CharField(
+        max_length=255, required=False, allow_blank=True,
+    )
+    search_max_results = serializers.IntegerField(
+        min_value=1, max_value=SEARCH_MAX_RESULTS_CAP, required=False,
+    )
+    agent_max_steps = serializers.IntegerField(min_value=2, max_value=12, required=False)
 
     def validate_extra_headers(self, value):
         cleaned = {}
@@ -110,6 +126,15 @@ class AIConfigInput(serializers.Serializer):
 
     def validate_model(self, value):
         return (value or "").strip()
+
+    def validate_search_provider(self, value):
+        return str(value or "").strip().lower()
+
+    def validate_search_base_url(self, value):
+        try:
+            return ai_openai.validate_base_url(value or "")
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
 
 
 class AIConfigProbeInput(AIConfigInput):

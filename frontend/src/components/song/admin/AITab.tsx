@@ -6,6 +6,14 @@ import {
 } from "../../../api/song";
 import { errMessage } from "./pure";
 
+const SEARCH_PROVIDERS = [
+  { key: "", label: "不启用联网搜索" },
+  { key: "bocha", label: "博查 Bocha" },
+  { key: "tavily", label: "Tavily" },
+  { key: "serper", label: "Serper (Google)" },
+  { key: "searxng", label: "SearXNG（自建）" },
+];
+
 type Preset = {
   key: string;
   label: string;
@@ -56,6 +64,11 @@ interface Draft {
   temperature: number;
   prompt_prefix: string;
   extra_headers_text: string;
+  search_provider: string;
+  search_api_key: string;
+  search_base_url: string;
+  search_max_results: number;
+  agent_max_steps: number;
 }
 
 const EMPTY_DRAFT: Draft = {
@@ -67,6 +80,11 @@ const EMPTY_DRAFT: Draft = {
   temperature: 0,
   prompt_prefix: "",
   extra_headers_text: "{}",
+  search_provider: "",
+  search_api_key: "",
+  search_base_url: "",
+  search_max_results: 5,
+  agent_max_steps: 6,
 };
 
 function parseHeaders(text: string): Record<string, string> {
@@ -98,6 +116,11 @@ function toDraft(cfg: SongAIConfig): Draft {
     temperature: cfg.temperature ?? 0,
     prompt_prefix: cfg.prompt_prefix || "",
     extra_headers_text: JSON.stringify(cfg.extra_headers || {}, null, 2),
+    search_provider: cfg.search_provider || "",
+    search_api_key: "",
+    search_base_url: cfg.search_base_url || "",
+    search_max_results: cfg.search_max_results ?? 5,
+    agent_max_steps: cfg.agent_max_steps ?? 6,
   };
 }
 
@@ -112,6 +135,11 @@ function toInput(draft: Draft): SongAIConfigInput {
     temperature: Math.min(2, Math.max(0, Number(draft.temperature) || 0)),
     prompt_prefix: draft.prompt_prefix,
     extra_headers: parseHeaders(draft.extra_headers_text),
+    search_provider: draft.search_provider,
+    ...(draft.search_api_key.trim() ? { search_api_key: draft.search_api_key.trim() } : {}),
+    search_base_url: draft.search_base_url.trim(),
+    search_max_results: Number(draft.search_max_results) || 5,
+    agent_max_steps: Number(draft.agent_max_steps) || 6,
   };
 }
 
@@ -502,6 +530,73 @@ export default function AITab({
               </button>
             </div>
           </div>
+        </div>
+
+        <div className="song-section-title">
+          <b>联网搜索（审核 Agent 工具）</b>
+        </div>
+        <div className="song-form-grid">
+          <label className="field">
+            <span>搜索服务预设</span>
+            <select
+              className="select"
+              value={draft.search_provider}
+              onChange={(e) => patch({ search_provider: e.target.value })}
+            >
+              {SEARCH_PROVIDERS.map((item) => (
+                <option key={item.key} value={item.key}>{item.label}</option>
+              ))}
+            </select>
+            <small className="muted">
+              审核 Agent 可按需联网查证歌曲背景、作品出处、歌手资料、评论与争议；留空则只凭模型已有知识判定。
+            </small>
+          </label>
+          <label className="field">
+            <span>搜索 API Key</span>
+            <input
+              className="input"
+              type="password"
+              autoComplete="new-password"
+              value={draft.search_api_key}
+              placeholder={cfg?.search_api_key_set ? "已保存，留空表示不修改" : "未配置"}
+              onChange={(e) => patch({ search_api_key: e.target.value })}
+            />
+          </label>
+        </div>
+        {draft.search_provider === "searxng" && (
+          <label className="field">
+            <span>SearXNG 实例 Base URL</span>
+            <input
+              className="input"
+              value={draft.search_base_url}
+              placeholder="https://searx.example.com"
+              onChange={(e) => patch({ search_base_url: e.target.value })}
+            />
+          </label>
+        )}
+        <div className="song-form-grid">
+          <label className="field">
+            <span>单次搜索返回条数（1–10）</span>
+            <input
+              className="input"
+              type="number"
+              min={1}
+              max={10}
+              value={draft.search_max_results}
+              onChange={(e) => patch({ search_max_results: Number(e.target.value) })}
+            />
+          </label>
+          <label className="field">
+            <span>Agent 最大轮数（2–12）</span>
+            <input
+              className="input"
+              type="number"
+              min={2}
+              max={12}
+              value={draft.agent_max_steps}
+              onChange={(e) => patch({ agent_max_steps: Number(e.target.value) })}
+            />
+          </label>
         </div>
 
         <button

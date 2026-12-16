@@ -177,10 +177,19 @@ class SongAIConfigAdmin(_SongReadOnlyAdmin):
     list_display = ["__str__", "enabled", "model", "api_key_set", "updated_at"]
     readonly_fields = [
         "enabled", "base_url", "api_key_set", "model", "extra_headers",
-        "timeout_seconds", "temperature", "prompt_prefix", "created_at", "updated_at",
+        "timeout_seconds", "temperature", "prompt_prefix",
+        "search_provider", "search_api_key_set", "search_base_url",
+        "search_max_results", "agent_max_steps",
+        "created_at", "updated_at",
     ]
     fieldsets = (
         ("连接", {"fields": ("enabled", "base_url", "api_key_set", "model")}),
+        ("联网搜索（Agent 工具）", {
+            "fields": (
+                "search_provider", "search_api_key_set", "search_base_url",
+                "search_max_results", "agent_max_steps",
+            ),
+        }),
         ("高级", {"fields": ("extra_headers", "timeout_seconds", "temperature", "prompt_prefix")}),
         ("记录", {"fields": ("created_at", "updated_at")}),
     )
@@ -188,6 +197,10 @@ class SongAIConfigAdmin(_SongReadOnlyAdmin):
     @admin.display(boolean=True, description="已配置 Key")
     def api_key_set(self, obj):
         return bool(obj and obj.api_key)
+
+    @admin.display(boolean=True, description="已配置搜索 Key")
+    def search_api_key_set(self, obj):
+        return bool(obj and obj.search_api_key)
 
 
 @admin.register(SongSeason)

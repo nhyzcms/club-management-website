@@ -87,6 +87,12 @@ def snapshot_ai(actor) -> SongConfigSnapshot | None:
             "timeout_seconds": cfg.timeout_seconds,
             "temperature": float(cfg.temperature or 0),
             "prompt_prefix": cfg.prompt_prefix or "",
+            "search_provider": cfg.search_provider or "",
+            # 搜索 Key 同 api_key：快照只记「是否设置过」，不存明文。
+            "search_api_key_set": bool(cfg.search_api_key),
+            "search_base_url": cfg.search_base_url or "",
+            "search_max_results": int(cfg.search_max_results or 5),
+            "agent_max_steps": int(cfg.agent_max_steps or 6),
         },
         actor=actor,
     )
@@ -187,6 +193,8 @@ def restore_ai(snapshot: SongConfigSnapshot, actor) -> SongAIConfig:
         for field in (
             "enabled", "base_url", "model", "extra_headers",
             "timeout_seconds", "temperature", "prompt_prefix",
+            "search_provider", "search_base_url", "search_max_results",
+            "agent_max_steps",
         ):
             if field in data:
                 setattr(cfg, field, data[field])
