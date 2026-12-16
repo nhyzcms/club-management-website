@@ -196,6 +196,15 @@ class HeaderTest(LegacyTestCase):
         self.assertNotIn("javascript:", body.lower())
         self.assertIn("/static/legacy/legacy.css", body)
 
+    def test_ie7_middle_dots_are_wrapped_outside_title(self):
+        response = self.client.get(
+            "/legacy/news/",
+            headers={"user-agent": "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 6.1)"},
+        )
+        body = response.content.decode()
+        self.assertIn('<span class="branddot">·</span>', body)
+        self.assertIn("<title>新闻 · 南汇一中传媒社</title>", body)
+
 
 class IE4LayoutTest(LegacyTestCase):
     """IE 4.01 / Win95 现在统一跳到 /legacy-retro/；降级 HTML 仍做单元测试。"""
@@ -1064,7 +1073,7 @@ class NewsListTest(LegacyTestCase):
         self.approved.tags.add(public_tag)
         self.pending.tags.add(pending_tag)
         body = self.client.get("/legacy/news/").content.decode()
-        self.assertIn("公开标签 · 1", body)
+        self.assertIn('公开标签 <span class="branddot">·</span> 1', body)
         # 待审稿件既不该出现在列表里，也不该借标签名泄露出来。
         self.assertNotIn("待审标签", body)
 
@@ -2089,7 +2098,11 @@ class SiteEnvironmentTest(TestCase):
     def test_test_env_shows_banner_and_hides_entry(self):
         body = self._body()
         self.assertIn('class="test-banner"', body)
-        self.assertIn("测试环境 · 数据与生产隔离 · 请勿录入真实数据", body)
+        self.assertIn(
+            '测试环境 <span class="branddot">·</span> 数据与生产隔离 '
+            '<span class="branddot">·</span> 请勿录入真实数据',
+            body,
+        )
         self.assertIn("返回生产", body)
         self.assertIn(PRODUCTION_URL, body)
         self.assertNotIn('class="footer-test-env"', body)
