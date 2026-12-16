@@ -6,6 +6,7 @@
   <div class="crumb"><a href="{% url 'legacy:home' %}">首页</a> &rsaquo; 关于我们</div>
 </div>
 <div class="about-layout">
+<!--[if lt IE 7]><table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td width="22%" valign="top"><![endif]-->
   <div class="about-nav">
     <div class="about-nav-inner">
       <h3>目录</h3>
@@ -15,6 +16,7 @@
       </ul>
     </div>
   </div>
+<!--[if lt IE 7]></td><td width="4%">&nbsp;</td><td width="74%" valign="top"><![endif]-->
   <div class="about-main">
     <div class="article">
       <p class="meta">成立时间：{{ page.founded|default:"暂未填写" }}　指导教师：{{ page.advisor|default:"暂未填写" }}</p>
@@ -38,5 +40,6 @@
       {% endfor %}
     </div>
   </div>
+<!--[if lt IE 7]></td></tr></table><![endif]-->
 </div>
 {% endblock %}
