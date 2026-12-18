@@ -453,7 +453,7 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
     if teacher:
         data["student"] = {
             "id": sub.student_id,
-            "real_name": sub.student.real_name,
+            "real_name": services.student_real_name(sub.student),
             "grade": sub.student.grade.label if sub.student.grade_id else "",
             "grade_key": sub.student.grade.key if sub.student.grade_id else "",
             "class_name": sub.student.klass.name if sub.student.klass_id else "",
@@ -505,7 +505,7 @@ def _draw_payload(draw: SongDraw, *, public: bool = False) -> dict:
             "url": sub.url,
         }
         if not public:
-            data["song"]["student_name"] = sub.student.real_name
+            data["song"]["student_name"] = services.student_real_name(sub.student)
     return data
 
 
@@ -675,7 +675,7 @@ class ProfileView(APIView):
             return Response({"detail": str(exc)}, status=400)
         return Response({
             "student": {
-                "real_name": student.real_name,
+                "real_name": services.student_real_name(student),
                 "grade": student.grade.label if student.grade_id else "",
                 "class_name": student.klass.name if student.klass_id else "",
                 "class_locked": student.class_locked_at is not None,
@@ -1949,6 +1949,7 @@ def _admin_submission_queryset(request, season):
             Q(title__icontains=keyword)
             | Q(artist__icontains=keyword)
             | Q(student__real_name__icontains=keyword)
+            | Q(student__user__identity_record__real_name__icontains=keyword)
             | Q(student__user__username__icontains=keyword)
         )
     return qs.order_by("-created_at", "-id")
@@ -2010,7 +2011,7 @@ class AdminStudentProfileView(APIView):
         )
         return Response({"student": {
             "id": student.pk,
-            "real_name": student.real_name,
+            "real_name": services.student_real_name(student),
             "grade": student.grade.label if student.grade_id else "",
             "grade_key": student.grade.key if student.grade_id else "",
             "class_name": student.klass.name if student.klass_id else "",
@@ -2232,7 +2233,7 @@ class AdminExportSubmissionsView(APIView):
                 _export_local_time(sub.created_at),
                 student.grade.label if student.grade_id else "",
                 student.klass.name if student.klass_id else "",
-                student.real_name,
+                services.student_real_name(student),
                 sub.title,
                 sub.artist,
                 sub.get_platform_display(),  # type: ignore[attr-defined]
@@ -2302,7 +2303,7 @@ class AdminExportScheduleView(APIView):
                 sub.artist if sub else "",
                 sub.get_platform_display() if sub else "",  # type: ignore[attr-defined]
                 sub.url if sub else "",
-                sub.student.real_name if sub else "",
+                services.student_real_name(sub.student) if sub else "",
                 draw.get_status_display(),  # type: ignore[attr-defined]
                 draw.deferred_from.isoformat() if draw.deferred_from else "",
                 lifecycle.visible_draw_note(draw),
