@@ -529,17 +529,20 @@ def verification_email_bind_view(request):
 @require_POST
 @login_required
 def verification_manual_submit_view(request):
-    """人工审批通道：提交身份证明（#38 / ADR-0006）。
+    """实名认证通道（manual）：提交身份证明（#38 / ADR-0006；2026-12-18 改名）。
 
-    multipart：real_name + identity（在校生 / 外校生 / 毕业生 / 家长 / 教师）+ proof_files[]
-    （1~3 张 jpg/png/webp，单张 ≤5MB）。把 manual 通道置 pending + IdentityProof 累加（永久
-    留底，审核通过后亦不删）。仅当 manual 当前 none / rejected / 已过期 可提交（pending 审核中、
-    已通过且未过期 不可重复）。real_name / identity 写入 Profile（人工审核需知真实身份）。
+    multipart：real_name + identity（在校生 / 外校生 / 毕业生 / 家长 / 教师）+ card_no
+    （校牌号：在校生 / 毕业生必填，其余身份不读）+ proof_files[]（1~3 张 jpg/png/webp，
+    单张 ≤5MB）。把 manual 通道置 pending + IdentityProof 累加（永久留底，审核通过后亦不删）。
+    仅当 manual 当前 none / rejected / 已过期 可提交（pending 审核中、已通过且未过期 不可重复）。
+    real_name / identity / pending_card_no 写入 AccountIdentity（人工审核需知真实身份）。
+    通过后实名资料锁定（见 ``_realname_locked``）：重新提交时不可改姓名 / 身份 / 校牌号。
     """
     if not get_policy().verification_enabled:
         return _verification_closed_response()
     real_name = (request.POST.get("real_name") or "").strip()
     identity = (request.POST.get("identity") or "").strip()
+    card_no = (request.POST.get("card_no") or "").strip()
     proof_files = request.FILES.getlist("proof_files")
 
     errors = []
@@ -547,6 +550,15 @@ def verification_manual_submit_view(request):
         errors.append("请填写真实姓名")
     if identity not in IDENTITY_CHOICE_KEYS:
         errors.append("请选择有效身份")
+    # 校牌号（2026-12-18）：在校生 / 毕业生必填（与注册选填不同——实名认证要一次收齐）；
+    # 其余身份不登记，忽略传入值。
+    if identity in Profile.CARD_NO_IDENTITIES:
+        if not card_no:
+            errors.append("请填写校牌号")
+        elif len(card_no) > CARD_NO_MAX_LENGTH:
+            errors.append(f"校牌号不能超过 {CARD_NO_MAX_LENGTH} 个字符")
+    else:
+        card_no = ""
     if len(proof_files) < PROOF_MIN_COUNT:
         errors.append(f"请至少上传 {PROOF_MIN_COUNT} 张身份证明照片")
     elif len(proof_files) > PROOF_MAX_COUNT:
@@ -575,6 +587,25 @@ def verification_manual_submit_view(request):
     ):
         return JsonResponse({"error": "当前已通过认证，无需重复提交"}, status=400)
 
+    # 已通过实名认证（含已过期、重新认证）：实名资料锁定，重新提交不得改姓名 / 身份 / 校牌号。
+    if existing is not None and existing.status == Verification.STATUS_APPROVED:
+        prev_identity = AccountIdentity.objects.filter(user=user).first()
+        member_row = MemberIdentity.objects.filter(user=user).first()
+        prev_card = (
+            (member_row.card_no if member_row is not None
+             else getattr(prev_identity, "pending_card_no", ""))
+            or ""
+        ).strip()
+        if prev_identity is not None and (
+            (prev_identity.real_name or "").strip() != real_name
+            or (prev_identity.identity or "").strip() != identity
+            or prev_card != card_no
+        ):
+            return JsonResponse(
+                {"error": "已通过实名认证，实名资料不可修改；如需更正请联系管理员"},
+                status=400,
+            )
+
     with transaction.atomic():
         # none → 建 pending；rejected（重交）/ 已过期（重新认证）→ 回 pending + 清旧审核痕迹
         Verification.objects.update_or_create(
@@ -589,10 +620,11 @@ def verification_manual_submit_view(request):
         for f in proof_files:
             IdentityProof.objects.create(user=user, file=f)
         _get_or_create_profile(user)  # 确保 Profile 与新表行存在
-        AccountIdentity.objects.filter(user=user).update(
-            real_name=real_name or "",
-            identity=identity or "",
-        )
+        updates = {"real_name": real_name or "", "identity": identity or ""}
+        # 校牌号写入暂存（待名册匹配）；已绑定名册的以名册为准，不动暂存。
+        if not MemberIdentity.objects.filter(user=user).exists():
+            updates["pending_card_no"] = card_no
+        AccountIdentity.objects.filter(user=user).update(**updates)
 
     from messaging.services import notify_perm  # 局部导入：避免潜在循环依赖
 
@@ -1752,11 +1784,34 @@ def _real_name_edit_state(identity):
     return False, datetime(now.year + 1, 1, 1, tzinfo=REAL_NAME_TZ)
 
 
+def _realname_locked(user) -> bool:
+    """实名认证（manual）通过后实名资料锁定：本人侧 real_name / 身份 / 校牌号全部只读。
+
+    口径（2026-12-18 定）：manual 通道**存在 approved 记录**即锁（含已过期——过期
+    属于要重新认证，不属于可以改资料）。管理员后台的更正入口不受此限。
+    """
+    return Verification.objects.filter(
+        user=user,
+        channel=Verification.CHANNEL_MANUAL,
+        status=Verification.STATUS_APPROVED,
+    ).exists()
+
+
 def _profile_response(user, profile):
     identity = getattr(user, "identity_record", None)
     member = getattr(user, "member_identity", None)
     real_name = (getattr(identity, "real_name", "") or "").strip() if identity else ""
+    realname_locked = _realname_locked(user)
     real_name_editable, real_name_locked_until = _real_name_edit_state(identity)
+    if realname_locked:
+        real_name_editable = False
+        real_name_locked_until = None
+    if real_name_editable:
+        real_name_locked_reason = ""
+    elif realname_locked:
+        real_name_locked_reason = "verified"
+    else:
+        real_name_locked_reason = "yearly"
     if member is not None:
         # 已绑定名册：校牌号以学校档案为准，本人不可改（改也只会与名册冲突）。
         card_no = (member.card_no or "").strip()
@@ -1767,6 +1822,9 @@ def _profile_response(user, profile):
         # 只允许「从空补录一次」；已有值（含注册时填的）要更正请联系管理员。
         card_no_editable = not card_no
         card_no_locked_reason = "filled" if card_no else ""
+    if realname_locked:
+        card_no_editable = False
+        card_no_locked_reason = "verified"
     return {
         "user": {
             "id": user.id,
@@ -1793,6 +1851,8 @@ def _profile_response(user, profile):
                 None if real_name_editable or real_name_locked_until is None
                 else real_name_locked_until.isoformat()
             ),
+            # 姓名锁定原因：""=可改 / "yearly"=本年度已改过 / "verified"=已通过实名认证。
+            "real_name_locked_reason": real_name_locked_reason,
             "identity": getattr(identity, "identity", "") if identity else "",
             "card_no": card_no,
             "card_no_editable": card_no_editable,
@@ -1855,6 +1915,11 @@ def profile_update_view(request):
             locked_until = None
             if not new_name:
                 return JsonResponse({"error": "真实姓名不能为空"}, status=400)
+            if _realname_locked(request.user):
+                return JsonResponse(
+                    {"error": "已通过实名认证，实名资料不可自行修改；如需更正请联系管理员"},
+                    status=400,
+                )
             if len(new_name) > REAL_NAME_MAX_LENGTH:
                 return JsonResponse(
                     {"error": f"真实姓名不能超过 {REAL_NAME_MAX_LENGTH} 个字符"}, status=400,
@@ -1876,6 +1941,11 @@ def profile_update_view(request):
             name_changed = True
 
         if card_supplied and new_card != old_card:
+            if _realname_locked(request.user):
+                return JsonResponse(
+                    {"error": "已通过实名认证，实名资料不可自行修改；如需更正请联系管理员"},
+                    status=400,
+                )
             if member is not None:
                 return JsonResponse(
                     {"error": "校牌号以社员名册为准，如需更正请联系管理员"}, status=400,

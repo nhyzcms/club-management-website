@@ -3,7 +3,7 @@ import { api } from "../../api/client";
 import { redirectToStepUp, stepupHeaders } from "../../api/stepup";
 import { EMAIL_DOMAIN_BLOCKED_MESSAGE } from "../../api/shared";
 import { useSitePolicy } from "../../api/sitePolicy";
-import { IDENTITY_OPTIONS } from "../../types/profile";
+import { CARD_NO_IDENTITIES, IDENTITY_OPTIONS } from "../../types/profile";
 import { formatExpiry, formatRemaining, VALIDITY_CHANGED_EVENT, type ValiditySummary } from "../../utils/validity";
 import NoticeModal from "../NoticeModal";
 import "../../styles/profile.css";
@@ -39,7 +39,7 @@ const CHANNEL_META: Record<string, { label: string; desc: string }> = {
     desc: "后台将账号委任为管理员或超级管理员时，身份即视为已认证，无需再走邮箱或人工通道。",
   },
   email: { label: "邮箱认证", desc: "绑定并认证一个邮箱即可成为已认证用户。" },
-  manual: { label: "人工审批", desc: "提交身份证明，由管理员审核通过即成为已认证用户。" },
+  manual: { label: "实名认证", desc: "提交身份证明，由管理员审核通过即成为已认证用户。" },
   authcode: { label: "认证码", desc: "持有管理员发放的认证码时，输入码即可完成认证。" },
 };
 
@@ -201,6 +201,7 @@ function EmailCard({ card, onChanged, closed }: { card: ChannelCard; onChanged: 
 function ManualCard({ card, onChanged, closed }: { card: ChannelCard; onChanged: () => void; closed: boolean }) {
   const [realName, setRealName] = useState("");
   const [identity, setIdentity] = useState("");
+  const [cardNo, setCardNo] = useState("");
   const [files, setFiles] = useState<FileList | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState("");
@@ -209,11 +210,15 @@ function ManualCard({ card, onChanged, closed }: { card: ChannelCard; onChanged:
   const canSubmit = !closed && (card.status === "none" || card.status === "rejected");
   if (!canSubmit) return <CardShell card={card} />;
 
+  // 校牌号：在校生 / 毕业生实名认证时必填（与身份一起提交审核，不再事后单独补填）。
+  const needsCardNo = CARD_NO_IDENTITIES.includes(identity);
+
   const submit = () => {
-    if (!realName || !identity || !files || files.length === 0) return;
+    if (!realName || !identity || (needsCardNo && !cardNo.trim()) || !files || files.length === 0) return;
     const fd = new FormData();
     fd.append("real_name", realName);
     fd.append("identity", identity);
+    if (needsCardNo) fd.append("card_no", cardNo.trim());
     Array.from(files).forEach((f) => fd.append("proof_files", f));
     setSubmitting(true);
     setErr("");
@@ -223,6 +228,7 @@ function ManualCard({ card, onChanged, closed }: { card: ChannelCard; onChanged:
         setMsg("身份证明已提交，等待管理员审核。");
         setRealName("");
         setIdentity("");
+        setCardNo("");
         setFiles(null);
         onChanged();
       })
@@ -243,6 +249,11 @@ function ManualCard({ card, onChanged, closed }: { card: ChannelCard; onChanged:
             <option key={o.value} value={o.value}>{o.label}</option>
           ))}
         </select>
+        {needsCardNo && (
+          <input type="text" placeholder="校牌号（必填）" aria-label="校牌号" autoComplete="off" name="card_no"
+                 value={cardNo} disabled={submitting} maxLength={20}
+                 onChange={(e) => setCardNo(e.target.value)} />
+        )}
         <div className="verify-manual-upload">
           <label className="verify-manual-upload-label">学生证或其他证明材料（敏感信息可打码）</label>
           <input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={submitting}
@@ -252,7 +263,7 @@ function ManualCard({ card, onChanged, closed }: { card: ChannelCard; onChanged:
           </p>
         </div>
         <button className="btn btn-sm btn-primary" type="button"
-                disabled={submitting || !realName || !identity || !files || files.length === 0}
+                disabled={submitting || !realName || !identity || (needsCardNo && !cardNo.trim()) || !files || files.length === 0}
                 onClick={submit}>{submitting ? "提交中…" : label}</button>
       </div>
       {msg && <p className="muted verify-card-msg" role="status">{msg}</p>}

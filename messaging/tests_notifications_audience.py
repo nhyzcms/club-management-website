@@ -185,6 +185,7 @@ class WiringTest(TestCase):
             {
                 "real_name": "张三",
                 "identity": "student",
+                "card_no": "A123",
                 "proof_files": SimpleUploadedFile("a.png", PNG_BYTES, content_type="image/png"),
             },
             format="multipart",

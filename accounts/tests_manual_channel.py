@@ -1,17 +1,20 @@
-"""人工审批通道端到端（#38）：提交身份证明 / 通过·驳回·停用 / 驳回后重交 / 权限门禁。
+"""实名认证通道（manual，原「人工审批」）端到端（#38）：提交身份证明 / 通过·驳回·停用 / 驳回后重交 / 权限门禁。
 
 提交走 HTTP（面板动作）；通过 / 驳回 / 停用走 identity_review 服务（admin 批量动作与
 ``/auth/identity-reviews/`` API 共用）。本文件测提交 + admin 动作；API 见 tests_identity_review。
 证明材料（IdentityProof）永久留底、累加，审核通过后亦不删（审计）。
 """
+from datetime import timedelta
+
 from django.contrib import admin
 from django.contrib.auth.models import Permission, User
 from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, RequestFactory, TestCase
+from django.utils import timezone
 
 from accounts.admin import ProfileAdmin, approve_identity, disable_account, reject_identity
-from accounts.models import IdentityProof, Profile, Verification, is_verified
+from accounts.models import AccountIdentity, IdentityProof, Profile, Verification, is_verified
 
 SUBMIT = "/auth/verification/manual/submit/"
 
@@ -45,9 +48,12 @@ class ManualSubmitTest(TestCase):
         c.force_login(self.user)
         return c
 
-    def _submit(self, client, *, real_name="李四", identity="student", files=None):
+    def _submit(self, client, *, real_name="李四", identity="student", files=None, card_no="A123"):
         fs = files if files is not None else [proof()]
-        data = {"real_name": real_name, "identity": identity, "proof_files": fs if isinstance(fs, list) else [fs]}
+        data = {
+            "real_name": real_name, "identity": identity, "card_no": card_no,
+            "proof_files": fs if isinstance(fs, list) else [fs],
+        }
         return client.post(SUBMIT, data=data)
 
     # ---- 提交 ----
@@ -59,7 +65,47 @@ class ManualSubmitTest(TestCase):
         self.assertEqual(IdentityProof.objects.filter(user=self.user).count(), 1)
         self.user.profile.refresh_from_db()
         self.assertEqual(self.user.identity_record.real_name, "李四")
+        # 校牌号（2026-12-18）：在校生提交实名认证一并写入待绑校牌号。
+        self.assertEqual(self.user.identity_record.pending_card_no, "A123")
         self.assertFalse(is_verified(self.user))  # pending 不算已认证
+
+    def test_submit_requires_card_no_for_card_identities(self):
+        """在校生 / 毕业生：实名认证必须一起交校牌号。"""
+        for ident in ("student", "graduate"):
+            user = User.objects.create_user(username=f"noc_{ident}", password="p")
+            c = Client()
+            c.force_login(user)
+            resp = self._submit(c, identity=ident, card_no="")
+            self.assertEqual(resp.status_code, 400, f"{ident} 缺校牌号应被拒")
+            self.assertIn("校牌号", resp.json()["error"])
+
+    def test_submit_ignores_card_no_for_other_identities(self):
+        """教师 / 家长等：不登记校牌号，传入值被忽略。"""
+        user = User.objects.create_user(username="teacher_card", password="p")
+        c = Client()
+        c.force_login(user)
+        resp = self._submit(c, real_name="王老师", identity="teacher", card_no="XXX")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(AccountIdentity.objects.get(user=user).pending_card_no, "")
+
+    def test_resubmit_after_expiry_cannot_change_locked_realname(self):
+        """已通过实名认证（含已过期重认证）：不可在重新提交里改姓名 / 身份 / 校牌号。"""
+        self._submit(self._client())
+        Verification.objects.filter(
+            user=self.user, channel=Verification.CHANNEL_MANUAL,
+        ).update(
+            status=Verification.STATUS_APPROVED,
+            expires_at=timezone.now() - timedelta(days=1),
+        )
+        c = self._client()
+        resp = self._submit(c, real_name="改名")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        resp = self._submit(c, card_no="B999")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertEqual(AccountIdentity.objects.get(user=self.user).real_name, "李四")
+        # 原样（同名同牌号同身份）重新提交 → 允许
+        resp = self._submit(c, real_name="李四", card_no="A123")
+        self.assertEqual(resp.status_code, 200, resp.content)
 
     def test_submit_multiple_proofs_accumulate(self):
         resp = self._submit(self._client(), files=[proof(), proof("p2.png"), proof("p3.png")])

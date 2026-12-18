@@ -166,7 +166,8 @@ class IdentityReviewApiTest(TestCase):
         submitter.force_login(self.target)
         resubmit = submitter.post(
             SUBMIT,
-            data={"real_name": "李四新", "identity": "student", "proof_files": _proof("c.png")},
+            data={"real_name": "李四新", "identity": "student", "card_no": "A123",
+                  "proof_files": _proof("c.png")},
         )
         self.assertEqual(resubmit.status_code, 200, resubmit.content)
         self.v.refresh_from_db()
