@@ -691,6 +691,40 @@ class SongDayAttempt(models.Model):
         return f"{self.season.name} · {self.date} 无可播歌曲"
 
 
+class SongNextWeekExport(models.Model):
+    """次周准备歌单的导出版本记录（用于提示「已导出后清单有变化」）。
+
+    导出时把当前下周排期的内容指纹存下来；广播台/管理台每次对比当前指纹，
+    不一致就提示「次周歌单已变化，请重新导出／补齐文件」。
+    """
+
+    season = models.ForeignKey(
+        SongSeason, verbose_name="学期", on_delete=models.CASCADE, related_name="next_week_exports",
+    )
+    iso_year = models.PositiveSmallIntegerField("ISO 年")
+    iso_week = models.PositiveSmallIntegerField("ISO 周")
+    fingerprint = models.CharField("清单指纹", max_length=64)
+    exported_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="导出人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="song_next_week_exports",
+    )
+    exported_at = models.DateTimeField("导出时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌次周歌单导出记录"
+        verbose_name_plural = "跑操点歌次周歌单导出记录"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["season", "iso_year", "iso_week"],
+                name="songrequest_next_week_export_unique",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.season.name} · {self.iso_year}-W{self.iso_week:02d}"
+
+
 class SongQuotaAdjustment(models.Model):
     """投稿额度的自动调整流水（链接失效退还 / 撤销失效恢复）。
 
