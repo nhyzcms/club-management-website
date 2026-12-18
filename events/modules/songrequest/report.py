@@ -23,7 +23,7 @@ from django.utils import timezone
 
 from messaging.services import notify_perm
 
-from . import lifecycle
+from . import lifecycle, services
 from .models import SongDraw, SongWeek
 from .timeutils import song_today
 
@@ -75,7 +75,7 @@ def build_report(week: SongWeek) -> dict:
             "slot_index": draw.slot_index,
             "grade": draw.grade.label,
             "class_name": draw.klass.name if draw.klass_id else "",
-            "student_name": submission.student.real_name if submission is not None else "",
+            "student_name": services.student_real_name(submission.student) if submission is not None else "",
             "title": submission.title if submission is not None else "",
             "artist": submission.artist if submission is not None else "",
             "platform": submission.platform if submission is not None else "",

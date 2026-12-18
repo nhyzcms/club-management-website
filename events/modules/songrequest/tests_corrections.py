@@ -8,7 +8,7 @@ from rest_framework.test import APIClient
 
 from messaging.models import Notification
 
-from . import draw, lifecycle
+from . import draw, lifecycle, services
 from .models import SongClass, SongGrade, SongSeason, SongSubmission
 from .tests import SongFixture
 from .timeutils import song_today
@@ -34,12 +34,27 @@ class StudentCorrectionTests(SongFixture):
         self.assertEqual(resp.status_code, 200)
         self.student.refresh_from_db()
         self.assertEqual(self.student.real_name, "更正后")
+        from accounts.models import AccountIdentity
+        self.assertEqual(
+            AccountIdentity.objects.get(user=self.student.user).real_name, "更正后",
+        )
         self.assertEqual(self.student.grade_id, new_grade.pk)
         self.assertEqual(self.student.klass_id, new_class.pk)
         self.assertIsNotNone(self.student.class_locked_at)
         self.assertTrue(Notification.objects.filter(
             recipient=self.student.user, category="songrequest", event="correction",
         ).exists())
+
+    def test_name_is_read_from_account_real_name(self):
+        """读取姓名强制走账户实名 AccountIdentity.real_name（不是档案快照）。"""
+        from accounts.models import AccountIdentity
+        AccountIdentity.objects.filter(user=self.student.user).update(real_name="新实名")
+        self.student.refresh_from_db()
+        self.assertEqual(self.student.real_name, "甲")  # 快照仍是旧值
+        self.assertEqual(services.student_real_name(self.student), "新实名")
+        self.assertEqual(
+            services.quotas(self.season, self.student.user)["real_name"], "新实名",
+        )
 
     def test_unlock_class(self):
         resp = self.client.post(
