@@ -62,6 +62,17 @@ def account_real_name(user) -> str:
     return ((getattr(identity, "real_name", "") or "").strip())[:64]
 
 
+def actor_display_name(user) -> str:
+    """管理端展示用姓名：优先账户实名，空则回退登录名。
+
+    不要用 ``User.get_full_name()``：Django 按西方顺序拼 ``first_name last_name``，
+    中文名会显示成「名 姓」（如「煜 阙」），而且这两个字段不是本站的姓名来源。
+    """
+    if user is None:
+        return ""
+    return account_real_name(user) or user.username
+
+
 def get_student(season, user):
     return SongStudent.objects.filter(season=season, user=user).first()
 
