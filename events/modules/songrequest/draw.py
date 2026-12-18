@@ -12,17 +12,22 @@
 """
 from __future__ import annotations
 
+import hashlib
 import random
+from datetime import timedelta
 
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from . import lifecycle
+from .timeutils import song_today
 from .models import (
     SongClass,
+    SongDayAttempt,
     SongDayStop,
     SongDraw,
     SongGrade,
+    SongNextWeekExport,
     SongSeason,
     SongSubmission,
     SongWeek,
@@ -76,7 +81,33 @@ def ensure_week(season, day) -> SongWeek:
     return week
 
 
-def ensure_day(season, day) -> list[SongDraw]:
+def defer_stale_draws(season, day) -> int:
+    """跨日自动顺延：已排期但当天没被「已播放 / 链接失效」处理的歌曲回到待排池。
+
+    旧逻辑只找 ``scheduled_date`` 为空的待排 / 顺延记录：昨天排过但没点
+    「已播放」的歌会卡在 ``scheduled`` 上（既不在待播池，也没播），从此消失。
+    现在每次排当天之前先把更早日期上仍为 ``scheduled`` 的记录改回
+    ``deferred`` 并清掉日期 —— 「未处理」= 自动顺延（不算播放成功，不扣额度）。
+
+    只处理真正有歌的排期（``scheduled`` 一定带 submission）；空缺（vacant）是
+    已落定结果，不在此列。
+    """
+    stale = list(
+        SongDraw.objects.select_for_update().filter(
+            week__season=season,
+            scheduled_date__lt=day,
+            status=SongDraw.STATUS_SCHEDULED,
+        )
+    )
+    for draw in stale:
+        draw.deferred_from = draw.scheduled_date
+        draw.scheduled_date = None
+        draw.status = SongDraw.STATUS_DEFERRED
+        draw.save(update_fields=["deferred_from", "scheduled_date", "status"])
+    return len(stale)
+
+
+def ensure_day(season, day, *, defer_stale: bool = True) -> list[SongDraw]:
     """确保今天最多排一首；返回今天的播放单（已播放 / 链接失效也一并返回）。
 
     锁学期行：学生首屏、公开歌单、广播台和管理端可能同时触发惰性排期。
@@ -92,6 +123,10 @@ def ensure_day(season, day) -> list[SongDraw]:
         if SongDayStop.objects.filter(season=season, date=day).exists():
             return []
         ensure_week(season, day)
+        # 跨日自动顺延：昨天排了但没点「已播放」/「链接失效」的歌，先放回待排池。
+        # （提前生成下周排期时按「今天」扫一次即可，别把刚排好的未来日期又扫回来。）
+        if defer_stale:
+            defer_stale_draws(season, day)
 
         existing = list(
             SongDraw.objects.filter(week__season=season, scheduled_date=day)
@@ -100,10 +135,15 @@ def ensure_day(season, day) -> list[SongDraw]:
         )
         if existing:
             return existing
+        # 今天已经试过抽取、确实没有可播歌曲 → 不重抽（下一个跑操日再评估）。
+        if SongDayAttempt.objects.filter(season=season, date=day).exists():
+            return []
 
+        # 按「更早的顺延件 → 本周年级轮转顺序」扫描可排名额；某个名额没歌就跳过、
+        # 继续下一个班级 / 年级 —— 不让无歌的名额占住当天（用户口径 2026-12-17）。
         # 先锁主表行，再单独取关联对象：PostgreSQL 不允许 FOR UPDATE 作用在
         # 可空外连接（draw.klass / draw.submission）的 NULL 侧。
-        locked = (
+        candidates = list(
             SongDraw.objects.select_for_update()
             .filter(
                 week__season=season,
@@ -112,18 +152,28 @@ def ensure_day(season, day) -> list[SongDraw]:
                 status__in=[SongDraw.STATUS_PENDING, SongDraw.STATUS_DEFERRED],
             )
             .order_by("week__iso_year", "week__iso_week", "slot_index")
-            .first()
+            .values_list("pk", "status")
         )
-        if locked is None:
-            return []
-        draw = SongDraw.objects.select_related("grade", "klass", "submission").get(pk=locked.pk)
-        draw.status = SongDraw.STATUS_SCHEDULED
-        draw.scheduled_date = day
-        update_fields = ["status", "scheduled_date"]
-        if lifecycle.clear_stop_note(draw):
-            update_fields.extend(["note", "undo_state"])
-        draw.save(update_fields=update_fields)
-        populate_draw(draw, season)
+        placed = False
+        for pk, before_status in candidates:
+            draw = SongDraw.objects.select_related("grade", "klass", "submission").get(pk=pk)
+            draw.status = SongDraw.STATUS_SCHEDULED
+            draw.scheduled_date = day
+            update_fields = ["status", "scheduled_date"]
+            if lifecycle.clear_stop_note(draw):
+                update_fields.extend(["note", "undo_state"])
+            draw.save(update_fields=update_fields)
+            populate_draw(draw, season)
+            if draw.submission_id:
+                placed = True
+                break
+            # 无候选：名额让位（还原为原状态、不占今天），继续下一个年级/名额。
+            draw.status = before_status
+            draw.scheduled_date = None
+            draw.save(update_fields=["status", "scheduled_date"])
+        if not placed:
+            # 所有可排名额都扫过一遍，确实没有可播歌曲 → 记下「今天已尝试」。
+            SongDayAttempt.objects.get_or_create(season=season, date=day)
 
     return list(
         SongDraw.objects.filter(week__season=season, scheduled_date=day)
@@ -480,3 +530,70 @@ def pending_submissions_for_class(season, klass, *, exclude_ids=None):
         status=SongSubmission.STATUS_APPROVED,
         student__success_count=0,
     ).exclude(pk__in=exclude_ids or []).order_by("id")
+
+
+def next_week_bounds(today) -> tuple:
+    """下一周的周一、周日（ISO 周）。"""
+    monday = today - timedelta(days=today.isoweekday() - 1) + timedelta(days=7)
+    return monday, monday + timedelta(days=6)
+
+
+def generate_next_week(season, today=None) -> dict:
+    """提前生成下一周排期（周前离线准备歌单用）。
+
+    与逐日 ``ensure_day`` 同一套规则：先把本周未处理（已排期但没点已播放/
+    失效）的歌自动顺延，然后依次排满下一周每个跑操日。生成后下周每天的
+    ``ensure_day`` 都会直接沿用既有结果（当天结果固定、不重抽）。
+
+    只允许在本周跑操日全部结束之后调用：否则会把本周还没播（可能今天
+    下午就播）的排期提前当顺延带走。
+    """
+    today = today or song_today()
+    monday_this = today - timedelta(days=today.isoweekday() - 1)
+    if any(season.is_running_on(monday_this + timedelta(days=i)) and
+           monday_this + timedelta(days=i) >= today for i in range(7)):
+        raise lifecycle.SongStateError("本周还有跑操日没结束：结束后再提前生成下周排期")
+
+    monday, _sunday = next_week_bounds(today)
+    days = [monday + timedelta(days=i) for i in range(7) if season.is_running_on(monday + timedelta(days=i))]
+    if not days:
+        raise lifecycle.SongStateError("下一周没有跑操日（已超出学期或都是非跑操日）")
+
+    # 先按今天把本周未处理的排期结算为顺延（它们会排到下周最前面）。
+    defer_stale_draws(season, today)
+    total = 0
+    for day in days:
+        total += len(ensure_day(season, day, defer_stale=False))
+    iso = monday.isocalendar()
+    return {
+        "iso_year": int(iso[0]),
+        "iso_week": int(iso[1]),
+        "days": [day.isoformat() for day in days],
+        "count": total,
+    }
+
+
+def next_week_fingerprint(season, iso_year: int, iso_week: int) -> str:
+    """下一周排期内容指纹（清单是否有变化，看它就行）。"""
+    rows = SongDraw.objects.filter(
+        week__season=season, week__iso_year=iso_year, week__iso_week=iso_week,
+    ).order_by("scheduled_date", "slot_index", "id").values_list(
+        "id", "scheduled_date", "slot_index", "grade_id", "klass_id", "submission_id", "status",
+    )
+    payload = "|".join(
+        ",".join("" if value is None else str(value) for value in row) for row in rows
+    )
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()
+
+
+def next_week_export_changed(season, today=None) -> bool:
+    """导出过次周歌单、且之后再变化 → True（提示重新导出）。"""
+    today = today or song_today()
+    monday, _sunday = next_week_bounds(today)
+    iso = monday.isocalendar()
+    record = SongNextWeekExport.objects.filter(
+        season=season, iso_year=int(iso[0]), iso_week=int(iso[1]),
+    ).first()
+    if record is None:
+        return False
+    return record.fingerprint != next_week_fingerprint(season, int(iso[0]), int(iso[1]))

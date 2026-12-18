@@ -10,8 +10,15 @@ from django.utils import timezone
 from . import ai, lifecycle, metadata as metadata_module
 from .defaults import default_rule_values
 from .links import LinkError, normalize_artist, normalize_title, parse_song_url
-from .models import SongClass, SongGrade, SongRule, SongStudent, SongSubmission
-from .timeutils import song_today
+from .models import (
+    SongClass,
+    SongGrade,
+    SongQuotaAdjustment,
+    SongRule,
+    SongStudent,
+    SongSubmission,
+)
+from .timeutils import SONG_TZ, song_today
 
 
 
@@ -480,3 +487,101 @@ def refund_submission_quota(student: SongStudent, actor) -> SongStudent:
         group=f"student:{student.pk}",
     )
     return student
+
+
+def _quota_adjust_balance(submission: SongSubmission) -> int:
+    """这首投稿「已退未还」的累计次数（退还流水 - 恢复流水）。"""
+    refunded = restored = 0
+    for kind, delta in SongQuotaAdjustment.objects.filter(
+        submission=submission,
+    ).values_list("kind", "submit_delta"):
+        if kind == SongQuotaAdjustment.KIND_REFUND:
+            refunded += delta
+        elif kind == SongQuotaAdjustment.KIND_RESTORE:
+            restored += delta
+    return refunded - restored
+
+
+def refund_quota_for_invalid(
+    submission: SongSubmission, *, actor=None, note: str = "",
+) -> bool:
+    """链接失效：同事务退还投稿额度（累计 + 当日），按流水幂等。
+
+    用户口径（2026-12-17）：链接失效都返还；若次日才点失效，只返累计，不改
+    已过去日期的当日计数 —— 当日计数只在 ``last_submit_date == 今天`` 时才有
+    意义，隔天就不动它。返回是否本次真的退了。
+    """
+    with transaction.atomic():
+        student = SongStudent.objects.select_for_update().get(pk=submission.student_id)
+        if _quota_adjust_balance(submission) > 0:
+            return False
+        today = song_today()
+        submit_delta = 1 if student.submit_count > 0 else 0
+        day_delta = (
+            1 if student.last_submit_date == today and student.day_submit_count > 0 else 0
+        )
+        if submit_delta == 0 and day_delta == 0:
+            return False
+        student.submit_count -= submit_delta
+        student.day_submit_count -= day_delta
+        student.save(update_fields=["submit_count", "day_submit_count", "updated_at"])
+        SongQuotaAdjustment.objects.create(
+            submission=submission,
+            student=student,
+            kind=SongQuotaAdjustment.KIND_REFUND,
+            submit_delta=submit_delta,
+            day_delta=day_delta,
+            actor=actor,
+            note=(note or "链接失效自动退还")[:300],
+        )
+        lifecycle.audit(
+            submission.season, actor, "quota_refund_invalid",
+            target_type="submission", target_id=submission.pk,
+            detail={"submit_delta": submit_delta, "day_delta": day_delta},
+        )
+    return True
+
+
+def restore_quota_for_invalid_undo(submission: SongSubmission, *, actor=None) -> bool:
+    """撤销「链接失效」：把之前的自动退款反向补回（恢复原额度占用）。"""
+    with transaction.atomic():
+        student = SongStudent.objects.select_for_update().get(pk=submission.student_id)
+        if _quota_adjust_balance(submission) <= 0:
+            return False
+        last_refund = (
+            SongQuotaAdjustment.objects.filter(
+                submission=submission, kind=SongQuotaAdjustment.KIND_REFUND,
+            ).order_by("-id").first()
+        )
+        submit_delta = last_refund.submit_delta if last_refund is not None else 0
+        today = song_today()
+        refund_day = (
+            timezone.localtime(last_refund.created_at, SONG_TZ).date()
+            if last_refund is not None and last_refund.created_at
+            else None
+        )
+        day_delta = (
+            last_refund.day_delta
+            if last_refund is not None and refund_day == today and student.last_submit_date == today
+            else 0
+        )
+        if submit_delta == 0 and day_delta == 0:
+            return False
+        student.submit_count += submit_delta
+        student.day_submit_count += day_delta
+        student.save(update_fields=["submit_count", "day_submit_count", "updated_at"])
+        SongQuotaAdjustment.objects.create(
+            submission=submission,
+            student=student,
+            kind=SongQuotaAdjustment.KIND_RESTORE,
+            submit_delta=submit_delta,
+            day_delta=day_delta,
+            actor=actor,
+            note="撤销链接失效恢复",
+        )
+        lifecycle.audit(
+            submission.season, actor, "quota_restore_invalid_undo",
+            target_type="submission", target_id=submission.pk,
+            detail={"submit_delta": submit_delta, "day_delta": day_delta},
+        )
+    return True

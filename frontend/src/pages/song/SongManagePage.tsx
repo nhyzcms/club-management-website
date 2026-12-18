@@ -808,6 +808,34 @@ export default function SongManagePage() {
     }
   }
 
+  async function generateNextWeek() {
+    if (!window.confirm("确认提前生成下周排期？生成后下周每天的排期就固定，不再随机；本周还有跑操日时不能生成。")) return;
+    setLoading(true);
+    setError("");
+    try {
+      const result = await songApi.generateNextWeek({ season: seasonId });
+      setNotice(`已生成下周排期 ${result.iso_year}-W${String(result.iso_week).padStart(2, "0")}：共 ${result.count} 首。`);
+      await loadTab("week", seasonId);
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function exportNextWeek() {
+    setError("");
+    try {
+      await songDownload(
+        songApi.exportNextWeekUrl({ season: seasonId }),
+        "跑操点歌-次周准备歌单.xlsx",
+      );
+      setNotice("次周准备歌单已开始下载（含导出时间与清单版本）。");
+    } catch (err) {
+      setError(errMessage(err));
+    }
+  }
+
   if (allowed === null) return <AppShell><div className="container song-loading">正在检查权限…</div></AppShell>;
   if (!allowed) {
     return (
@@ -1298,9 +1326,17 @@ export default function SongManagePage() {
                   本周排期
                   {weekInfo ? ` · ${weekInfo.iso_year}-W${String(weekInfo.iso_week).padStart(2, "0")}` : ""}
                 </h3>
-                <button className="btn btn-secondary btn-sm" type="button" onClick={exportSchedule}>
-                  导出排期 Excel
-                </button>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button className="btn btn-secondary btn-sm" type="button" onClick={exportSchedule}>
+                    导出排期 Excel
+                  </button>
+                  <button className="btn btn-secondary btn-sm" type="button" disabled={loading} onClick={generateNextWeek}>
+                    提前生成下周排期
+                  </button>
+                  <button className="btn btn-secondary btn-sm" type="button" onClick={exportNextWeek}>
+                    导出次周准备歌单
+                  </button>
+                </div>
               </div>
               {weekGradeLabels.length > 0 && (
                 <p className="muted">本周年级顺序：{weekGradeLabels.join(" → ")}</p>
