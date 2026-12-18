@@ -472,6 +472,63 @@ def _rewrite_images(cleaned, hosts, ie3=False):
     return text, rewriter.external, rewriter.unsupported
 
 
+_LAYOUT_BLOCK_TAGS = frozenset((
+    "p", "div", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6",
+    "blockquote", "pre", "table", "thead", "tbody", "tfoot", "tr", "td",
+    "th", "caption", "figure", "figcaption", "hr", "br",
+))
+_RETRO_MEDIA_RE = re.compile(
+    r"<picture\b[^>]*>.*?</picture>|<img\b[^>]*>",
+    re.I | re.S,
+)
+_TAG_NAME_RE = re.compile(r"/?\s*([a-zA-Z0-9]+)")
+
+
+def _tag_name(raw):
+    match = _TAG_NAME_RE.match(raw.strip())
+    return match.group(1).lower() if match else ""
+
+
+def _retro_break_images(html):
+    """retro 没有可用的 CSS 块级图片规则，用 <br> 把内联图片分行。
+
+    只处理清洗后已经转义过的标签：属性里的 ``>`` 已是 ``&gt;``，
+    所以按标签边界扫描是安全的。``<picture>`` 整体算一张图，不能把
+    ``<br>`` 插进它内部（旧浏览器不认 picture，只渲染里面的 img）。
+    """
+    lowered = html.lower()
+    if "<img" not in lowered and "<picture" not in lowered:
+        return html
+    edits = []
+    for match in _RETRO_MEDIA_RE.finditer(html):
+        start, end = match.span()
+        before = html[:start].rstrip()
+        after = html[end:].lstrip()
+        break_before = False
+        if before:
+            last = re.search(r"<([^>]*)>$", before)
+            if last is None:
+                break_before = True
+            else:
+                break_before = _tag_name(last.group(1)) not in _LAYOUT_BLOCK_TAGS
+        break_after = False
+        if after:
+            first = re.match(r"<([^>]*)>", after)
+            if first is None:
+                break_after = True
+            else:
+                name = _tag_name(first.group(1))
+                if name not in ("img", "picture"):
+                    break_after = name not in _LAYOUT_BLOCK_TAGS
+        if break_before:
+            edits.append((start, start, "<br>"))
+        if break_after:
+            edits.append((end, end, "<br>"))
+    for start, end, replacement in sorted(edits, reverse=True):
+        html = html[:start] + replacement + html[end:]
+    return html
+
+
 def _clip(text):
     """超过 MAX_HTML_CHARS 就在标签边界截断，返回 (截断后的文本, 是否截断)。"""
     if len(text) <= MAX_HTML_CHARS:
@@ -482,9 +539,11 @@ def _clip(text):
     return text[:cut], True
 
 
-def _cache_key(text, hosts, ie3=False):
+def _cache_key(text, hosts, ie3=False, retro=False):
     digest = hashlib.sha1(CACHE_TAG.encode("ascii"))
     digest.update(b"\x1d" + (b"ie3" if ie3 else b"std"))
+    if retro:
+        digest.update(b"+retro")
     for host in sorted(hosts):
         digest.update(b"\x1f")
         digest.update(host.encode("utf-8", "replace"))
@@ -507,7 +566,7 @@ def _store(key, value):
         pass
 
 
-def sanitize_legacy_html(html, own_hosts=(), ie3=False):
+def sanitize_legacy_html(html, own_hosts=(), ie3=False, retro=False):
     """清洗正文，返回 (安全 HTML, 跨域图片张数, 格式不支持张数)。
 
     own_hosts 是本机认可的主机名集合（见 views._own_hosts），
@@ -519,7 +578,7 @@ def sanitize_legacy_html(html, own_hosts=(), ie3=False):
     text, truncated = _clip(html)
     key = None
     if len(text) >= CACHE_MIN_CHARS:
-        key = _cache_key(text, hosts, ie3)
+        key = _cache_key(text, hosts, ie3, retro)
         hit = _cached(key)
         if hit is not None:
             out, external, unsupported = hit
@@ -537,6 +596,8 @@ def sanitize_legacy_html(html, own_hosts=(), ie3=False):
         strip_comments=True,
     )
     out, external, unsupported = _rewrite_images(cleaned, hosts, ie3=ie3)
+    if retro:
+        out = _retro_break_images(out)
     if key is not None:
         _store(key, (out, external, unsupported))
     if truncated:
