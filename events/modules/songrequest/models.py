@@ -661,3 +661,51 @@ class SongAuditLog(models.Model):
 
     def __str__(self) -> str:
         return f"{self.action} · {self.created_at:%Y-%m-%d %H:%M}"
+
+
+class SongQuotaAdjustment(models.Model):
+    """投稿额度的自动调整流水（链接失效退还 / 撤销失效恢复）。
+
+    「链接失效 → 自动退还投稿次数」必须幂等：同一首投稿重复点、并发点都只退
+    一次。这里用**流水余额**判定——累计退还额 > 累计恢复额 才算「已退未还」，
+    退过就不再退；撤销失效把额度补回后，再次失效可以再退一次。
+
+    判定与扣减都在事务里、锁学生行；流水只是账本与审计依据。
+    """
+
+    KIND_REFUND = "refund"
+    KIND_RESTORE = "restore"
+    KIND_CHOICES = [
+        (KIND_REFUND, "失效退还"),
+        (KIND_RESTORE, "撤销失效恢复"),
+    ]
+
+    submission = models.ForeignKey(
+        SongSubmission, verbose_name="投稿", on_delete=models.CASCADE,
+        related_name="quota_adjustments",
+    )
+    student = models.ForeignKey(
+        SongStudent, verbose_name="学生", on_delete=models.CASCADE,
+        related_name="quota_adjustments",
+    )
+    kind = models.CharField("类型", max_length=12, choices=KIND_CHOICES)
+    submit_delta = models.PositiveSmallIntegerField("累计次数变动", default=0)
+    day_delta = models.PositiveSmallIntegerField("当日次数变动", default=0)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="操作人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="song_quota_adjustments",
+    )
+    note = models.CharField("备注", max_length=300, blank=True, default="")
+    created_at = models.DateTimeField("时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌额度调整"
+        verbose_name_plural = "跑操点歌额度调整"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["submission", "kind"], name="songreq_quota_adj_sub_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_kind_display()} · 投稿 #{self.submission_id}"  # type: ignore[attr-defined]

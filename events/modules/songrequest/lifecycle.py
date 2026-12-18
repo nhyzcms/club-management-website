@@ -447,6 +447,10 @@ def undo_invalid(draw_id: int, actor) -> SongDraw:
         old.status = SongSubmission.STATUS_SCHEDULED
         old.review_note = state.get("previous_review_note", "") or ""
         old.save(update_fields=["status", "review_note", "updated_at"])
+        # 撤销失效 = 退款的反向：把链接失效时退还的投稿额度重新占回去。
+        from .services import restore_quota_for_invalid_undo
+
+        restore_quota_for_invalid_undo(old, actor=actor)
         draw.submission = old
         draw.klass_id = state.get("klass") or draw.klass_id
         draw.status = SongDraw.STATUS_SCHEDULED if draw.scheduled_date else SongDraw.STATUS_DEFERRED
@@ -541,6 +545,11 @@ def mark_invalid(draw_id: int, actor, note: str = "") -> SongDraw:
             submission.review_note = (note or "播放当日链接失效")[:500]
             submission.save(update_fields=["status", "review_note", "updated_at"])
             _notify(submission.student.user, "invalid", submission, {"note": submission.review_note})
+            # 用户口径（2026-12-17）：「链接失效」= 踢出待播池 + 退还投稿额度。
+            # 同事务、按流水幂等（同一首重复点只退一次，撤销失效会反向补回）。
+            from .services import refund_quota_for_invalid
+
+            refund_quota_for_invalid(submission, actor=actor)
         draw.status = SongDraw.STATUS_INVALID
         draw.decided_by = actor
         draw.decided_at = now
@@ -586,16 +595,14 @@ def stop_day(season, day, actor) -> int:
         )
         if not created:
             return 0
+        # 只顺延「真有歌且未处理」的排期；空缺（vacant）不是歌，不能跟着顺延 ——
+        # 旧逻辑把 vacant 也改 deferred，空缺就一天接一天连续占日（同事 2026-12-17 发现）。
         draws = list(
             SongDraw.objects.select_for_update()
             .filter(
                 week__season=season,
                 scheduled_date=day,
-                status__in=[
-                    SongDraw.STATUS_SCHEDULED,
-                    SongDraw.STATUS_PENDING,
-                    SongDraw.STATUS_VACANT,
-                ],
+                status=SongDraw.STATUS_SCHEDULED,
             )
         )
         now = timezone.now()

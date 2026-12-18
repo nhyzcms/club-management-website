@@ -76,6 +76,32 @@ def ensure_week(season, day) -> SongWeek:
     return week
 
 
+def defer_stale_draws(season, day) -> int:
+    """跨日自动顺延：已排期但当天没被「已播放 / 链接失效」处理的歌曲回到待排池。
+
+    旧逻辑只找 ``scheduled_date`` 为空的待排 / 顺延记录：昨天排过但没点
+    「已播放」的歌会卡在 ``scheduled`` 上（既不在待播池，也没播），从此消失。
+    现在每次排当天之前先把更早日期上仍为 ``scheduled`` 的记录改回
+    ``deferred`` 并清掉日期 —— 「未处理」= 自动顺延（不算播放成功，不扣额度）。
+
+    只处理真正有歌的排期（``scheduled`` 一定带 submission）；空缺（vacant）是
+    已落定结果，不在此列。
+    """
+    stale = list(
+        SongDraw.objects.select_for_update().filter(
+            week__season=season,
+            scheduled_date__lt=day,
+            status=SongDraw.STATUS_SCHEDULED,
+        )
+    )
+    for draw in stale:
+        draw.deferred_from = draw.scheduled_date
+        draw.scheduled_date = None
+        draw.status = SongDraw.STATUS_DEFERRED
+        draw.save(update_fields=["deferred_from", "scheduled_date", "status"])
+    return len(stale)
+
+
 def ensure_day(season, day) -> list[SongDraw]:
     """确保今天最多排一首；返回今天的播放单（已播放 / 链接失效也一并返回）。
 
@@ -92,6 +118,8 @@ def ensure_day(season, day) -> list[SongDraw]:
         if SongDayStop.objects.filter(season=season, date=day).exists():
             return []
         ensure_week(season, day)
+        # 跨日自动顺延：昨天排了但没点「已播放」/「链接失效」的歌，先放回待排池。
+        defer_stale_draws(season, day)
 
         existing = list(
             SongDraw.objects.filter(week__season=season, scheduled_date=day)
