@@ -14,7 +14,7 @@ from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from accounts.models import AccountIdentity, MemberIdentity
+from accounts.models import AccountIdentity, MemberIdentity, Verification
 from accounts.testing import make_profile
 
 
@@ -176,3 +176,42 @@ class AdminRealNameEditTest(TestCase):
         self.assertEqual(identity.real_name, "更正名")
         # 管理员修改不写「本人自助修改」时间，不占用用户的年度机会。
         self.assertIsNone(identity.real_name_changed_at)
+
+
+class RealnameLockedAfterManualVerifiedTest(TestCase):
+    """实名认证（manual）通过后：实名资料本人只读（2026-12-18）。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="locked_u", password="x")
+        make_profile(user=self.user, real_name="张三", identity="student")
+        AccountIdentity.objects.filter(user=self.user).update(pending_card_no="2601001")
+        Verification.objects.create(
+            user=self.user, channel=Verification.CHANNEL_MANUAL,
+            status=Verification.STATUS_APPROVED,
+        )
+        self.client.force_login(self.user)
+
+    def test_payload_is_locked(self):
+        data = self.client.get("/auth/profile/").json()["profile"]
+        self.assertFalse(data["real_name_editable"])
+        self.assertEqual(data["real_name_locked_reason"], "verified")
+        self.assertFalse(data["card_no_editable"])
+        self.assertEqual(data["card_no_locked_reason"], "verified")
+
+    def test_update_rejects_name_and_card_change(self):
+        resp = self.client.post("/auth/profile/update/", {"real_name": "李四"})
+        self.assertEqual(resp.status_code, 400, resp.content)
+        resp = self.client.post("/auth/profile/update/", {"card_no": "9999999"})
+        self.assertEqual(resp.status_code, 400, resp.content)
+        identity = AccountIdentity.objects.get(user=self.user)
+        self.assertEqual(identity.real_name, "张三")
+        self.assertEqual(identity.pending_card_no, "2601001")
+
+    def test_locked_even_when_manual_verification_expired(self):
+        Verification.objects.filter(user=self.user).update(
+            expires_at=timezone.now() - timedelta(days=1),
+        )
+        data = self.client.get("/auth/profile/").json()["profile"]
+        self.assertFalse(data["real_name_editable"])
+        resp = self.client.post("/auth/profile/update/", {"real_name": "李四"})
+        self.assertEqual(resp.status_code, 400, resp.content)
