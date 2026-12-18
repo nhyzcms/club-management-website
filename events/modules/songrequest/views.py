@@ -1933,6 +1933,7 @@ def _admin_submission_queryset(request, season):
     """管理端投稿检索：状态 / 年级键 / 班级名 / 关键词（歌名、歌手、学生）。"""
     qs = SongSubmission.objects.filter(season=season).select_related(
         "season", "student__grade", "student__klass", "student__user", "reviewed_by",
+        "reviewed_by__identity_record",
     )
     status_filter = request.query_params.get("status")
     if status_filter and status_filter in dict(SongSubmission.STATUS_CHOICES):
@@ -2134,7 +2135,9 @@ class AdminAuditView(APIView):
             return error
         if season is None:
             return Response({"season": None, "total": 0, "results": []})
-        qs = SongAuditLog.objects.filter(season=season).select_related("actor")
+        qs = SongAuditLog.objects.filter(season=season).select_related(
+            "actor", "actor__identity_record",
+        )
         action = (request.query_params.get("action") or "").strip()
         if action:
             qs = qs.filter(action=action)
@@ -2149,7 +2152,7 @@ class AdminAuditView(APIView):
                 "id": row.pk,
                 "action": row.action,
                 "action_label": _AUDIT_ACTION_LABELS.get(row.action, row.action),
-                "actor": (actor.get_full_name() or actor.username) if actor else "系统",
+                "actor": services.actor_display_name(actor) if actor else "系统",
                 "target_type": row.target_type,
                 "target_id": row.target_id,
                 "detail": row.detail,
@@ -2241,7 +2244,7 @@ class AdminExportSubmissionsView(APIView):
                 sub.get_status_display(),  # type: ignore[attr-defined]
                 sub.ai_comment,
                 lifecycle.visible_review_note(sub),
-                (sub.reviewed_by.get_full_name() or sub.reviewed_by.username)
+                services.actor_display_name(sub.reviewed_by)
                 if sub.reviewed_by_id else "",
                 _export_local_time(sub.reviewed_at),
                 _export_local_time(sub.played_at),
