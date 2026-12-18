@@ -455,7 +455,8 @@ def undo_invalid(draw_id: int, actor) -> SongDraw:
         draw.klass_id = state.get("klass") or draw.klass_id
         draw.status = SongDraw.STATUS_SCHEDULED if draw.scheduled_date else SongDraw.STATUS_DEFERRED
         draw.note = state.get("previous_note", "") or ""
-        draw.undo_state = {}
+        # 退回上一步的撤销状态（连续失效的撤销链）；没有上一步就清空。
+        draw.undo_state = dict(state.get("prev") or {})
         draw.decided_by = actor
         draw.decided_at = now
         draw.save(update_fields=[
@@ -530,6 +531,8 @@ def mark_invalid(draw_id: int, actor, note: str = "") -> SongDraw:
             raise SongStateError("只有已排期的歌曲可以标记为链接失效")
         now = timezone.now()
         submission = draw.submission
+        # 连续多次「链接失效」把上一次的 undo_state 挂在 prev 里（撤销链）——
+        # 每步都能分别撤销，不再被后一次覆盖。
         draw.undo_state = {
             "action": "invalid",
             "submission": submission.pk if submission is not None else None,
@@ -539,6 +542,7 @@ def mark_invalid(draw_id: int, actor, note: str = "") -> SongDraw:
             "previous_note": draw.note or "",
             "previous_review_note": (submission.review_note or "") if submission is not None else "",
             "at": now.isoformat(),
+            "prev": dict(draw.undo_state or {}),
         }
         if submission is not None:
             submission.status = SongSubmission.STATUS_INVALID

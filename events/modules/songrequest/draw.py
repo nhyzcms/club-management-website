@@ -20,6 +20,7 @@ from django.utils import timezone
 from . import lifecycle
 from .models import (
     SongClass,
+    SongDayAttempt,
     SongDayStop,
     SongDraw,
     SongGrade,
@@ -128,10 +129,15 @@ def ensure_day(season, day) -> list[SongDraw]:
         )
         if existing:
             return existing
+        # 今天已经试过抽取、确实没有可播歌曲 → 不重抽（下一个跑操日再评估）。
+        if SongDayAttempt.objects.filter(season=season, date=day).exists():
+            return []
 
+        # 按「更早的顺延件 → 本周年级轮转顺序」扫描可排名额；某个名额没歌就跳过、
+        # 继续下一个班级 / 年级 —— 不让无歌的名额占住当天（用户口径 2026-12-17）。
         # 先锁主表行，再单独取关联对象：PostgreSQL 不允许 FOR UPDATE 作用在
         # 可空外连接（draw.klass / draw.submission）的 NULL 侧。
-        locked = (
+        candidates = list(
             SongDraw.objects.select_for_update()
             .filter(
                 week__season=season,
@@ -140,18 +146,28 @@ def ensure_day(season, day) -> list[SongDraw]:
                 status__in=[SongDraw.STATUS_PENDING, SongDraw.STATUS_DEFERRED],
             )
             .order_by("week__iso_year", "week__iso_week", "slot_index")
-            .first()
+            .values_list("pk", "status")
         )
-        if locked is None:
-            return []
-        draw = SongDraw.objects.select_related("grade", "klass", "submission").get(pk=locked.pk)
-        draw.status = SongDraw.STATUS_SCHEDULED
-        draw.scheduled_date = day
-        update_fields = ["status", "scheduled_date"]
-        if lifecycle.clear_stop_note(draw):
-            update_fields.extend(["note", "undo_state"])
-        draw.save(update_fields=update_fields)
-        populate_draw(draw, season)
+        placed = False
+        for pk, before_status in candidates:
+            draw = SongDraw.objects.select_related("grade", "klass", "submission").get(pk=pk)
+            draw.status = SongDraw.STATUS_SCHEDULED
+            draw.scheduled_date = day
+            update_fields = ["status", "scheduled_date"]
+            if lifecycle.clear_stop_note(draw):
+                update_fields.extend(["note", "undo_state"])
+            draw.save(update_fields=update_fields)
+            populate_draw(draw, season)
+            if draw.submission_id:
+                placed = True
+                break
+            # 无候选：名额让位（还原为原状态、不占今天），继续下一个年级/名额。
+            draw.status = before_status
+            draw.scheduled_date = None
+            draw.save(update_fields=["status", "scheduled_date"])
+        if not placed:
+            # 所有可排名额都扫过一遍，确实没有可播歌曲 → 记下「今天已尝试」。
+            SongDayAttempt.objects.get_or_create(season=season, date=day)
 
     return list(
         SongDraw.objects.filter(week__season=season, scheduled_date=day)

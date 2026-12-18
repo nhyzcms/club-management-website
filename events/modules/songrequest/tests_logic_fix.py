@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from . import draw, lifecycle, services
-from .models import SongDraw, SongQuotaAdjustment, SongSubmission
+from .models import SongDayAttempt, SongDraw, SongQuotaAdjustment, SongSubmission
 from .tests import SongFixture
 
 
@@ -64,27 +64,25 @@ class AutoDeferTests(_SingleGradeMixin, SongFixture):
         self.assertEqual(rows[0].status, SongDraw.STATUS_PLAYED)
         self.assertEqual(rows[0].scheduled_date, self.today)
 
-    def test_vacant_is_not_redeferred(self):
-        # 没有投稿（只留一个空年级）→ 当天 vacant
+    def test_no_candidate_day_leaves_no_vacant_row(self):
+        # 没有投稿（只留一个空年级）→ 不生成占住当天的 vacant 行，而是记一条「当天已尝试」
         self.sub.delete()
-        rows = draw.ensure_day(self.season, self.today)
-        self.assertEqual(rows[0].status, SongDraw.STATUS_VACANT)
-        # 第二天不能再把昨天的 vacant 抓回来当顺延件
-        draw.ensure_day(self.season, self.today + timedelta(days=1))
-        rows[0].refresh_from_db()
-        self.assertEqual(rows[0].status, SongDraw.STATUS_VACANT)
-        self.assertEqual(rows[0].scheduled_date, self.today)
+        self.assertEqual(draw.ensure_day(self.season, self.today), [])
+        self.assertFalse(
+            SongDraw.objects.filter(week__season=self.season, scheduled_date=self.today).exists()
+        )
+        self.assertTrue(SongDayAttempt.objects.filter(season=self.season, date=self.today).exists())
 
 
 class StopDayVacantTests(_SingleGradeMixin, SongFixture):
     def test_stop_day_does_not_defer_vacant(self):
+        """停跑日没有歌可顺延：没有 vacant 行可被误改 deferred（旧 bug 的空缺占日链）。"""
         self.cut_to_one_grade()
-        rows = draw.ensure_day(self.season, self.today)
-        self.assertEqual(rows[0].status, SongDraw.STATUS_VACANT)
+        self.assertEqual(draw.ensure_day(self.season, self.today), [])
         self.assertEqual(lifecycle.stop_day(self.season, self.today, self.teacher), 0)
-        rows[0].refresh_from_db()
-        self.assertEqual(rows[0].status, SongDraw.STATUS_VACANT)
-        self.assertEqual(rows[0].scheduled_date, self.today)
+        self.assertFalse(
+            SongDraw.objects.filter(week__season=self.season, scheduled_date=self.today).exists()
+        )
 
 
 class InvalidRefundTests(_SingleGradeMixin, SongFixture):
@@ -171,3 +169,102 @@ class InvalidRefundTests(_SingleGradeMixin, SongFixture):
         self.assertFalse(
             SongQuotaAdjustment.objects.filter(submission=self.sub).exists(),
         )
+
+
+class EmptyGradeSkipTests(SongFixture):
+    """空年级 / 空班自动顺延：让位给下一个有歌的年级（不占当天）。"""
+
+    def test_empty_grade_yields_to_next_grade_with_song(self):
+        week = draw.ensure_week(self.season, self.today)
+        target_grade = next(grade for grade in self.grades if grade.pk == week.grade_order[2])
+        klass = target_grade.classes.order_by("sort").first()
+        student = self.make_student("丙", target_grade, klass)
+        sub = self.make_submission(student, title="C", artist="C")
+
+        rows = draw.ensure_day(self.season, self.today)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row.grade_id, target_grade.pk)
+        self.assertEqual(row.submission_id, sub.pk)
+        self.assertEqual(row.scheduled_date, self.today)
+
+        # 前面没歌的名额不占今天：仍是待排期、没有排期日期
+        for slot in SongDraw.objects.filter(week=week).exclude(pk=row.pk):
+            self.assertIsNone(slot.scheduled_date)
+            self.assertEqual(slot.status, SongDraw.STATUS_PENDING)
+
+    def test_same_day_reopen_does_not_redraw(self):
+        week = draw.ensure_week(self.season, self.today)
+        target_grade = next(grade for grade in self.grades if grade.pk == week.grade_order[1])
+        klass = target_grade.classes.order_by("sort").first()
+        student = self.make_student("乙", target_grade, klass)
+        sub = self.make_submission(student, title="B", artist="B")
+        rows = draw.ensure_day(self.season, self.today)
+        self.assertEqual(rows[0].submission_id, sub.pk)
+        again = draw.ensure_day(self.season, self.today)
+        self.assertEqual(len(again), 1)
+        self.assertEqual(again[0].pk, rows[0].pk)
+        self.assertEqual(again[0].submission_id, sub.pk)
+
+
+class NoCandidateDayTests(SongFixture):
+    """确实没有可播歌曲：当天只尝试一次，不重抽；下一个跑操日再评估。"""
+
+    def test_attempt_is_recorded_once_and_no_redraw_same_day(self):
+        self.assertEqual(draw.ensure_day(self.season, self.today), [])
+        self.assertTrue(SongDayAttempt.objects.filter(season=self.season, date=self.today).exists())
+
+        # 当天来了新投稿，也不重抽
+        klass = self.grades[0].classes.order_by("sort").first()
+        student = self.make_student("甲", self.grades[0], klass)
+        sub = self.make_submission(student, title="A", artist="A")
+        self.assertEqual(draw.ensure_day(self.season, self.today), [])
+        self.assertFalse(SongDraw.objects.filter(
+            week__season=self.season, scheduled_date=self.today,
+        ).exists())
+
+        # 下一个跑操日照常抽出来
+        rows = draw.ensure_day(self.season, self.today + timedelta(days=1))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].submission_id, sub.pk)
+
+
+class InvalidUndoChainTests(SongFixture):
+    """连续「链接失效」每步留痕：undo_state 走 prev 链，可逐次撤销。"""
+
+    def setUp(self):
+        super().setUp()
+        week = draw.ensure_week(self.season, self.today)
+        grade = next(g for g in self.grades if g.pk == week.grade_order[0])
+        klass = grade.classes.order_by("sort").first()
+        self.student1 = self.make_student("甲", grade, klass)
+        self.student2 = self.make_student("乙", grade, klass)
+        self.sub1 = self.make_submission(self.student1, title="A", artist="A")
+        self.sub2 = self.make_submission(self.student2, title="B", artist="B")
+        self.row = draw.ensure_day(self.season, self.today)[0]
+
+    def test_consecutive_invalid_can_undo_step_by_step(self):
+        first_sub = self.row.submission_id
+        lifecycle.mark_invalid(self.row.pk, self.teacher)
+        self.row.refresh_from_db()
+        self.assertIsNotNone(self.row.undo_state.get("prev"))
+        self.row.refresh_from_db()
+        self.assertNotEqual(self.row.submission_id, first_sub)  # 同班下一首补位
+
+        lifecycle.mark_invalid(self.row.pk, self.teacher)
+        self.row.refresh_from_db()
+        self.assertEqual(self.row.status, SongDraw.STATUS_VACANT)  # 已无候选
+        prev_state = self.row.undo_state.get("prev") or {}
+        self.assertEqual(prev_state.get("action"), "invalid")
+
+        # 撤销第二次 → 回到补位曲
+        lifecycle.undo_invalid(self.row.pk, self.teacher)
+        self.row.refresh_from_db()
+        self.assertEqual(self.row.submission_id, prev_state.get("refill_submission") or self.row.submission_id)
+        self.assertEqual(self.row.undo_state.get("action"), "invalid")
+
+        # 再撤销第一次 → 回到最早那首
+        lifecycle.undo_invalid(self.row.pk, self.teacher)
+        self.row.refresh_from_db()
+        self.assertEqual(self.row.submission_id, first_sub)
+        self.assertEqual(self.row.status, SongDraw.STATUS_SCHEDULED)

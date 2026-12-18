@@ -663,6 +663,34 @@ class SongAuditLog(models.Model):
         return f"{self.action} · {self.created_at:%Y-%m-%d %H:%M}"
 
 
+class SongDayAttempt(models.Model):
+    """当天已尝试抽取、但确实没有任何可播歌曲的记录（「无候选」状态）。
+
+    无候选不再落成一条 ``scheduled_date=当天`` 的 vacant 行（那样会占住当天，
+    缺的名额也逃不掉）。ensure_day 会先扫完所有可排名额，一个都没抽出歌才写
+    这条 —— 同一天重复打开只返回空、不重抽；下一个跑操日重新评估。
+    """
+
+    season = models.ForeignKey(
+        SongSeason, verbose_name="学期", on_delete=models.CASCADE, related_name="day_attempts",
+    )
+    date = models.DateField("日期")
+    created_at = models.DateTimeField("时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌当天无候选"
+        verbose_name_plural = "跑操点歌当天无候选"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["season", "date"], name="songrequest_day_attempt_unique",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.season.name} · {self.date} 无可播歌曲"
+
+
 class SongQuotaAdjustment(models.Model):
     """投稿额度的自动调整流水（链接失效退还 / 撤销失效恢复）。
 
