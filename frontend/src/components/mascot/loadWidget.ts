@@ -123,7 +123,10 @@ function replaceLive2dCanvas(old: HTMLCanvasElement): HTMLCanvasElement {
   next.id = "live2d";
   next.className = old.className;
   next.style.cssText = old.style.cssText;
-  const size = Math.max(300, Math.round(old.clientWidth) || 300);
+  const size = 300;
+  // 尺寸以 CSS 为准（waifu.css #live2d = 300×300），不读 old.clientWidth：
+  // WebKit 在样式还没应用时会读到模板里的初始属性 800×800，把 canvas 设成
+  // 800px 盖住大半页并拦截指针事件（2026-12-18 Safari 兼容性排查）。
   next.width = size;
   next.height = size;
   next.style.width = `${size}px`;

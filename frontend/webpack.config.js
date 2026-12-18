@@ -57,6 +57,11 @@ module.exports = {
         test: /\.wasm$/,
         type: "asset/resource",
       },
+      {
+        // 自托管字体（cobalt.css 的 @font-face 相对 url()）：发射成独立文件到 /static/。
+        test: /\.woff2$/,
+        type: "asset/resource",
+      },
     ],
   },
   plugins: [
