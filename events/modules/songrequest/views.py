@@ -40,9 +40,11 @@ from .models import (
     SongAnnouncementAck,
     SongAuditLog,
     SongClass,
+    SongDayAttempt,
     SongDayStop,
     SongDraw,
     SongGrade,
+    SongNextWeekExport,
     SongRule,
     SongSeason,
     SongStudent,
@@ -2330,6 +2332,117 @@ class AdminExportScheduleView(APIView):
         )
 
 
+class AdminNextWeekGenerateView(APIView):
+    """提前生成下一周排期（周前准备离线歌单用）。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        blocked = _archived_guard(season)
+        if blocked:
+            return blocked
+        try:
+            result = draw_mod.generate_next_week(season)
+        except lifecycle.SongStateError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        lifecycle.audit(
+            season, request.user, "generate_next_week",
+            target_type="season", target_id=season.pk,
+            detail={
+                "iso_year": result["iso_year"],
+                "iso_week": result["iso_week"],
+                "count": result["count"],
+            },
+        )
+        return Response(result)
+
+
+class AdminNextWeekExportView(APIView):
+    """导出次周准备歌单（xlsx）：当周未处理顺延歌曲 + 下周已抽中歌曲。"""
+
+    permission_classes = [CanManageSong]
+
+    def get(self, request):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        today = song_today()
+        monday, _sunday = draw_mod.next_week_bounds(today)
+        iso_year, iso_week = int(monday.isocalendar()[0]), int(monday.isocalendar()[1])
+        week = SongWeek.objects.filter(
+            season=season, iso_year=iso_year, iso_week=iso_week,
+        ).first()
+        draws = []
+        if week is not None:
+            draws = list(
+                SongDraw.objects.filter(week=week)
+                .select_related("grade", "klass", "submission__student", "week")
+                .order_by("scheduled_date", "slot_index")
+            )
+        if not draws or not any(draw.scheduled_date for draw in draws):
+            return Response(
+                {"detail": "还没有生成下周排期：请先点「提前生成下周排期」"},
+                status=400,
+            )
+        columns = [
+            "日期", "顺序", "年级", "班级", "歌曲", "演唱者", "平台", "链接",
+            "学生", "原周次", "顺延来源", "当前状态",
+        ]
+        data = []
+        for draw in draws:
+            sub = draw.submission
+            carried = draw.week_id != week.pk
+            deferred_source = (
+                draw.deferred_from.isoformat() if draw.deferred_from
+                else ("跨周带入" if carried else "")
+            )
+            data.append([
+                draw.scheduled_date.isoformat() if draw.scheduled_date else "",
+                draw.slot_index,
+                draw.grade.label,
+                draw.klass.name if draw.klass_id else "",
+                sub.title if sub else "",
+                sub.artist if sub else "",
+                sub.get_platform_display() if sub else "",  # type: ignore[attr-defined]
+                sub.url if sub else "",
+                sub.student.real_name if sub else "",
+                report_mod.week_label(draw.week.iso_year, draw.week.iso_week),
+                deferred_source,
+                draw.get_status_display(),  # type: ignore[attr-defined]
+            ])
+
+        fingerprint = draw_mod.next_week_fingerprint(season, iso_year, iso_week)
+        now_local = timezone.localtime(timezone.now(), SONG_TZ)
+        workbook = Workbook()
+        _styled_sheet(workbook, report_mod.week_label(iso_year, iso_week), columns, data)
+        meta = workbook.create_sheet("说明")
+        meta.append(["项目", "值"])
+        meta.append(["周次", report_mod.week_label(iso_year, iso_week)])
+        meta.append(["导出时间", now_local.strftime("%Y-%m-%d %H:%M")])
+        meta.append(["清单版本", fingerprint[:12]])
+        meta.append(["行数", len(data)])
+        meta.append(["说明", "管理员按此清单自行准备离线音频文件；清单如有变化需重新导出。"])
+        SongNextWeekExport.objects.update_or_create(
+            season=season, iso_year=iso_year, iso_week=iso_week,
+            defaults={"fingerprint": fingerprint, "exported_by": request.user},
+        )
+        lifecycle.audit(
+            season, request.user, "export_next_week",
+            target_type="week", target_id=week.pk,
+            detail={
+                "iso_year": iso_year, "iso_week": iso_week,
+                "count": len(data), "fingerprint": fingerprint[:12],
+            },
+        )
+        return _xlsx_response(
+            workbook,
+            f"song-next-week-{iso_year}-W{iso_week:02d}-{now_local.strftime('%Y%m%d-%H%M')}.xlsx",
+        )
+
+
 class BroadcastTodayView(APIView):
     permission_classes = [CanBroadcastSong]
 
@@ -2340,12 +2453,22 @@ class BroadcastTodayView(APIView):
         today = song_today()
         rows = draw_mod.ensure_day(season, today)
         stopped = SongDayStop.objects.filter(season=season, date=today).exists()
+        no_candidate = bool(
+            not rows and not stopped and season.is_running_on(today)
+            and SongDayAttempt.objects.filter(season=season, date=today).exists()
+        )
+        try:
+            next_week_changed = draw_mod.next_week_export_changed(season, today)
+        except Exception:  # noqa: BLE001 —— 提示失败不影响广播台
+            next_week_changed = False
         return Response({
             "season": _season_payload(season),
             "date": today.isoformat(),
             "running": season.is_running_on(today),
             "stopped": stopped,
             "draws": [_draw_payload(row) for row in rows],
+            "no_candidate": no_candidate,
+            "next_week_changed": next_week_changed,
         })
 
 

@@ -516,6 +516,14 @@ export const songApi = {
     iso_year?: number;
     iso_week?: number;
   }): string => `/events/song${withQuery("/admin/export/schedule.xlsx", params)}`,
+  exportNextWeekUrl: (params: { season?: number | null }): string =>
+    `/events/song${withQuery("/admin/export/next-week.xlsx", params)}`,
+  generateNextWeek: (params: { season?: number | null }): Promise<{
+    iso_year: number;
+    iso_week: number;
+    days: string[];
+    count: number;
+  }> => request(withQuery("/admin/next-week/generate/", params), { method: "POST" }),
 
   broadcastToday: (): Promise<{
     season: SongSeasonInfo | null;
@@ -523,6 +531,8 @@ export const songApi = {
     running: boolean;
     stopped: boolean;
     draws: SongDraw[];
+    no_candidate?: boolean;
+    next_week_changed?: boolean;
   }> => request("/broadcast/today/"),
   broadcastAction: (drawId: number, action: "played" | "invalid", note = "") =>
     request(`/broadcast/draws/${drawId}/`, { method: "POST", body: JSON.stringify({ action, note }) }),

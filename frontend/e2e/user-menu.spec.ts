@@ -39,6 +39,9 @@ test("头像菜单：Tab 焦点离开时自动关闭", async ({ page }) => {
   const menu = page.getByRole("menu", { name: "用户菜单" });
   await expect(menu).toBeVisible();
 
+  // 打开后焦点由 requestAnimationFrame 移到第一项（对标 GitHub）；先等焦点落位再按 Tab。
+  // 否则 Tab 可能从触发按钮直接走进菜单里——那不算「离开组件」，菜单当然不关（Firefox 下实测踩到）。
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(menu).toBeHidden();
 });

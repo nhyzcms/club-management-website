@@ -21,6 +21,8 @@ export default function SongBroadcastPage() {
   const [date, setDate] = useState("");
   const [running, setRunning] = useState(false);
   const [stopped, setStopped] = useState(false);
+  const [noCandidate, setNoCandidate] = useState(false);
+  const [nextWeekChanged, setNextWeekChanged] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -34,6 +36,8 @@ export default function SongBroadcastPage() {
       setDate(data.date);
       setRunning(data.running);
       setStopped(Boolean(data.stopped));
+      setNoCandidate(Boolean(data.no_candidate));
+      setNextWeekChanged(Boolean(data.next_week_changed));
     } catch (err: any) {
       setError(err?.message || "加载失败");
     } finally {
@@ -166,7 +170,18 @@ export default function SongBroadcastPage() {
               今日已停跑。若是误操作，点右上角「本日继续播放」恢复。
             </div>
           )}
-          {draws.length === 0 && !stopped && <div className="card card-pad muted">今天没有排期。</div>}
+          {nextWeekChanged && (
+            <div className="song-alert song-alert-warn">
+              次周准备歌单已变化：请到管理台重新导出，并补齐离线文件。
+            </div>
+          )}
+          {draws.length === 0 && !stopped && (
+            <div className="card card-pad muted">
+              {noCandidate
+                ? "今天已尝试抽取，确实没有可播歌曲（无候选）。下一次排期再重新判断。"
+                : "今天没有排期。"}
+            </div>
+          )}
           <div className="song-broadcast-list">
             {draws.map((row) => (
               <article className="card card-pad song-broadcast-card" key={row.id}>
@@ -175,9 +190,9 @@ export default function SongBroadcastPage() {
                     <span className="badge badge-brand">{row.grade}</span>
                     <span className="muted">{row.class_name || "—"}</span>
                   </div>
-                  <h2>{row.song ? row.song.title : "本周空缺"}</h2>
+                  <h2>{row.song ? row.song.title : "今天没有可播歌曲"}</h2>
                   <p className="muted">
-                    {row.song ? row.song.artist : "没有候选歌曲"}
+                    {row.song ? row.song.artist : "无候选歌曲（当天的名额已顺延到下一个有歌的年级）"}
                     {row.song?.student_name ? ` · ${row.song.student_name}` : ""}
                   </p>
                   <p className="muted">
