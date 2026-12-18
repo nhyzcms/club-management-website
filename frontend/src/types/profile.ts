@@ -41,7 +41,7 @@ export const ROLE_BADGE: Record<RoleVariant, string> = {
   superadmin: "badge-role-superadmin",
 };
 
-/** 身份枚举（与后端 Profile.IDENTITY_CHOICES 对齐）：注册页 / 人工审批共用。 */
+/** 身份枚举（与后端 Profile.IDENTITY_CHOICES 对齐）：注册页 / 实名认证共用。 */
 export const IDENTITY_OPTIONS: { value: string; label: string }[] = [
   { value: "student", label: "在校生" },
   { value: "external", label: "外校生" },

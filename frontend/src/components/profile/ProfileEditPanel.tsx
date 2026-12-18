@@ -28,6 +28,7 @@ export default function ProfileEditPanel({ onSaved }: { onSaved: () => void }) {
   const [realName, setRealName] = useState("");
   const [realNameEditable, setRealNameEditable] = useState(false);
   const [realNameLockedUntil, setRealNameLockedUntil] = useState<string | null>(null);
+  const [realNameLockedReason, setRealNameLockedReason] = useState("");
   const [identity, setIdentity] = useState("");
   const [cardNo, setCardNo] = useState("");
   const [cardNoEditable, setCardNoEditable] = useState(false);
@@ -48,6 +49,7 @@ export default function ProfileEditPanel({ onSaved }: { onSaved: () => void }) {
     setRealName(p.real_name ?? "");
     setRealNameEditable(!!p.real_name_editable);
     setRealNameLockedUntil(p.real_name_locked_until ?? null);
+    setRealNameLockedReason(p.real_name_locked_reason ?? "");
     setIdentity(p.identity ?? "");
     setCardNo(p.card_no ?? "");
     setCardNoEditable(!!p.card_no_editable);
@@ -132,7 +134,9 @@ export default function ProfileEditPanel({ onSaved }: { onSaved: () => void }) {
           ? (realName
             ? "本年度还有一次修改机会，提交后需等到下一年方可再改。"
             : "填写后与社员名册配对；每个自然年只能修改一次，请核对后提交。")
-          : `真实姓名已登记，${formatDate(realNameLockedUntil)} 后可自行修改；如需更正请联系管理员。`}
+          : (realNameLockedReason === "verified"
+            ? "已通过实名认证，实名资料不可自行修改；如需更正请联系管理员。"
+            : `真实姓名已登记，${formatDate(realNameLockedUntil)} 后可自行修改；如需更正请联系管理员。`)}
       </p>
     </div>
   );
@@ -155,9 +159,11 @@ export default function ProfileEditPanel({ onSaved }: { onSaved: () => void }) {
       <p className="hint">
         {cardNoEditable
           ? "选填；与真实姓名一起用于匹配社员名册，登记后不可自行修改。"
-          : (cardNoLockedReason === "member"
-            ? "校牌号以社员名册为准，如需更正请联系管理员。"
-            : "校牌号已登记，如需更正请联系管理员。")}
+          : (cardNoLockedReason === "verified"
+            ? "已通过实名认证，实名资料不可自行修改；如需更正请联系管理员。"
+            : (cardNoLockedReason === "member"
+              ? "校牌号以社员名册为准，如需更正请联系管理员。"
+              : "校牌号已登记，如需更正请联系管理员。"))}
       </p>
     </div>
   );
