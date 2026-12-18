@@ -110,23 +110,28 @@ export default function ProfileCompletionHost() {
   }, [authNonce]);
 
   // 让位给已在屏幕上的弹窗（登录框 / 账号有效期 / 挤号），避免两层遮罩叠在一起。
+  // 注意：不能「此刻没弹窗就立刻显示」——账号有效期等弹窗是异步渲染的，不同内核
+  // 下 /auth/me/ 与它的请求谁先回来并不确定（Firefox 实测会反过来），立刻判就会
+  // 叠在它上面。所以统一连续 3 次采样（约 750ms）都没有别的弹窗才显示。
   useEffect(() => {
     if (missing.length === 0) {
       setReady(false);
       return;
     }
     const otherModalOpen = () => !!document.querySelector('[aria-modal="true"]');
-    if (!otherModalOpen()) {
-      setReady(true);
-      return;
-    }
     const started = Date.now();
+    let clearTicks = 0;
     const timer = window.setInterval(() => {
-      if (!otherModalOpen() || Date.now() - started > 15000) {
+      if (otherModalOpen()) {
+        clearTicks = 0;
+      } else {
+        clearTicks += 1;
+      }
+      if (clearTicks >= 3 || Date.now() - started > 15000) {
         window.clearInterval(timer);
         setReady(true);
       }
-    }, 600);
+    }, 250);
     return () => window.clearInterval(timer);
   }, [missing]);
 

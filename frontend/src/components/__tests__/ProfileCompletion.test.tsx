@@ -88,7 +88,9 @@ describe("ProfileCompletionHost", () => {
     );
 
     const first = renderHost();
-    expect(await screen.findByRole("alertdialog", { name: "完善实名资料" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("alertdialog", { name: "完善实名资料" }, { timeout: 3000 }),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "下次一定" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
