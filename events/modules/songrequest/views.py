@@ -40,6 +40,7 @@ from .models import (
     SongAnnouncementAck,
     SongAuditLog,
     SongClass,
+    SongDayAttempt,
     SongDayStop,
     SongDraw,
     SongGrade,
@@ -2448,6 +2449,10 @@ class BroadcastTodayView(APIView):
         today = song_today()
         rows = draw_mod.ensure_day(season, today)
         stopped = SongDayStop.objects.filter(season=season, date=today).exists()
+        no_candidate = bool(
+            not rows and not stopped and season.is_running_on(today)
+            and SongDayAttempt.objects.filter(season=season, date=today).exists()
+        )
         try:
             next_week_changed = draw_mod.next_week_export_changed(season, today)
         except Exception:  # noqa: BLE001 —— 提示失败不影响广播台
@@ -2458,6 +2463,7 @@ class BroadcastTodayView(APIView):
             "running": season.is_running_on(today),
             "stopped": stopped,
             "draws": [_draw_payload(row) for row in rows],
+            "no_candidate": no_candidate,
             "next_week_changed": next_week_changed,
         })
 

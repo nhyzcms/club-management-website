@@ -710,7 +710,7 @@ export function DrawList({ rows }: { rows: SongDraw[] }) {
                 <a href={row.song.url} target="_blank" rel="noopener noreferrer">播放页</a>
               </>
             ) : (
-              <span className="muted">本周空缺</span>
+              <span className="muted">本轮无候选</span>
             )}
           </div>
           <span className={`badge ${row.status === "played" ? "badge-success" : row.status === "vacant" ? "badge-neutral" : "badge-brand"}`}>

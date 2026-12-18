@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+from rest_framework.test import APIClient
+
 from . import draw, lifecycle, services
 from .models import SongDayAttempt, SongDraw, SongQuotaAdjustment, SongSubmission
 from .tests import SongFixture
@@ -227,6 +229,14 @@ class NoCandidateDayTests(SongFixture):
         rows = draw.ensure_day(self.season, self.today + timedelta(days=1))
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].submission_id, sub.pk)
+
+    def test_broadcast_today_reports_no_candidate(self):
+        client = APIClient()
+        client.force_authenticate(user=self.broadcaster)
+        resp = client.get("/events/song/broadcast/today/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.data["no_candidate"])
+        self.assertEqual(resp.data["draws"], [])
 
 
 class InvalidUndoChainTests(SongFixture):
