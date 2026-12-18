@@ -6,7 +6,8 @@
 目标浏览器分四档（2026-12 起）：**现代浏览器观感优先**；**IE8 是旧浏览器的设计基线**
 （CSS 2.1、无媒体查询）；**IE6 是实际验收下限**——只在测试环境的明文 http 可达，
 但已按 XP/IE6 真机截图逐页修到可读，不再是"象征性兼容"；**IE5/IE4/IE3**
-另有服务端降级分支（见下文「旧版浏览器分支」），按各自真机探针实测结果单独生成。
+另有服务端降级分支（见下文「旧版浏览器分支」），按各自真机探针实测结果单独生成；
+**IE1/IE2** 只做象征式兼容，走 `/legacy-retro/` 并与 IE3 一样使用 GBK 字节输出。
 
 ## 红线（改这个 app 前先读）
 
@@ -87,7 +88,7 @@ FileField / Attachment
 2. **现代浏览器多拿一张原图**：只有实际格式是 WebP / AVIF 才输出
     `<picture><source type=… srcset=原图><img src=/legacy/img/<token>.jpg …></picture>`；
     IE1–4 由 `LegacyOldBrowserRedirectMiddleware` 统一 302 到 `/legacy-retro/...`
-    （新表格前端；IE3 继续用 GBK）；`/legacy-new/...` 旧预览地址 301 到
+    （新表格前端；IE1–3 用 GBK，IE4 用 UTF-8）；`/legacy-new/...` 旧预览地址 301 到
     `/legacy-retro/...`。旧 `/legacy/` 的 IE4/IE3 降级输出与 `legacy-ie4.css` /
     `legacy-ie3.css` 仍保留作单元测试和兜底；其余浏览器仍拿到同一份 HTML。
 3. **服务端只缩不放**：正文图和头图不放大，小图保持原始像素；只有固定框裁切会先等比盖满。
@@ -103,24 +104,25 @@ FileField / Attachment
 | IE7/8 | 同上，JPEG | 基础层 `html>body` 的 `max-width`（不认媒体查询） |
 | IE6 | 同上，JPEG | 不认 `max-width`，只按属性像素 + `* html` 补丁 |
 | IE5/IE5.5 | 同上，JPEG | 只有 `base.html` 的内联补丁；不认媒体查询 |
-| IE1–4 | `/legacy/...` 302 到 `/legacy-retro/...`；IE3 为 GBK，IE4 为 UTF-8 | 表格布局 + `legacy-retro.css` |
+| IE1–4 | `/legacy/...` 302 到 `/legacy-retro/...`；IE1–3 为 GBK，IE4 为 UTF-8 | 表格布局 + `legacy-retro.css` |
 | IE4（旧 `/legacy/` 降级，仅兜底） | 单类名 HTML（多类名会被 IE4 忽略）+ `legacy-ie4.css` | 无 `float`/定位/inline-block/@media，图片高度属性会被去掉 |
-| IE3（旧 `/legacy/` 降级，仅兜底） | GBK 字节 + 单类无连字符 HTML + `legacy-ie3.css` | 不认 `<style>`、`border`、宽高、PNG/BMP；用表格与外部 CSS 文本属性 |
+| IE1–3（旧 `/legacy/` 降级，仅兜底） | GBK 字节 + 单类无连字符 HTML + `legacy-ie3.css` | 不认 `<style>`、`border`、宽高、PNG/BMP；用表格与外部 CSS 文本属性 |
 
 ## 旧版浏览器分支（2026-12 增补）
 
 - **IE1–4 / retro**：`LegacyOldBrowserRedirectMiddleware` 把 `/legacy`、`/legacy/...`
   302 到 `/legacy-retro` 对应子路径（保留查询串）；`/legacy-new` 及其子路径 301
   到 `/legacy-retro/...`。`/legacy-retro/` 页面用表格布局和 `legacy-retro.css`，
-  IE3 走 GBK，IE4 走 UTF-8。nginx 必须同时代理 `/legacy-retro/` 与 `/legacy-new`。
+  IE1–3 走 GBK，IE4 走 UTF-8。nginx 必须同时代理 `/legacy-retro/` 与 `/legacy-new`。
 - **IE5/IE5.5**：仍使用标准 HTML + `legacy.css`，由 `base.html` 的
   `<!--[if lt IE 6]><style>` 内联补丁覆盖宽度/浮动问题；IE6 走标准 HTML 加
   `legacy.css` 末尾的 `* html` 补丁。两者共享标准页面的 HTML，因此不需要 UA 分支。
 - **IE4**：`views._is_ie4()` 只匹配 UA 里的 `MSIE 4.`；页面带单类名 class、去掉
   `<img>` 的 `height` 属性、链接 `legacy-ie4.css`。IE4 不认多类名、`inline-block`、
   `position`、`@media`，所以降级样式只用 CSS1 单类/标签选择器。
-- **IE3**：`views._is_ie3()` 只匹配 `MSIE 3.`；响应以 GBK 字节写出（页面
-  `meta`/响应头声明 gb2312，GBK 是超集），链接 `legacy-ie3.css`。降级 HTML 会把
+- **IE1–3**：`views._is_ie3()` 匹配 `MSIE 1.` / `MSIE 2.` / `MSIE 3.`；响应以 GBK
+  字节写出（页面 `meta`/响应头声明 gb2312，GBK 是超集），旧 `/legacy/` 降级页链接
+  `legacy-ie3.css`。降级 HTML 会把
   类名去连字符、换成单类、把数字字符引用归一成命名实体/字符、用 `<hr>` 补分隔线；
   正文里 PNG/BMP/TIFF 走 JPEG 兜底（`sanitize_legacy_html(..., ie3=True)`）。
   IE3 不解析 `<style>` 和 `border`/`width`/`height`，布局用表格属性（`bgcolor`、
@@ -272,10 +274,10 @@ HSTS 注意事项见 [`deploy/legacy-http.md`](../deploy/legacy-http.md)。
 **80 上按 UA 分流（2026-12）**：IE6/7 连 TLS 1.2 都开不了（443 实测只收 TLS 1.2+，XP 最高
 TLS 1.0），所以「在 HTTPS 页面里给旧浏览器提示再跳 legacy」对它们等于不存在——
 `frontend/template.html` 里那段 `#legacy-notice` 只服务 IE9–11 / 老 Firefox。IE6 能到的只有
-明文 80，因此 80 上：老 UA（`MSIE [2-8]`、`Trident/[4-7]`、`Opera/[89]`、`Firefox/3`）
+明文 80，因此 80 上：老 UA（`MSIE [1-8]`、`Trident/[4-7]`、`Opera/[89]`、`Firefox/3`）
 `302 /old-browser/`，落地页 `static/legacy/old-browser.html`（HTML 4.01、GB2312/GBK
 编码、纯 HTML 属性与表格布局、零外部请求、不含 `<style>`）给说明和「进入精简版」按钮；
-IE3 不认 UTF-8，统一用 GBK 输出；IE4/IE5 不认 `margin:auto`，用 `<center>` + 620px 表格居中；
+IE1–3 不认 UTF-8，统一用 GBK 输出；IE4/IE5 不认 `margin:auto`，用 `<center>` + 620px 表格居中；
 IE3 解析 `<style>` 不完整，不能依赖无单位 `line-height`；其余 UA 保持 301 到 HTTPS；`/legacy/` 与
 `/static/legacy/` 用 `^~` 先命中，老浏览器不会在去 legacy 的路上被拦回来。分流响应带
 `Vary: User-Agent`，否则 301 会被缓存给所有 UA。nginx 片段见

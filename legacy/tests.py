@@ -328,6 +328,29 @@ class IE3LayoutTest(LegacyTestCase):
         self.assertNotIn("/static/legacy/legacy.css", body)
         self.assertIn("charset=gb2312", body)
 
+    def test_ie1_and_ie2_get_gb2312_retro_page(self):
+        """IE1/IE2 与 IE3 一样不认 UTF-8，retro 页面必须按 GBK 输出。"""
+        for ua in (IE1_UA, IE2_UA):
+            response = self.client.get(
+                "/legacy-retro/", headers={"user-agent": ua}
+            )
+            self.assertEqual(response.status_code, 200, ua)
+            self.assertIn("charset=gb2312", response.headers["Content-Type"], ua)
+            self.assertIn(
+                "user-agent", (response.headers.get("Vary") or "").lower(), ua
+            )
+            body = response.content.decode("gbk")
+            self.assertIn("/static/legacy/legacy-retro.css", body, ua)
+            self.assertNotIn("/static/legacy/legacy-ie3.css", body, ua)
+            self.assertNotIn("/static/legacy/legacy-ie4.css", body, ua)
+            self.assertNotIn("/static/legacy/legacy.css", body, ua)
+            self.assertIn("charset=gb2312", body, ua)
+
+    def test_retro_spacer_gif_uses_existing_static(self):
+        body = self.client.get("/legacy-retro/").content.decode()
+        self.assertIn("/static/legacy/blank.gif", body)
+        self.assertNotIn("/static/legacy/retro/blank.gif", body)
+
     def test_ie3_redirects_to_retro(self):
         response = self.client.get("/legacy/", headers={"user-agent": IE3_UA})
         self.assertEqual(response.status_code, 302)
@@ -1156,6 +1179,27 @@ class NewsDetailTest(LegacyTestCase):
         self.assertIn("外链图片未自动加载", body)
         self.assertIn('src="/media/news/local.jpg"', body)
 
+    def test_retro_cover_is_centered(self):
+        self.approved.cover_image.name = "news/local.jpg"
+        self.approved.save(update_fields=["cover_image"])
+        body = self.client.get("/legacy-retro/news/%d/" % self.approved.pk).content.decode()
+        self.assertRegex(
+            body,
+            r'<td align="center">\s*<img [^>]*alt="已过审的新闻标题" width="600"',
+        )
+
+    def test_retro_content_images_break_lines(self):
+        self.approved.content = (
+            '<p>前文<img src="/media/news/local.jpg" alt="甲">'
+            '<img src="/media/news/local.jpg" alt="乙">后文</p>'
+        )
+        self.approved.save(update_fields=["content"])
+        body = self.client.get("/legacy-retro/news/%d/" % self.approved.pk).content.decode()
+        self.assertRegex(
+            body,
+            r'前文<br><img [^>]*alt="甲"[^>]*><br><img [^>]*alt="乙"[^>]*><br>后文',
+        )
+
     def test_webp_cover_uses_jpeg_fallback(self):
         # 线上确有 WebP 封面（旧编辑器上传）：现代浏览器拿原图，旧浏览器拿 JPEG 兜底，
         # <img src> 绝不能直接指 WebP，否则 IE8 是破图标。
@@ -1501,6 +1545,13 @@ class TutorialsTest(_ReviewFixtureMixin, LegacyTestCase):
     def test_detail_renders_description(self):
         body = self.client.get(f"/legacy/tutorials/{self.video.pk}/").content.decode()
         self.assertIn("教程简介文字", body)
+
+    def test_retro_cover_placeholder_is_centered(self):
+        body = self.client.get(f"/legacy-retro/tutorials/{self.video.pk}/").content.decode()
+        self.assertRegex(
+            body,
+            r'<table align="center" width="600"[^>]*bgcolor="#eef2f7"',
+        )
 
     def test_pending_detail_is_404(self):
         self.assertEqual(
