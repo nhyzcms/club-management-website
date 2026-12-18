@@ -909,7 +909,46 @@ class AdminConsoleTests(SongFixture):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["total"], 1)
         self.assertEqual(resp.data["results"][0]["action_label"], "人工通过")
+        self.assertEqual(resp.data["results"][0]["actor"], "李老师")
+
+    def test_audit_actor_uses_account_real_name_not_western_user_fields(self):
+        """回归：User.get_full_name() 按「名 姓」拼中文名会颠倒，审计改读账户实名。"""
+        from accounts.models import AccountIdentity
+
+        self.teacher.first_name = "煜"
+        self.teacher.last_name = "阙"
+        self.teacher.save(update_fields=["first_name", "last_name"])
+        AccountIdentity.objects.filter(user=self.teacher).update(real_name="阙煜")
+        SongAuditLog.objects.create(
+            season=self.season, actor=self.teacher, action="approve",
+            target_type="submission", target_id=self.submission.pk,
+        )
+        resp = self.client.get("/events/song/admin/audit/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["results"][0]["actor"], "阙煜")
+
+    def test_audit_actor_falls_back_to_username_without_real_name(self):
+        from accounts.models import AccountIdentity
+
+        AccountIdentity.objects.filter(user=self.teacher).update(real_name="")
+        SongAuditLog.objects.create(
+            season=self.season, actor=self.teacher, action="approve",
+            target_type="submission", target_id=self.submission.pk,
+        )
+        resp = self.client.get("/events/song/admin/audit/")
+        self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["results"][0]["actor"], self.teacher.username)
+
+    def test_export_reviewer_uses_account_real_name(self):
+        from openpyxl import load_workbook
+
+        self.submission.reviewed_by = self.teacher
+        self.submission.reviewed_at = timezone.now()
+        self.submission.save(update_fields=["reviewed_by", "reviewed_at"])
+        resp = self.client.get("/events/song/admin/export/submissions.xlsx")
+        self.assertEqual(resp.status_code, 200)
+        sheet = load_workbook(io.BytesIO(resp.content)).active
+        self.assertEqual(sheet.cell(row=2, column=12).value, "李老师")
 
     def test_export_submissions_xlsx_blocks_formula_injection(self):
         self.submission.title = "=1+1"
