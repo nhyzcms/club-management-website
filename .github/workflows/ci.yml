@@ -218,7 +218,7 @@ jobs:
   e2e:
     name: e2e
     # 阶梯式：守卫 → 单测 → 浏览器全量。
-    # e2e 是最贵的一环（约 4 分钟），单测挂了就没必要跑它；
+    # e2e 是最贵的一环（约 12–15 分钟：chromium / firefox / webkit 三内核各跑一遍），单测挂了就没必要跑它；
     # 反过来说，单测全绿但 e2e 挂，才是真正值得盯的信号。
     needs: [backend, frontend, frontend-test]
     runs-on: ubuntu-24.04
@@ -308,32 +308,43 @@ jobs:
           name: frontend-dist
           path: frontend/dist
 
-      - name: Install Playwright browser
+      - name: Install Playwright browsers
         if: steps.gate.outputs.run == 'true'
         working-directory: frontend
         run: |
-          # ubuntu-24.04 runner 镜像已预装 Chromium 运行库，--with-deps 只是附加保险。
+          # 三种内核：chromium（主力）+ firefox + webkit（Safari 内核）。
+          # ubuntu-24.04 runner 镜像已预装 Chromium 运行库，--with-deps 是附加保险
+          # （firefox / webkit 的系统依赖也靠它）。
           # 托管 runner 的 Ubuntu 镜像源偶发 DNS 故障（Temporary failure resolving
           # 'azure.archive.ubuntu.com'）会让 apt 以 code 100 退出，从而整步失败，
           # 因此把系统依赖安装降级为「失败仅告警」，并对浏览器下载本身重试。
-          npx playwright install-deps chromium \
+          npx playwright install-deps chromium firefox webkit \
             || echo "::warning::系统依赖安装失败（apt 不可用），改用 runner 镜像预装依赖"
           for i in 1 2 3; do
-            if npx playwright install chromium; then
+            if npx playwright install chromium firefox webkit; then
               exit 0
             fi
-            echo "chromium 下载第 $i 次失败，15s 后重试"
+            echo "Playwright 浏览器下载第 $i 次失败，15s 后重试"
             sleep 15
           done
-          echo "::error::Playwright chromium 安装失败"
+          echo "::error::Playwright 浏览器（chromium / firefox / webkit）安装失败"
           exit 1
 
       - name: Run E2E tests
         if: steps.gate.outputs.run == 'true'
         working-directory: frontend
         run: |
-          set -o pipefail
-          npx playwright test 2>&1 | tee "$RUNNER_TEMP/e2e.log"
+          # 三个浏览器项目逐个跑：每次 --project 都会让 Playwright 重新拉起 webServer
+          # （scripts/e2e-server.sh 重建 e2e.sqlite3 + seed），所以三个内核各自从
+          # 干净数据库开始，互不污染状态（如「通知全部已读」「在线 1 / 3」）。
+          # 全部跑完再汇总退出码，不因第一个内核失败就跳过其余两个。
+          status=0
+          for browser in chromium firefox webkit; do
+            echo "::group::Playwright E2E — $browser"
+            npx playwright test --project="$browser" 2>&1 | tee -a "$RUNNER_TEMP/e2e.log" || status=1
+            echo "::endgroup::"
+          done
+          exit $status
 
       - name: Upload Playwright report
         if: steps.gate.outputs.run == 'true' && !cancelled()
@@ -347,11 +358,11 @@ jobs:
         if: steps.gate.outputs.run == 'true' && always()
         run: |
           {
-            echo "## E2E · 浏览器测试（Playwright / chromium）"
+            echo "## E2E · 浏览器测试（Playwright / chromium · firefox · webkit）"
             echo
             echo "- **状态**: \`${{ job.status }}\`"
             if [ -f "$RUNNER_TEMP/e2e.log" ]; then
-              result=$(grep -E '[0-9]+ (passed|failed|flaky|skipped)' "$RUNNER_TEMP/e2e.log" | tail -3 | xargs || true)
+              result=$(grep -E '[0-9]+ (passed|failed|flaky|skipped)' "$RUNNER_TEMP/e2e.log" | xargs || true)
               echo "- 结果: ${result:-未捕获}"
             else
               echo "- 未捕获测试输出（步骤未执行或提前失败）"

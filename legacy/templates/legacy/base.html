@@ -52,6 +52,10 @@
    留出 79% + 19% 的余量。 */
 * html .article-col { width: 79%; }
 * html .detail-side { width: 19%; }
+/* 活动详情里的选项表：IE5 给 width:100% 的表格加单元格 padding 后会把
+   浮动主栏撑宽，侧栏就被挤到下面；IE5 下让表格按内容收窄。 */
+* html .opt-table { width: auto; }
+* html .opt-table th, * html .opt-table td { padding: 4px 6px; }
 /* 展品卡片：legacy.css 里给 IE6 的 `* html .exhibit-media { height: 1%; }`
    在 IE5 上会被算成 1% 高 + overflow:hidden，把展品图整块裁掉（只剩标题）。
    这里还原成 auto；无封面占位文字也按 IE6 那套改成静态块。 */
@@ -86,7 +90,7 @@
 <table width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" class="topbar"><tr><td>
 <table width="96%" cellpadding="6" cellspacing="0" border="0" align="center" class="topbar-inner"><tr><td>
 <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
-<td valign="middle"><h1><a href="{% url 'legacy:home' %}">南汇一中 · 传媒社</a></h1></td>
+<td valign="middle"><h1><a href="{% url 'legacy:home' %}">南汇一中 <span class="branddot">·</span> 传媒社</a></h1></td>
 <td align="right" valign="middle"><p class="navright">
     <a href="{% url 'legacy:home' %}">首页</a> &nbsp;|&nbsp;
     <a href="{% url 'legacy:news_list' %}">新闻</a> &nbsp;|&nbsp;
@@ -100,7 +104,7 @@
 {% elif is_ie4 %}
 <table width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" class="topbar"><tr><td>
 <table width="96%" cellpadding="0" cellspacing="8" border="0" align="center" class="topbar-inner"><tr>
-<td valign="middle"><h1><a href="{% url 'legacy:home' %}">南汇一中 · 传媒社</a></h1></td>
+<td valign="middle"><h1><a href="{% url 'legacy:home' %}">南汇一中 <span class="branddot">·</span> 传媒社</a></h1></td>
 <td align="right" valign="middle"><p class="topbarnav">
   <a href="{% url 'legacy:home' %}">首页</a> &nbsp;|&nbsp;
   <a href="{% url 'legacy:news_list' %}">新闻</a> &nbsp;|&nbsp;
@@ -111,7 +115,7 @@
 </tr></table>
 </td></tr></table>
 {% else %}<div class="topbar"><div class="topbar-inner">
-  <h1><a href="{% url 'legacy:home' %}">南汇一中 · 传媒社</a></h1>
+  <h1><a href="{% url 'legacy:home' %}">南汇一中 <span class="branddot">·</span> 传媒社</a></h1>
   <ul class="topbar-nav">
     <li><a href="{% url 'legacy:home' %}">首页</a></li>
     <li><a href="{% url 'legacy:news_list' %}">新闻</a></li>

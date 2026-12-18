@@ -68,6 +68,16 @@ urlpatterns = [
         views.AdminExportScheduleView.as_view(),
         name="song-admin-export-schedule",
     ),
+    path(
+        "admin/next-week/generate/",
+        views.AdminNextWeekGenerateView.as_view(),
+        name="song-admin-next-week-generate",
+    ),
+    path(
+        "admin/export/next-week.xlsx",
+        views.AdminNextWeekExportView.as_view(),
+        name="song-admin-export-next-week",
+    ),
     path("admin/review/", views.AdminReviewQueueView.as_view(), name="song-admin-review"),
     path(
         "admin/review/<int:pk>/",

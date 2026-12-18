@@ -1327,12 +1327,18 @@ class AIReviewFlowTest(TestCase):
         self.assertEqual(photo.review_state, PostcardPhoto.REVIEW_MANUAL_PENDING)
 
     def test_queue_enabled_returns_pending_without_blocking(self):
-        started = []
-        with mock.patch.object(ai_mod.threading, "Thread") as thread_cls:
-            thread_cls.return_value.start.side_effect = lambda: started.append(1)
+        with mock.patch.object(ai_mod._pool, "submit", return_value=True) as submit:
             state_ = ai_mod.queue_registration_review(self.reg)
         self.assertEqual(state_, PostcardPhoto.REVIEW_PENDING)
-        self.assertEqual(len(started), 1)  # 起线程、不阻塞
+        submit.assert_called_once_with(self.reg.pk)  # 入队、不阻塞
+
+    def test_queue_full_falls_back_to_manual(self):
+        with mock.patch.object(ai_mod._pool, "submit", return_value=False):
+            state_ = ai_mod.queue_registration_review(self.reg)
+        self.assertEqual(state_, PostcardPhoto.REVIEW_MANUAL_PENDING)
+        photo = PostcardPhoto.objects.first()
+        self.assertEqual(photo.review_state, PostcardPhoto.REVIEW_MANUAL_PENDING)
+        self.assertEqual(photo.ai_verdict, {"reason": "ai_queue_full"})
 
     def test_reentry_safe(self):
         with mock.patch.object(ai_mod, "call_once", return_value=_verdict(matched=True)):

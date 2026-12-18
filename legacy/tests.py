@@ -196,6 +196,15 @@ class HeaderTest(LegacyTestCase):
         self.assertNotIn("javascript:", body.lower())
         self.assertIn("/static/legacy/legacy.css", body)
 
+    def test_ie7_middle_dots_are_wrapped_outside_title(self):
+        response = self.client.get(
+            "/legacy/news/",
+            headers={"user-agent": "Mozilla/4.0 (compatible; MSIE 7.0; Windows NT 6.1)"},
+        )
+        body = response.content.decode()
+        self.assertIn('<span class="branddot">·</span>', body)
+        self.assertIn("<title>新闻 · 南汇一中传媒社</title>", body)
+
 
 class IE4LayoutTest(LegacyTestCase):
     """IE 4.01 / Win95 现在统一跳到 /legacy-retro/；降级 HTML 仍做单元测试。"""
@@ -318,6 +327,29 @@ class IE3LayoutTest(LegacyTestCase):
         self.assertNotIn("/static/legacy/legacy-ie4.css", body)
         self.assertNotIn("/static/legacy/legacy.css", body)
         self.assertIn("charset=gb2312", body)
+
+    def test_ie1_and_ie2_get_gb2312_retro_page(self):
+        """IE1/IE2 与 IE3 一样不认 UTF-8，retro 页面必须按 GBK 输出。"""
+        for ua in (IE1_UA, IE2_UA):
+            response = self.client.get(
+                "/legacy-retro/", headers={"user-agent": ua}
+            )
+            self.assertEqual(response.status_code, 200, ua)
+            self.assertIn("charset=gb2312", response.headers["Content-Type"], ua)
+            self.assertIn(
+                "user-agent", (response.headers.get("Vary") or "").lower(), ua
+            )
+            body = response.content.decode("gbk")
+            self.assertIn("/static/legacy/legacy-retro.css", body, ua)
+            self.assertNotIn("/static/legacy/legacy-ie3.css", body, ua)
+            self.assertNotIn("/static/legacy/legacy-ie4.css", body, ua)
+            self.assertNotIn("/static/legacy/legacy.css", body, ua)
+            self.assertIn("charset=gb2312", body, ua)
+
+    def test_retro_spacer_gif_uses_existing_static(self):
+        body = self.client.get("/legacy-retro/").content.decode()
+        self.assertIn("/static/legacy/blank.gif", body)
+        self.assertNotIn("/static/legacy/retro/blank.gif", body)
 
     def test_ie3_redirects_to_retro(self):
         response = self.client.get("/legacy/", headers={"user-agent": IE3_UA})
@@ -1064,7 +1096,7 @@ class NewsListTest(LegacyTestCase):
         self.approved.tags.add(public_tag)
         self.pending.tags.add(pending_tag)
         body = self.client.get("/legacy/news/").content.decode()
-        self.assertIn("公开标签 · 1", body)
+        self.assertIn('公开标签 <span class="branddot">·</span> 1', body)
         # 待审稿件既不该出现在列表里，也不该借标签名泄露出来。
         self.assertNotIn("待审标签", body)
 
@@ -1146,6 +1178,27 @@ class NewsDetailTest(LegacyTestCase):
         self.assertNotIn('src="https://cdn.example.com/a.png"', body)
         self.assertIn("外链图片未自动加载", body)
         self.assertIn('src="/media/news/local.jpg"', body)
+
+    def test_retro_cover_is_centered(self):
+        self.approved.cover_image.name = "news/local.jpg"
+        self.approved.save(update_fields=["cover_image"])
+        body = self.client.get("/legacy-retro/news/%d/" % self.approved.pk).content.decode()
+        self.assertRegex(
+            body,
+            r'<td align="center">\s*<img [^>]*alt="已过审的新闻标题" width="600"',
+        )
+
+    def test_retro_content_images_break_lines(self):
+        self.approved.content = (
+            '<p>前文<img src="/media/news/local.jpg" alt="甲">'
+            '<img src="/media/news/local.jpg" alt="乙">后文</p>'
+        )
+        self.approved.save(update_fields=["content"])
+        body = self.client.get("/legacy-retro/news/%d/" % self.approved.pk).content.decode()
+        self.assertRegex(
+            body,
+            r'前文<br><img [^>]*alt="甲"[^>]*><br><img [^>]*alt="乙"[^>]*><br>后文',
+        )
 
     def test_webp_cover_uses_jpeg_fallback(self):
         # 线上确有 WebP 封面（旧编辑器上传）：现代浏览器拿原图，旧浏览器拿 JPEG 兜底，
@@ -1492,6 +1545,13 @@ class TutorialsTest(_ReviewFixtureMixin, LegacyTestCase):
     def test_detail_renders_description(self):
         body = self.client.get(f"/legacy/tutorials/{self.video.pk}/").content.decode()
         self.assertIn("教程简介文字", body)
+
+    def test_retro_cover_placeholder_is_centered(self):
+        body = self.client.get(f"/legacy-retro/tutorials/{self.video.pk}/").content.decode()
+        self.assertRegex(
+            body,
+            r'<table align="center" width="600"[^>]*bgcolor="#eef2f7"',
+        )
 
     def test_pending_detail_is_404(self):
         self.assertEqual(
@@ -2089,7 +2149,11 @@ class SiteEnvironmentTest(TestCase):
     def test_test_env_shows_banner_and_hides_entry(self):
         body = self._body()
         self.assertIn('class="test-banner"', body)
-        self.assertIn("测试环境 · 数据与生产隔离 · 请勿录入真实数据", body)
+        self.assertIn(
+            '测试环境 <span class="branddot">·</span> 数据与生产隔离 '
+            '<span class="branddot">·</span> 请勿录入真实数据',
+            body,
+        )
         self.assertIn("返回生产", body)
         self.assertIn(PRODUCTION_URL, body)
         self.assertNotIn('class="footer-test-env"', body)
@@ -2238,8 +2302,10 @@ class OldBrowserLandingTest(TestCase):
     def test_page_is_html4_and_self_contained(self):
         self.assertIn("<!DOCTYPE HTML PUBLIC", self.html)
         self.assertIn("charset=gb2312", self.html)
-        # IE4/IE5 不支持 margin:auto 居中；用 <center> + 定宽表格兜底。
-        self.assertIn("<center>", self.html)
+        # IE4/IE5 不支持 margin:auto 居中；用定宽表格 align=center 居中，
+        # 单元格左对齐（<center> 在 IE8/IE9 里会连带把按钮居中）。
+        self.assertIn('align="center"', self.html)
+        self.assertIn('align="left"', self.html)
         self.assertIn('width="620"', self.html)
         # IE3 对 <style> 块解析不完整（无单位 line-height 会把多行压在一起）。
         self.assertNotIn("<style", self.html.lower())

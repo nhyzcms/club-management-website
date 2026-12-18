@@ -19,6 +19,9 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models import Q
 
+from common.ai_search import MAX_RESULTS_CAP as SEARCH_MAX_RESULTS_CAP
+from common.ai_search import SEARCH_PROVIDER_CHOICES
+
 from common.uploads import safe_extension
 
 
@@ -547,6 +550,25 @@ class SongAIConfig(models.Model):
     )
     prompt_prefix = models.TextField("前置提示词", blank=True, default="")
     enabled = models.BooleanField("启用 AI 审核", default=False)
+    # ── 联网搜索（AI 审核 agent 工具）────────────────────────────────
+    search_provider = models.CharField(
+        "联网搜索服务", max_length=16, choices=SEARCH_PROVIDER_CHOICES, blank=True, default="",
+        help_text="留空 = 不挂载联网搜索工具；预设走 common.ai_search。",
+    )
+    #: 写后不可读（同 api_key）：管理端只回 search_api_key_set。
+    search_api_key = models.CharField("搜索 API Key", max_length=256, blank=True, default="")
+    search_base_url = models.CharField(
+        "搜索 Base URL", max_length=255, blank=True, default="",
+        help_text="仅 SearXNG 必填；其余预设留空即用预设地址。",
+    )
+    search_max_results = models.PositiveSmallIntegerField(
+        "单次搜索返回条数", default=5,
+        validators=[MinValueValidator(1), MaxValueValidator(SEARCH_MAX_RESULTS_CAP)],
+    )
+    agent_max_steps = models.PositiveSmallIntegerField(
+        "审核 Agent 最大轮数", default=6,
+        validators=[MinValueValidator(2), MaxValueValidator(12)],
+    )
     #: 单例哨兵：约束保证最多一行，避免并发首次保存生成两行互相覆盖。
     singleton = models.BooleanField("单例", default=True, editable=False)
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
@@ -639,3 +661,113 @@ class SongAuditLog(models.Model):
 
     def __str__(self) -> str:
         return f"{self.action} · {self.created_at:%Y-%m-%d %H:%M}"
+
+
+class SongDayAttempt(models.Model):
+    """当天已尝试抽取、但确实没有任何可播歌曲的记录（「无候选」状态）。
+
+    无候选不再落成一条 ``scheduled_date=当天`` 的 vacant 行（那样会占住当天，
+    缺的名额也逃不掉）。ensure_day 会先扫完所有可排名额，一个都没抽出歌才写
+    这条 —— 同一天重复打开只返回空、不重抽；下一个跑操日重新评估。
+    """
+
+    season = models.ForeignKey(
+        SongSeason, verbose_name="学期", on_delete=models.CASCADE, related_name="day_attempts",
+    )
+    date = models.DateField("日期")
+    created_at = models.DateTimeField("时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌当天无候选"
+        verbose_name_plural = "跑操点歌当天无候选"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["season", "date"], name="songrequest_day_attempt_unique",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.season.name} · {self.date} 无可播歌曲"
+
+
+class SongNextWeekExport(models.Model):
+    """次周准备歌单的导出版本记录（用于提示「已导出后清单有变化」）。
+
+    导出时把当前下周排期的内容指纹存下来；广播台/管理台每次对比当前指纹，
+    不一致就提示「次周歌单已变化，请重新导出／补齐文件」。
+    """
+
+    season = models.ForeignKey(
+        SongSeason, verbose_name="学期", on_delete=models.CASCADE, related_name="next_week_exports",
+    )
+    iso_year = models.PositiveSmallIntegerField("ISO 年")
+    iso_week = models.PositiveSmallIntegerField("ISO 周")
+    fingerprint = models.CharField("清单指纹", max_length=64)
+    exported_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="导出人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="song_next_week_exports",
+    )
+    exported_at = models.DateTimeField("导出时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌次周歌单导出记录"
+        verbose_name_plural = "跑操点歌次周歌单导出记录"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["season", "iso_year", "iso_week"],
+                name="songrequest_next_week_export_unique",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.season.name} · {self.iso_year}-W{self.iso_week:02d}"
+
+
+class SongQuotaAdjustment(models.Model):
+    """投稿额度的自动调整流水（链接失效退还 / 撤销失效恢复）。
+
+    「链接失效 → 自动退还投稿次数」必须幂等：同一首投稿重复点、并发点都只退
+    一次。这里用**流水余额**判定——累计退还额 > 累计恢复额 才算「已退未还」，
+    退过就不再退；撤销失效把额度补回后，再次失效可以再退一次。
+
+    判定与扣减都在事务里、锁学生行；流水只是账本与审计依据。
+    """
+
+    KIND_REFUND = "refund"
+    KIND_RESTORE = "restore"
+    KIND_CHOICES = [
+        (KIND_REFUND, "失效退还"),
+        (KIND_RESTORE, "撤销失效恢复"),
+    ]
+
+    submission = models.ForeignKey(
+        SongSubmission, verbose_name="投稿", on_delete=models.CASCADE,
+        related_name="quota_adjustments",
+    )
+    student = models.ForeignKey(
+        SongStudent, verbose_name="学生", on_delete=models.CASCADE,
+        related_name="quota_adjustments",
+    )
+    kind = models.CharField("类型", max_length=12, choices=KIND_CHOICES)
+    submit_delta = models.PositiveSmallIntegerField("累计次数变动", default=0)
+    day_delta = models.PositiveSmallIntegerField("当日次数变动", default=0)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="操作人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="song_quota_adjustments",
+    )
+    note = models.CharField("备注", max_length=300, blank=True, default="")
+    created_at = models.DateTimeField("时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌额度调整"
+        verbose_name_plural = "跑操点歌额度调整"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["submission", "kind"], name="songreq_quota_adj_sub_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_kind_display()} · 投稿 #{self.submission_id}"  # type: ignore[attr-defined]

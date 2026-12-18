@@ -176,7 +176,7 @@ class Verification(models.Model):
     """认证通道当前状态（ADR-0006）：每 (user, channel) 一行，in-place 更新。
 
     账号「已认证」⇔ 任一通道 ``status=approved`` 且未过期（见 :func:`is_verified`）。
-    通道是一等公民：邮箱、人工审批、后台委任、认证码是通道；加通道 = 加 choices + 实现
+    通道是一等公民：邮箱、实名认证、后台委任、认证码是通道；加通道 = 加 choices + 实现
     该通道流程，核心判定（任一 approved）不动。
 
     - ``identifier`` 是通道主体：邮箱=待认证地址（认证前住此、不进 ``User.email``）；人工=空；
@@ -193,7 +193,7 @@ class Verification(models.Model):
     CHANNELS = [
         (CHANNEL_APPOINTMENT, "后台委任"),
         (CHANNEL_EMAIL, "邮箱"),
-        (CHANNEL_MANUAL, "人工审批"),
+        (CHANNEL_MANUAL, "实名认证"),
         (CHANNEL_AUTHCODE, "认证码"),
     ]
 

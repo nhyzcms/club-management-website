@@ -32,7 +32,7 @@ describe("VerificationPanel（认证方式单一化）", () => {
     validityMock.mockRejectedValue(new Error("unused in this test"));
   });
 
-  it("已通过人工审批：其余通道显示「无需再次认证」并收掉表单", async () => {
+  it("已通过实名认证：其余通道显示「无需再次认证」并收掉表单", async () => {
     statusMock.mockResolvedValueOnce({
       is_verified: true,
       channels: [
@@ -44,7 +44,7 @@ describe("VerificationPanel（认证方式单一化）", () => {
     });
     render(<VerificationPanel />);
 
-    expect(await screen.findByText(/你的账号已通过「人工审批」完成认证/)).toBeInTheDocument();
+    expect(await screen.findByText(/你的账号已通过「实名认证」完成认证/)).toBeInTheDocument();
     // 委任卡在 not_required 时不铺卡 → 只剩邮箱 / 认证码两张「无需再次认证」
     expect(screen.getAllByText("无需再次认证")).toHaveLength(2);
     expect(screen.getByText("已通过")).toBeInTheDocument(); // 手动通道仍是 approved

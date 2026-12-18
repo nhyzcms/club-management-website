@@ -146,12 +146,21 @@ def _is_ie4(request):
     return "MSIE 4." in ua
 
 
+#: IE 1–3 都不认 UTF-8，中文页面统一用 GBK 字节 + GB2312 声明。
+#: IE1/IE2 只做象征式兼容：沿用 IE3 的 GBK 与降级分支，不追求完整排版。
+_OLD_IE_GBK_UA = re.compile(r"MSIE\s+[1-3](?:\.|\b)", re.IGNORECASE)
+
+
 def _is_ie3(request):
-    """IE 3.x（Windows 95）访问时返回 True；UA 为 Mozilla/2.0 (MSIE 3.01)。"""
+    """IE 1–3（GBK 分支）访问时返回 True；UA 形如 MSIE 1.0 / 2.0 / 3.01。"""
     if request is None:
         return False
     ua = request.META.get("HTTP_USER_AGENT", "")
-    return "MSIE 3." in ua
+    return bool(_OLD_IE_GBK_UA.search(ua))
+
+
+def _is_retro(request):
+    return bool(getattr(request, "legacy_retro", False))
 
 
 def _degrade_ie4_html(html):
@@ -420,8 +429,48 @@ def _site_meta(request=None):
     }
 
 
+_RAW_TEXT_TAGS = {"title", "style", "script"}
+_TAG_TOKEN = re.compile(r"<[^>]*>")
+
+
+def _wrap_middle_dots(html):
+    """把正文文本节点里的 U+00B7 包进 Arial 的 span。
+
+    IE7 在默认字体下对 U+00B7 的回退失败，会把「·」画成方框；只有明确
+    指定 Arial 才正常。这里只改文本节点，跳过属性、title/style/script。
+    """
+    if "·" not in html:
+        return html
+    out = []
+    pos = 0
+    raw_tag = None
+    for match in _TAG_TOKEN.finditer(html):
+        text = html[pos:match.start()]
+        if text:
+            if raw_tag is None and "·" in text:
+                text = text.replace("·", '<span class="branddot">·</span>')
+            out.append(text)
+        tag = match.group(0)
+        out.append(tag)
+        stripped = tag[1:].lstrip("/").lower()
+        name = stripped.split(None, 1)[0].split(">", 1)[0] if stripped else ""
+        if name in _RAW_TEXT_TAGS:
+            if tag.startswith("</"):
+                if raw_tag == name:
+                    raw_tag = None
+            elif not tag.rstrip().endswith("/>"):
+                raw_tag = name
+        pos = match.end()
+    tail = html[pos:]
+    if tail:
+        if raw_tag is None and "·" in tail:
+            tail = tail.replace("·", '<span class="branddot">·</span>')
+        out.append(tail)
+    return "".join(out)
+
+
 def _render(template_name, context, status=200, request=None):
-    retro = getattr(request, "legacy_retro", False)
+    retro = _is_retro(request)
     is_ie4 = _is_ie4(request)
     is_ie3 = _is_ie3(request)
     if is_ie3:
@@ -448,6 +497,8 @@ def _render(template_name, context, status=200, request=None):
             body = _degrade_ie3_html(body)
         elif is_ie4:
             body = _degrade_ie4_html(body)
+        else:
+            body = _wrap_middle_dots(body)
     if is_ie3:
         response = HttpResponse(
             body.encode("gbk", "replace"),
@@ -463,7 +514,7 @@ def _render(template_name, context, status=200, request=None):
     response["X-Frame-Options"] = "DENY"
     response["X-Content-Type-Options"] = "nosniff"
     response["Referrer-Policy"] = "no-referrer"
-    # HTML 按 UA 分 IE3 / IE4 / 其他三套字节；共享缓存必须按 UA 分键。
+    # HTML 按 UA 分 GBK（IE1–3）/ IE4 / 其他三套字节；共享缓存必须按 UA 分键。
     response["Vary"] = "User-Agent"
     if status in (200, 404):
         # 允许反代短缓存；内容层是活的，60 秒足够削峰又不至于让撤稿停留太久。
@@ -553,7 +604,10 @@ def changelog(request):
 def home(request):
     page = AboutPage.objects.first()
     intro_html, _, _ = sanitize_legacy_html(
-        page.intro if page else "", _own_hosts(request), ie3=_is_ie3(request)
+        page.intro if page else "",
+        _own_hosts(request),
+        ie3=_is_ie3(request),
+        retro=_is_retro(request),
     )
     return _render("legacy/home.html", {
         "page": page,
@@ -591,7 +645,10 @@ def about(request):
     page = AboutPage.objects.first()
     hosts = _own_hosts(request)
     ie3 = _is_ie3(request)
-    intro_html, _, _ = sanitize_legacy_html(page.intro if page else "", hosts, ie3=ie3)
+    retro = _is_retro(request)
+    intro_html, _, _ = sanitize_legacy_html(
+        page.intro if page else "", hosts, ie3=ie3, retro=retro,
+    )
     blocks = []
     external_total = 0
     unsupported_total = 0
@@ -602,7 +659,9 @@ def about(request):
         if is_panorama:
             html = ""
         else:
-            html, external, unsupported = sanitize_legacy_html(block.content, hosts, ie3=ie3)
+            html, external, unsupported = sanitize_legacy_html(
+                block.content, hosts, ie3=ie3, retro=retro,
+            )
             external_total += external
             unsupported_total += unsupported
         blocks.append({
@@ -660,7 +719,10 @@ def news_detail(request, pk):
             "what": "这篇新闻不存在，或尚未公开。",
         }, status=404, request=request)
     content_html, external_total, unsupported_total = sanitize_legacy_html(
-        news.content, _own_hosts(request), ie3=_is_ie3(request),
+        news.content,
+        _own_hosts(request),
+        ie3=_is_ie3(request),
+        retro=_is_retro(request),
     )
     cover = cover_box(news)
     # 头图同样交给服务端缩放：旧浏览器只认 <img> 的 width/height 属性，
@@ -826,7 +888,10 @@ def activity_detail(request, pk):
             "what": "这个活动不存在，或没有对游客公开。",
         }, status=404, request=request)
     body_html, external_total, unsupported_total = sanitize_legacy_html(
-        activity.body, _own_hosts(request), ie3=_is_ie3(request),
+        activity.body,
+        _own_hosts(request),
+        ie3=_is_ie3(request),
+        retro=_is_retro(request),
     )
     options = vote_options(activity) if activity.type == "deliberation" else []
     exhibits = exhibit_cards(activity) if activity.type == "exhibition" else []

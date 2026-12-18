@@ -26,7 +26,7 @@ from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 
 from accounts.models import is_verified
-from common import ai_openai
+from common import ai_openai, ai_search
 
 from . import ai as ai_mod
 from . import announcements as announcement_mod
@@ -40,9 +40,11 @@ from .models import (
     SongAnnouncementAck,
     SongAuditLog,
     SongClass,
+    SongDayAttempt,
     SongDayStop,
     SongDraw,
     SongGrade,
+    SongNextWeekExport,
     SongRule,
     SongSeason,
     SongStudent,
@@ -265,6 +267,25 @@ class _AIDraft:
             if data.get("prompt_prefix") is not None
             else getattr(base, "prompt_prefix", "") or ""
         )
+        self.search_provider = str(
+            data.get("search_provider")
+            if data.get("search_provider") is not None
+            else getattr(base, "search_provider", "") or ""
+        ).strip().lower()
+        self.search_api_key = str(
+            data.get("search_api_key") or getattr(base, "search_api_key", "") or ""
+        )
+        self.search_base_url = str(
+            data.get("search_base_url")
+            if data.get("search_base_url") is not None
+            else getattr(base, "search_base_url", "") or ""
+        ).strip()
+        self.search_max_results = number(
+            "search_max_results", int, int(getattr(base, "search_max_results", 5) or 5), 1, 10,
+        )
+        self.agent_max_steps = number(
+            "agent_max_steps", int, int(getattr(base, "agent_max_steps", 6) or 6), 2, 12,
+        )
 
     @property
     def ready(self) -> bool:
@@ -295,6 +316,13 @@ def _ai_config_payload(cfg) -> dict:
             "temperature": 0.0,
             "prompt_prefix": "",
             "api_key_set": False,
+            "search_provider": "",
+            "search_provider_label": "",
+            "search_api_key_set": False,
+            "search_base_url": "",
+            "search_max_results": 5,
+            "agent_max_steps": 6,
+            "search_ready": False,
             "warnings": [],
             "can_undo": snapshots.has_snapshot(snapshots.SongConfigSnapshot.KIND_AI),
         }
@@ -314,6 +342,17 @@ def _ai_config_payload(cfg) -> dict:
         "temperature": float(cfg.temperature or 0),
         "prompt_prefix": cfg.prompt_prefix or "",
         "api_key_set": bool(cfg.api_key),
+        "search_provider": ai_search.normalize_provider(cfg.search_provider),
+        "search_provider_label": ai_search.SEARCH_PRESETS.get(
+            ai_search.normalize_provider(cfg.search_provider), {},
+        ).get("label", ""),
+        "search_api_key_set": bool(cfg.search_api_key),
+        "search_base_url": cfg.search_base_url or "",
+        "search_max_results": int(cfg.search_max_results or 5),
+        "agent_max_steps": int(cfg.agent_max_steps or 6),
+        "search_ready": ai_search.is_ready(
+            cfg.search_provider, cfg.search_api_key, cfg.search_base_url,
+        ),
         "warnings": warnings,
         "can_undo": snapshots.has_snapshot(snapshots.SongConfigSnapshot.KIND_AI),
     }
@@ -416,7 +455,7 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
     if teacher:
         data["student"] = {
             "id": sub.student_id,
-            "real_name": sub.student.real_name,
+            "real_name": services.student_real_name(sub.student),
             "grade": sub.student.grade.label if sub.student.grade_id else "",
             "grade_key": sub.student.grade.key if sub.student.grade_id else "",
             "class_name": sub.student.klass.name if sub.student.klass_id else "",
@@ -468,7 +507,7 @@ def _draw_payload(draw: SongDraw, *, public: bool = False) -> dict:
             "url": sub.url,
         }
         if not public:
-            data["song"]["student_name"] = sub.student.real_name
+            data["song"]["student_name"] = services.student_real_name(sub.student)
     return data
 
 
@@ -638,7 +677,7 @@ class ProfileView(APIView):
             return Response({"detail": str(exc)}, status=400)
         return Response({
             "student": {
-                "real_name": student.real_name,
+                "real_name": services.student_real_name(student),
                 "grade": student.grade.label if student.grade_id else "",
                 "class_name": student.klass.name if student.klass_id else "",
                 "class_locked": student.class_locked_at is not None,
@@ -1714,6 +1753,8 @@ class AdminAIConfigView(APIView):
                 for field in (
                     "enabled", "base_url", "model", "extra_headers",
                     "timeout_seconds", "temperature", "prompt_prefix",
+                    "search_provider", "search_base_url", "search_max_results",
+                    "agent_max_steps",
                 ):
                     if field in data:
                         value = data[field]
@@ -1732,6 +1773,8 @@ class AdminAIConfigView(APIView):
                 # 留空 = 保持原值；只有明确带新 key 才覆盖。
                 if data.get("api_key"):
                     target.api_key = data["api_key"]
+                if data.get("search_api_key"):
+                    target.search_api_key = data["search_api_key"]
                 target.save()
 
             try:
@@ -1750,6 +1793,9 @@ class AdminAIConfigView(APIView):
                 "model": cfg.model,
                 "temperature": float(cfg.temperature or 0),
                 "api_key_changed": bool(data.get("api_key")),
+                "search_provider": cfg.search_provider,
+                "search_api_key_changed": bool(data.get("search_api_key")),
+                "agent_max_steps": int(cfg.agent_max_steps or 6),
             },
         )
         return Response(_ai_config_payload(cfg))
@@ -1889,6 +1935,7 @@ def _admin_submission_queryset(request, season):
     """管理端投稿检索：状态 / 年级键 / 班级名 / 关键词（歌名、歌手、学生）。"""
     qs = SongSubmission.objects.filter(season=season).select_related(
         "season", "student__grade", "student__klass", "student__user", "reviewed_by",
+        "reviewed_by__identity_record",
     )
     status_filter = request.query_params.get("status")
     if status_filter and status_filter in dict(SongSubmission.STATUS_CHOICES):
@@ -1905,6 +1952,7 @@ def _admin_submission_queryset(request, season):
             Q(title__icontains=keyword)
             | Q(artist__icontains=keyword)
             | Q(student__real_name__icontains=keyword)
+            | Q(student__user__identity_record__real_name__icontains=keyword)
             | Q(student__user__username__icontains=keyword)
         )
     return qs.order_by("-created_at", "-id")
@@ -1966,7 +2014,7 @@ class AdminStudentProfileView(APIView):
         )
         return Response({"student": {
             "id": student.pk,
-            "real_name": student.real_name,
+            "real_name": services.student_real_name(student),
             "grade": student.grade.label if student.grade_id else "",
             "grade_key": student.grade.key if student.grade_id else "",
             "class_name": student.klass.name if student.klass_id else "",
@@ -2089,7 +2137,9 @@ class AdminAuditView(APIView):
             return error
         if season is None:
             return Response({"season": None, "total": 0, "results": []})
-        qs = SongAuditLog.objects.filter(season=season).select_related("actor")
+        qs = SongAuditLog.objects.filter(season=season).select_related(
+            "actor", "actor__identity_record",
+        )
         action = (request.query_params.get("action") or "").strip()
         if action:
             qs = qs.filter(action=action)
@@ -2104,7 +2154,7 @@ class AdminAuditView(APIView):
                 "id": row.pk,
                 "action": row.action,
                 "action_label": _AUDIT_ACTION_LABELS.get(row.action, row.action),
-                "actor": (actor.get_full_name() or actor.username) if actor else "系统",
+                "actor": services.actor_display_name(actor) if actor else "系统",
                 "target_type": row.target_type,
                 "target_id": row.target_id,
                 "detail": row.detail,
@@ -2188,7 +2238,7 @@ class AdminExportSubmissionsView(APIView):
                 _export_local_time(sub.created_at),
                 student.grade.label if student.grade_id else "",
                 student.klass.name if student.klass_id else "",
-                student.real_name,
+                services.student_real_name(student),
                 sub.title,
                 sub.artist,
                 sub.get_platform_display(),  # type: ignore[attr-defined]
@@ -2196,7 +2246,7 @@ class AdminExportSubmissionsView(APIView):
                 sub.get_status_display(),  # type: ignore[attr-defined]
                 sub.ai_comment,
                 lifecycle.visible_review_note(sub),
-                (sub.reviewed_by.get_full_name() or sub.reviewed_by.username)
+                services.actor_display_name(sub.reviewed_by)
                 if sub.reviewed_by_id else "",
                 _export_local_time(sub.reviewed_at),
                 _export_local_time(sub.played_at),
@@ -2258,7 +2308,7 @@ class AdminExportScheduleView(APIView):
                 sub.artist if sub else "",
                 sub.get_platform_display() if sub else "",  # type: ignore[attr-defined]
                 sub.url if sub else "",
-                sub.student.real_name if sub else "",
+                services.student_real_name(sub.student) if sub else "",
                 draw.get_status_display(),  # type: ignore[attr-defined]
                 draw.deferred_from.isoformat() if draw.deferred_from else "",
                 lifecycle.visible_draw_note(draw),
@@ -2282,6 +2332,117 @@ class AdminExportScheduleView(APIView):
         )
 
 
+class AdminNextWeekGenerateView(APIView):
+    """提前生成下一周排期（周前准备离线歌单用）。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        blocked = _archived_guard(season)
+        if blocked:
+            return blocked
+        try:
+            result = draw_mod.generate_next_week(season)
+        except lifecycle.SongStateError as exc:
+            return Response({"detail": str(exc)}, status=400)
+        lifecycle.audit(
+            season, request.user, "generate_next_week",
+            target_type="season", target_id=season.pk,
+            detail={
+                "iso_year": result["iso_year"],
+                "iso_week": result["iso_week"],
+                "count": result["count"],
+            },
+        )
+        return Response(result)
+
+
+class AdminNextWeekExportView(APIView):
+    """导出次周准备歌单（xlsx）：当周未处理顺延歌曲 + 下周已抽中歌曲。"""
+
+    permission_classes = [CanManageSong]
+
+    def get(self, request):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        today = song_today()
+        monday, _sunday = draw_mod.next_week_bounds(today)
+        iso_year, iso_week = int(monday.isocalendar()[0]), int(monday.isocalendar()[1])
+        week = SongWeek.objects.filter(
+            season=season, iso_year=iso_year, iso_week=iso_week,
+        ).first()
+        draws = []
+        if week is not None:
+            draws = list(
+                SongDraw.objects.filter(week=week)
+                .select_related("grade", "klass", "submission__student", "week")
+                .order_by("scheduled_date", "slot_index")
+            )
+        if not draws or not any(draw.scheduled_date for draw in draws):
+            return Response(
+                {"detail": "还没有生成下周排期：请先点「提前生成下周排期」"},
+                status=400,
+            )
+        columns = [
+            "日期", "顺序", "年级", "班级", "歌曲", "演唱者", "平台", "链接",
+            "学生", "原周次", "顺延来源", "当前状态",
+        ]
+        data = []
+        for draw in draws:
+            sub = draw.submission
+            carried = draw.week_id != week.pk
+            deferred_source = (
+                draw.deferred_from.isoformat() if draw.deferred_from
+                else ("跨周带入" if carried else "")
+            )
+            data.append([
+                draw.scheduled_date.isoformat() if draw.scheduled_date else "",
+                draw.slot_index,
+                draw.grade.label,
+                draw.klass.name if draw.klass_id else "",
+                sub.title if sub else "",
+                sub.artist if sub else "",
+                sub.get_platform_display() if sub else "",  # type: ignore[attr-defined]
+                sub.url if sub else "",
+                sub.student.real_name if sub else "",
+                report_mod.week_label(draw.week.iso_year, draw.week.iso_week),
+                deferred_source,
+                draw.get_status_display(),  # type: ignore[attr-defined]
+            ])
+
+        fingerprint = draw_mod.next_week_fingerprint(season, iso_year, iso_week)
+        now_local = timezone.localtime(timezone.now(), SONG_TZ)
+        workbook = Workbook()
+        _styled_sheet(workbook, report_mod.week_label(iso_year, iso_week), columns, data)
+        meta = workbook.create_sheet("说明")
+        meta.append(["项目", "值"])
+        meta.append(["周次", report_mod.week_label(iso_year, iso_week)])
+        meta.append(["导出时间", now_local.strftime("%Y-%m-%d %H:%M")])
+        meta.append(["清单版本", fingerprint[:12]])
+        meta.append(["行数", len(data)])
+        meta.append(["说明", "管理员按此清单自行准备离线音频文件；清单如有变化需重新导出。"])
+        SongNextWeekExport.objects.update_or_create(
+            season=season, iso_year=iso_year, iso_week=iso_week,
+            defaults={"fingerprint": fingerprint, "exported_by": request.user},
+        )
+        lifecycle.audit(
+            season, request.user, "export_next_week",
+            target_type="week", target_id=week.pk,
+            detail={
+                "iso_year": iso_year, "iso_week": iso_week,
+                "count": len(data), "fingerprint": fingerprint[:12],
+            },
+        )
+        return _xlsx_response(
+            workbook,
+            f"song-next-week-{iso_year}-W{iso_week:02d}-{now_local.strftime('%Y%m%d-%H%M')}.xlsx",
+        )
+
+
 class BroadcastTodayView(APIView):
     permission_classes = [CanBroadcastSong]
 
@@ -2292,12 +2453,22 @@ class BroadcastTodayView(APIView):
         today = song_today()
         rows = draw_mod.ensure_day(season, today)
         stopped = SongDayStop.objects.filter(season=season, date=today).exists()
+        no_candidate = bool(
+            not rows and not stopped and season.is_running_on(today)
+            and SongDayAttempt.objects.filter(season=season, date=today).exists()
+        )
+        try:
+            next_week_changed = draw_mod.next_week_export_changed(season, today)
+        except Exception:  # noqa: BLE001 —— 提示失败不影响广播台
+            next_week_changed = False
         return Response({
             "season": _season_payload(season),
             "date": today.isoformat(),
             "running": season.is_running_on(today),
             "stopped": stopped,
             "draws": [_draw_payload(row) for row in rows],
+            "no_candidate": no_candidate,
+            "next_week_changed": next_week_changed,
         })
 
 

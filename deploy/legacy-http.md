@@ -1,7 +1,7 @@
 # legacy 只读入口（生产 80/443 / 测试 52603/52604）
 
 旧浏览器只读版保留原有 `/legacy/` 入口，同时增加明文入口。IE1–4 访问 `/legacy/...`
-会由应用中间件 302 到 `/legacy-retro/...`（表格布局的新前端，IE3 仍走 GBK）；
+会由应用中间件 302 到 `/legacy-retro/...`（表格布局的新前端，IE1–3 仍走 GBK）；
 旧预览地址 `/legacy-new/...` 301 到 `/legacy-retro/...`。因此 nginx 除了既有
 `/legacy/`，还必须代理 `/legacy-retro/` 与 `/legacy-new`，否则会落到末尾的
 `location / { return 404; }` 或 SPA 兜底。
@@ -249,6 +249,7 @@ curl -I -A "Mozilla/4.0 (compatible; MSIE 4.01; Windows 95)" http://8.153.145.17
 
 # 80 的 UA 分流（2026-12）
 curl -I http://8.153.145.175/                 # 301 → https，且带 Vary: User-Agent
+curl -I -A "Mozilla/2.0 (compatible; MSIE 1.0; Windows 95)" http://8.153.145.175/   # 302 → /old-browser/
 curl -I -A "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)" http://8.153.145.175/   # 302 → /old-browser/
 curl -I http://8.153.145.175/old-browser/     # 200 text/html
 curl -I -A "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)" http://8.153.145.175/legacy/  # 200（不在 302 名单里）
