@@ -39,14 +39,18 @@ export default defineConfig({
     },
     // Firefox / WebKit（Safari 内核）兼容性回归：2026-12-18 起的 e2e 兼容修复
     // （Google Fonts @import 阻塞渲染、看板娘 canvas 800×800 拦截点击）之后常驻 CI。
+    // 这两个内核比 chromium 慢不少（整套 ~9 分钟 vs ~3 分钟），单测 30s 的默认
+    // 总超时不够用（Firefox 实测有被测流程本身没错、单纯跑满 30s 的），放宽到 60s。
     {
       name: "firefox",
+      timeout: 60_000,
       testMatch: /.*\.spec\.ts/,
       use: { ...devices["Desktop Firefox"], storageState: "e2e/.auth/info.json" },
       dependencies: ["setup"],
     },
     {
       name: "webkit",
+      timeout: 60_000,
       testMatch: /.*\.spec\.ts/,
       use: { ...devices["Desktop Safari"], storageState: "e2e/.auth/info.json" },
       dependencies: ["setup"],
