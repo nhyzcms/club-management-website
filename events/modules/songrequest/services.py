@@ -62,6 +62,20 @@ def account_real_name(user) -> str:
     return ((getattr(identity, "real_name", "") or "").strip())[:64]
 
 
+def student_real_name(student) -> str:
+    """点歌学生的显示姓名：**强制读账户实名** ``AccountIdentity.real_name``。
+
+    档案 ``SongStudent.real_name`` 只是登记时的快照；账户实名每年可改一次，
+    改名后快照会过期。所以读取一律走实时账户实名，只有账户实名为空
+    （历史数据）时才回退到档案快照。
+    """
+    if student is None:
+        return ""
+    user = getattr(student, "user", None)
+    live = account_real_name(user) if user is not None else ""
+    return live or (getattr(student, "real_name", "") or "")
+
+
 def actor_display_name(user) -> str:
     """管理端展示用姓名：优先账户实名，空则回退登录名。
 
@@ -363,7 +377,7 @@ def quotas(season, user) -> dict:
         "reason": reason,
         "grade": student.grade.label if student.grade_id else "",
         "class_name": student.klass.name if student.klass_id else "",
-        "real_name": student.real_name,
+        "real_name": student_real_name(student),
         "class_locked": student.class_locked_at is not None,
     }
 
@@ -397,6 +411,13 @@ def update_student_profile(
     old_klass_id = student.klass_id
     if real_name:
         student.real_name = real_name[:64]
+        # 姓名唯一真源是账户实名（AccountIdentity.real_name）：点歌台各处读取都
+        # 强制走那边，所以管理端「更正姓名」必须写穿过去，否则改完显示不变。
+        from accounts.models import AccountIdentity
+
+        AccountIdentity.objects.filter(user_id=student.user_id).update(
+            real_name=real_name[:64],
+        )
     if grade is not None:
         student.grade = grade
     if klass is not None:
