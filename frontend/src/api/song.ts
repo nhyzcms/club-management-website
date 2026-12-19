@@ -329,6 +329,27 @@ export interface SongSubmissionPage {
   results: SongSubmission[];
 }
 
+/** 管理端学生名单行（含未投稿学生）。 */
+export interface SongStudentRow {
+  id: number;
+  real_name: string;
+  grade: string;
+  grade_key: string;
+  class_name: string;
+  class_locked: boolean;
+  submit_count: number;
+  success_count: number;
+  submission_count: number;
+}
+
+export interface SongStudentPage {
+  season: SongSeasonInfo | null;
+  total: number;
+  page: number;
+  page_size: number;
+  results: SongStudentRow[];
+}
+
 export interface SongAuditPage {
   season: SongSeasonInfo | null;
   total: number;
@@ -534,6 +555,14 @@ export const songApi = {
     page?: number;
     page_size?: number;
   }): Promise<SongSubmissionPage> => request(withQuery("/admin/submissions/", params)),
+  students: (params: {
+    season?: number | null;
+    grade?: string;
+    klass?: string;
+    q?: string;
+    page?: number;
+    page_size?: number;
+  }): Promise<SongStudentPage> => request(withQuery("/admin/students/", params)),
   audit: (params: { season?: number | null; action?: string; page?: number; page_size?: number }): Promise<SongAuditPage> =>
     request(withQuery("/admin/audit/", params)),
   weekReport: (
