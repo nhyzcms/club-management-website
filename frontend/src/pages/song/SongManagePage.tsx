@@ -1222,7 +1222,12 @@ export default function SongManagePage() {
           )}
 
           {tab === "ai" && canManage && (
-            <AITab onError={showError} onNotice={showNotice} />
+            <AITab
+              seasonId={seasonId && seasonId > 0 ? seasonId : null}
+              writable={writable}
+              onError={showError}
+              onNotice={showNotice}
+            />
           )}
 
           {tab === "review" && (
