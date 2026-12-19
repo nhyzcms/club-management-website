@@ -75,6 +75,7 @@ from .serializers import (
 )
 from .throttles import (
     AIModelsThrottle,
+    AISearchTestThrottle,
     AITestThrottle,
     CodeAccessDeviceThrottle,
     CodeAccessIPThrottle,
@@ -1628,6 +1629,9 @@ def _ai_overrides(data) -> dict:
         value = data.get(key)
         if isinstance(value, str) and value.strip():
             overrides[key] = value
+    # search_provider 空串是显式的「不启用联网搜索」，不能被当成留空沿用已保存值。
+    if "search_provider" in data and isinstance(data.get("search_provider"), str):
+        overrides["search_provider"] = data.get("search_provider").strip().lower()
     for key, kind in (("extra_headers", dict), ("ip_blacklist", list)):
         value = data.get(key)
         if isinstance(value, str):
@@ -1689,6 +1693,26 @@ class AdminAITestView(APIView):
             _audit(event, request, "ai_test", "ai-config", {
                 "ok": bool(result.get("ok")),
                 "latency_ms": result.get("latency_ms"),
+            })
+        return Response(result)
+
+
+class AdminAISearchTestView(APIView):
+    """测试联网搜索：已保存配置 + 本次草稿参数，发一次固定词真实搜索。"""
+
+    permission_classes = [CanManagePostcard]
+    throttle_classes = [AISearchTestThrottle]
+
+    def post(self, request):
+        cfg = _admin_ai_cfg(request)
+        result = ai_search.test_connection(cfg)
+        event, _, _ = _phase_guard(admin=True)
+        if event is not None:
+            _audit(event, request, "ai_search_test", "ai-config", {
+                "ok": bool(result.get("ok")),
+                "latency_ms": result.get("latency_ms"),
+                "count": result.get("count"),
+                "provider": str(getattr(cfg, "search_provider", "") or ""),
             })
         return Response(result)
 

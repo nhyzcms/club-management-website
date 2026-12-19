@@ -43,6 +43,7 @@ urlpatterns = [
     path("admin/audit/", views.AdminAuditView.as_view(), name="postcard-admin-audit"),
     path("admin/ai/config/", views.AdminAIConfigView.as_view(), name="postcard-admin-ai-config"),
     path("admin/ai/test/", views.AdminAITestView.as_view(), name="postcard-admin-ai-test"),
+    path("admin/ai/search-test/", views.AdminAISearchTestView.as_view(), name="postcard-admin-ai-search-test"),
     # 模型列表（只从服务商 /models 取，供「模型选择」下拉）
     path("admin/ai/models/", views.AdminAIModelsView.as_view(), name="postcard-admin-ai-models"),
     path("admin/ai/samples/", views.AdminAISamplesView.as_view(), name="postcard-admin-ai-samples"),

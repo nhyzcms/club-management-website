@@ -163,6 +163,7 @@ export default function AITab({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [testingSearch, setTestingSearch] = useState(false);
   const [loadingModels, setLoadingModels] = useState(false);
 
   const apply = useCallback((data: SongAIConfig) => {
@@ -283,6 +284,27 @@ export default function AITab({
     }
   }
 
+  async function testSearch() {
+    setTestingSearch(true);
+    onError("");
+    onNotice("");
+    try {
+      const result = await songApi.testAISearch(toInput(draft));
+      if (result.ok) {
+        const latency = result.latency_ms != null ? `，耗时 ${result.latency_ms} ms` : "";
+        const count = result.count != null ? `，返回 ${result.count} 条` : "";
+        const sample = result.sample_title ? `，首条「${result.sample_title}」` : "";
+        onNotice(`联网搜索联通正常${latency}${count}${sample}。`);
+      } else {
+        onError(result.error || "测试联网搜索失败");
+      }
+    } catch (err) {
+      onError(errMessage(err));
+    } finally {
+      setTestingSearch(false);
+    }
+  }
+
   async function fetchModels(input: SongAIConfigInput, quiet = false) {
     setLoadingModels(true);
     setModelsState("loading");
@@ -342,7 +364,20 @@ export default function AITab({
     ? opencodeRequired.filter((key) => !Object.keys(parsedHeaders)
       .some((item) => item.trim().toLowerCase() === key))
     : [];
-  const healthChecks = [
+  const searchProviderKey = draft.search_provider.trim().toLowerCase();
+  const searchProviderLabel = SEARCH_PROVIDERS.find(
+    (item) => item.key === searchProviderKey,
+  )?.label || searchProviderKey;
+  const searchKeyReady = Boolean(draft.search_api_key.trim() || cfg?.search_api_key_set);
+  const searchBaseReady = Boolean(draft.search_base_url.trim());
+  const searchCheck: { ok: boolean | null; label: string } = !searchProviderKey
+    ? { ok: null, label: "联网搜索（未启用，可选）" }
+    : searchProviderKey === "searxng" && !searchBaseReady
+      ? { ok: false, label: "联网搜索：缺 SearXNG 实例 Base URL" }
+      : searchProviderKey !== "searxng" && !searchKeyReady
+        ? { ok: false, label: `联网搜索（${searchProviderLabel}）：缺搜索 API Key` }
+        : { ok: true, label: `联网搜索已启用（${searchProviderLabel}）` };
+  const healthChecks: { ok: boolean | null; label: string }[] = [
     { ok: draft.enabled, label: "启用 AI 初审" },
     { ok: Boolean(draft.base_url.trim()), label: "Base URL" },
     { ok: Boolean(draft.model.trim()), label: "模型 ID" },
@@ -350,7 +385,9 @@ export default function AITab({
     ...(opencodeBase
       ? [{ ok: missingOpencode.length === 0 && !headersError, label: "OpenCode 请求头（UA / client / session）" }]
       : []),
+    searchCheck,
   ];
+  const healthDefect = healthChecks.some((item) => item.ok === false);
   const modelMissing = Boolean(
     models.length > 0 && draft.model.trim() && !models.includes(draft.model.trim()),
   );
@@ -374,7 +411,7 @@ export default function AITab({
     patch({ extra_headers_text: JSON.stringify(merged, null, 2) });
   }
 
-  const busy = loading || saving || testing || loadingModels;
+  const busy = loading || saving || testing || testingSearch || loadingModels;
 
   return (
     <div className="card card-pad song-form">
@@ -400,14 +437,17 @@ export default function AITab({
       <div className="song-ai-health">
         <div className="song-ai-health-head">
           <b>配置体检</b>
-          <span className={`badge ${healthChecks.every((item) => item.ok) ? "badge-success" : "badge-warning"}`}>
-            {healthChecks.every((item) => item.ok) ? "全部就绪" : "有缺项"}
+          <span className={`badge ${healthDefect ? "badge-warning" : "badge-success"}`}>
+            {healthDefect ? "有缺项" : "全部就绪"}
           </span>
         </div>
         <ul>
           {healthChecks.map((item) => (
-            <li key={item.label} className={item.ok ? "ok" : "bad"}>
-              <span>{item.ok ? "✓" : "!"}</span> {item.label}
+            <li
+              key={item.label}
+              className={item.ok === false ? "bad" : item.ok ? "ok" : "optional"}
+            >
+              <span>{item.ok === false ? "!" : item.ok ? "✓" : "–"}</span> {item.label}
             </li>
           ))}
         </ul>
@@ -597,6 +637,20 @@ export default function AITab({
               onChange={(e) => patch({ agent_max_steps: Number(e.target.value) })}
             />
           </label>
+        </div>
+
+        <div className="song-ai-actions">
+          <span className="muted">搜索检查</span>
+          <div className="song-inline-buttons">
+            <button
+              className="btn btn-secondary btn-sm"
+              type="button"
+              onClick={testSearch}
+            >
+              {testingSearch ? "测试中…" : "测试搜索"}
+            </button>
+            <span className="muted">用当前搜索参数发一次「上海天气」查询，不落库。</span>
+          </div>
         </div>
 
         <button

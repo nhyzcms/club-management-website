@@ -130,6 +130,52 @@ describe("点歌 AI 配置", () => {
     });
   });
 
+  it("联网搜索未启用时体检显示可选且不影响就绪，测试搜索用草稿参数", async () => {
+    vi.spyOn(songApi, "aiConfig").mockResolvedValue(
+      aiConfig({ base_url: "https://api.deepseek.com/v1", model: "deepseek-flash", extra_headers: {} }),
+    );
+    vi.spyOn(songApi, "aiModels").mockResolvedValue({ ok: true, models: ["deepseek-flash"] });
+    const search = vi.spyOn(songApi, "testAISearch").mockResolvedValue({
+      ok: true,
+      latency_ms: 18,
+      count: 3,
+      sample_title: "上海天气",
+    });
+    const onNotice = vi.fn();
+    const onError = vi.fn();
+    render(<AITab onError={onError} onNotice={onNotice} />);
+    await waitFor(() => expect(screen.getByText("全部就绪")).toBeTruthy());
+    expect(screen.getByText(/联网搜索（未启用，可选）/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText(/搜索服务预设/), { target: { value: "tavily" } });
+    fireEvent.change(screen.getByLabelText(/搜索 API Key/), { target: { value: "tv-key" } });
+    fireEvent.click(screen.getByRole("button", { name: "测试搜索" }));
+    await waitFor(() => expect(search).toHaveBeenCalled());
+    expect(search.mock.calls[0][0]).toMatchObject({
+      search_provider: "tavily",
+      search_api_key: "tv-key",
+    });
+    await waitFor(() =>
+      expect(onNotice).toHaveBeenCalledWith(expect.stringContaining("联网搜索联通正常")),
+    );
+  });
+
+  it("联网搜索启用但缺 Key 时体检报缺项", async () => {
+    vi.spyOn(songApi, "aiConfig").mockResolvedValue(
+      aiConfig({
+        base_url: "https://api.deepseek.com/v1",
+        model: "deepseek-flash",
+        extra_headers: {},
+        search_provider: "tavily",
+        search_api_key_set: false,
+      }),
+    );
+    vi.spyOn(songApi, "aiModels").mockResolvedValue({ ok: true, models: ["deepseek-flash"] });
+    render(<AITab onError={vi.fn()} onNotice={vi.fn()} />);
+    expect(await screen.findByText(/联网搜索（Tavily）：缺搜索 API Key/)).toBeTruthy();
+    expect(screen.getByText("有缺项")).toBeTruthy();
+  });
+
   it("已存 OpenCode 配置缺请求头时，体检可一键补全", async () => {
     vi.spyOn(songApi, "aiConfig").mockResolvedValue(aiConfig());
     vi.spyOn(songApi, "aiModels").mockResolvedValue({ ok: true, models: ["deepseek-v4.1-flash"] });

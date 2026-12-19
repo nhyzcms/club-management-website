@@ -78,6 +78,20 @@
 .pa-actions { display: flex; flex-wrap: wrap; gap: var(--s-2); }
 
 .pa-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); flex-wrap: wrap; }
+
+/* 配置体检（深浅色随设计令牌自动切换）：未启用项走中性色，不计入缺项。 */
+.pa-health ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 13px;
+}
+.pa-health li.ok { color: var(--success); }
+.pa-health li.bad { color: var(--danger); font-weight: 600; }
+.pa-health li.optional { color: var(--muted); }
 .pa-card-head .pa-card-title { margin: 0; }
 .pa-schools { display: flex; flex-direction: column; gap: var(--s-2); }
 .pa-school-group { display: flex; gap: var(--s-3); align-items: flex-start; font-size: 0.85rem; }
