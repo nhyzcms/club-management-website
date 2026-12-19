@@ -227,6 +227,85 @@ describe("审核不通过弹窗", () => {
   });
 });
 
+describe("点歌 AI 重审所有歌曲", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("未选择学期时禁用重审按钮", async () => {
+    vi.spyOn(songApi, "aiConfig").mockResolvedValue(aiConfig());
+    vi.spyOn(songApi, "aiModels").mockResolvedValue({ ok: true, models: ["deepseek-v4.1-flash"] });
+    render(<AITab onError={vi.fn()} onNotice={vi.fn()} />);
+    expect(await screen.findByText(/请先在页面顶部选择或新建学期并保存/)).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "AI 重审所有歌曲" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it("发起后显示进度并可停止", async () => {
+    vi.spyOn(songApi, "aiConfig").mockResolvedValue(aiConfig());
+    vi.spyOn(songApi, "aiModels").mockResolvedValue({ ok: true, models: ["deepseek-v4.1-flash"] });
+    vi.spyOn(songApi, "aiRereviewStatus").mockResolvedValue({
+      season_id: 1,
+      eligible_count: 3,
+      excluded_statuses: ["ai_rejected", "rejected"],
+      task: null,
+      busy_other_season: false,
+    });
+    const task = {
+      job_id: "job-1",
+      season_id: 1,
+      season_name: "测试学期",
+      status: "running" as const,
+      total: 3,
+      done: 1,
+      succeeded: 1,
+      failed: 0,
+      skipped: 0,
+      rejected: 0,
+      started_at: "2026-12-19T00:00:00+08:00",
+      updated_at: "2026-12-19T00:00:01+08:00",
+      finished_at: null,
+      actor_id: 1,
+      actor_name: "teacher",
+      last_error: "",
+      stopping: false,
+    };
+    const start = vi.spyOn(songApi, "startAIRereview").mockResolvedValue({
+      season_id: 1,
+      eligible_count: 3,
+      excluded_statuses: ["ai_rejected", "rejected"],
+      task,
+      busy_other_season: false,
+    });
+    const stop = vi.spyOn(songApi, "stopAIRereview").mockResolvedValue({
+      season_id: 1,
+      eligible_count: 3,
+      excluded_statuses: ["ai_rejected", "rejected"],
+      task: { ...task, stopping: true },
+      busy_other_season: false,
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const onNotice = vi.fn();
+    render(<AITab seasonId={1} writable onError={vi.fn()} onNotice={onNotice} />);
+    const startBtn = (await screen.findByRole("button", {
+      name: "AI 重审所有歌曲",
+    })) as HTMLButtonElement;
+    await waitFor(() => expect(startBtn.disabled).toBe(false));
+    fireEvent.click(startBtn);
+    await waitFor(() => expect(start).toHaveBeenCalledWith(1));
+    await waitFor(() =>
+      expect(document.querySelector(".song-rereview-meta")?.textContent).toContain("3 首"),
+    );
+    expect(await screen.findByText(/已处理 1\/3/)).toBeTruthy();
+    expect(onNotice).toHaveBeenCalledWith(expect.stringContaining("已开始 AI 重审"));
+    fireEvent.click(screen.getByRole("button", { name: "停止重审" }));
+    await waitFor(() => expect(stop).toHaveBeenCalledWith(1));
+    const stoppingBtn = (await screen.findByRole("button", {
+      name: "正在停止…",
+    })) as HTMLButtonElement;
+    expect(stoppingBtn.disabled).toBe(true);
+  });
+});
+
 describe("投稿检索撤销审核", () => {
   afterEach(() => vi.restoreAllMocks());
 

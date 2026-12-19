@@ -6,6 +6,11 @@ import "../../styles/song.css";
 
 const UNDO_ACTION_NOTES = new Set(["撤销播放", "撤销链接失效", "撤销重抽"]);
 
+/** 今日尚未播完：已播放 / 链接失效之外的状态都仍待处理（含无候选）。 */
+function isTodayPending(row: SongDraw): boolean {
+  return row.status !== "played" && row.status !== "invalid";
+}
+
 /** 只展示与当前状态相关的排期备注；历史撤销 / 停跑已恢复的备注不显示。 */
 function visibleDrawNote(row: SongDraw): string {
   const note = (row.note || "").trim();
@@ -15,9 +20,37 @@ function visibleDrawNote(row: SongDraw): string {
   return note;
 }
 
+function UpcomingCard({ row }: { row: SongDraw }) {
+  return (
+    <article className="card card-pad song-broadcast-card song-upcoming-card">
+      <div className="song-broadcast-main">
+        <div className="song-broadcast-when">
+          <span className="badge badge-brand">{row.grade}</span>
+          <span className="muted">{row.class_name || "—"}</span>
+        </div>
+        <h2>{row.song ? row.song.title : "无候选歌曲"}</h2>
+        <p className="muted">{row.song ? row.song.artist : "—"}</p>
+        <p className="muted">
+          {row.status_label}
+          {row.song?.platform_label ? ` · ${row.song.platform_label}` : ""}
+          {visibleDrawNote(row) ? ` · ${visibleDrawNote(row)}` : ""}
+        </p>
+      </div>
+      {row.song && (
+        <div className="song-broadcast-buttons">
+          <a className="btn btn-primary" href={row.song.url}
+            target="_blank" rel="noopener noreferrer">打开链接播放</a>
+        </div>
+      )}
+    </article>
+  );
+}
+
 export default function SongBroadcastPage() {
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [draws, setDraws] = useState<SongDraw[]>([]);
+  const [nextDay, setNextDay] = useState<{ date: string; draws: SongDraw[] } | null>(null);
+  const [hasSeason, setHasSeason] = useState(false);
   const [date, setDate] = useState("");
   const [running, setRunning] = useState(false);
   const [stopped, setStopped] = useState(false);
@@ -33,6 +66,8 @@ export default function SongBroadcastPage() {
     try {
       const data = await songApi.broadcastToday();
       setDraws(data.draws);
+      setNextDay(data.next_day ?? null);
+      setHasSeason(Boolean(data.season));
       setDate(data.date);
       setRunning(data.running);
       setStopped(Boolean(data.stopped));
@@ -220,6 +255,39 @@ export default function SongBroadcastPage() {
               </article>
             ))}
           </div>
+
+          {(hasSeason || nextDay || draws.some(isTodayPending)) && (
+            <section className="song-upcoming">
+              <h3 className="song-upcoming-heading">待播放曲目</h3>
+              {draws.some(isTodayPending) && (
+                <div className="song-upcoming-group">
+                  <h4 className="song-upcoming-sub">今日剩余（{draws.filter(isTodayPending).length}）</h4>
+                  <div className="song-broadcast-list">
+                    {draws.filter(isTodayPending).map((row) => (
+                      <UpcomingCard row={row} key={`today-${row.id}`} />
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div className="song-upcoming-group">
+                <h4 className="song-upcoming-sub">
+                  下一跑操日
+                  {nextDay && <span className="song-upcoming-date">{nextDay.date}</span>}
+                </h4>
+                {nextDay === null ? (
+                  <div className="card card-pad muted">本学期已没有后续跑操日。</div>
+                ) : nextDay.draws.length === 0 ? (
+                  <div className="card card-pad muted">待抽取：当天首次打开时才生成排期。</div>
+                ) : (
+                  <div className="song-broadcast-list">
+                    {nextDay.draws.map((row) => (
+                      <UpcomingCard row={row} key={`next-${row.id}`} />
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
         </div>
       </div>
     </AppShell>

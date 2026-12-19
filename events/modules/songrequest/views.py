@@ -1965,6 +1965,49 @@ class AdminAISubmissionRetryView(APIView):
         return Response({"submission": _submission_payload(locked, teacher=True)})
 
 
+class AdminAIRereviewView(APIView):
+    """AI 重审所有歌曲：GET 进度 / 可重审数量，POST 发起（异步）。"""
+
+    permission_classes = [CanManageSong]
+
+    def get(self, request):
+        season, error = _selected_season(request)
+        if error:
+            return error
+        return Response(ai_mod.rereview_status_payload(season))
+
+    def post(self, request):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        blocked = _archived_guard(season)
+        if blocked:
+            return blocked
+        try:
+            payload = ai_mod.start_rereview(season, request.user)
+        except ai_mod.RereviewConflict as exc:
+            return Response({"detail": str(exc)}, status=http_status.HTTP_409_CONFLICT)
+        except ai_mod.RereviewUnavailable as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response(payload)
+
+
+class AdminAIRereviewStopView(APIView):
+    """停止正在进行的 AI 重审（当前歌曲跑完后停）。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        try:
+            payload = ai_mod.stop_rereview(season, request.user)
+        except ai_mod.RereviewUnavailable as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response(payload)
+
+
 def _admin_submission_queryset(request, season):
     """管理端投稿检索：状态 / 年级键 / 班级名 / 关键词（歌名、歌手、学生）。"""
     qs = SongSubmission.objects.filter(season=season).select_related(
@@ -2131,6 +2174,10 @@ _AUDIT_ACTION_LABELS = {
     "ai_review": "AI 初审",
     "ai_fallback": "AI 转人工",
     "ai_retry": "重试 AI 初审",
+    "ai_rereview": "AI 重审",
+    "ai_rereview_start": "开始 AI 重审",
+    "ai_rereview_stop": "停止 AI 重审",
+    "ai_rereview_finish": "AI 重审完成",
     "approve": "人工通过",
     "reject": "人工驳回",
     "appeal": "申请复核",
@@ -2478,13 +2525,27 @@ class AdminNextWeekExportView(APIView):
         )
 
 
+def _next_running_day(season, today):
+    """today 之后的下一个跑操日：跳过非跑操日与停跑日；学期内没有则 None。"""
+    day = today + timedelta(days=1)
+    while day <= season.end_date:
+        if season.is_running_on(day) and not SongDayStop.objects.filter(
+            season=season, date=day,
+        ).exists():
+            return day
+        day += timedelta(days=1)
+    return None
+
+
 class BroadcastTodayView(APIView):
     permission_classes = [CanBroadcastSong]
 
     def get(self, request):
         season = _season()
         if season is None:
-            return Response({"season": None, "draws": [], "stopped": False})
+            return Response({
+                "season": None, "draws": [], "stopped": False, "next_day": None,
+            })
         today = song_today()
         rows = draw_mod.ensure_day(season, today)
         stopped = SongDayStop.objects.filter(season=season, date=today).exists()
@@ -2496,6 +2557,13 @@ class BroadcastTodayView(APIView):
             next_week_changed = draw_mod.next_week_export_changed(season, today)
         except Exception:  # noqa: BLE001 —— 提示失败不影响广播台
             next_week_changed = False
+        next_day = _next_running_day(season, today)
+        next_rows = (
+            SongDraw.objects.filter(week__season=season, scheduled_date=next_day)
+            .select_related("grade", "klass", "submission")
+            .order_by("slot_index")
+            if next_day else []
+        )
         return Response({
             "season": _season_payload(season),
             "date": today.isoformat(),
@@ -2504,6 +2572,11 @@ class BroadcastTodayView(APIView):
             "draws": [_draw_payload(row) for row in rows],
             "no_candidate": no_candidate,
             "next_week_changed": next_week_changed,
+            # 下一跑操日只回已落库排期的记录；通常为空（当天首次访问才惰性抽取）。
+            "next_day": {
+                "date": next_day.isoformat(),
+                "draws": [_draw_payload(row) for row in next_rows],
+            } if next_day else None,
         })
 
 
