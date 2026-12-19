@@ -838,10 +838,34 @@ class AdminConsoleTests(SongFixture):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["models"], ["m1", "m2"])
 
+    def test_ai_search_test_uses_draft_parameters(self):
+        with mock.patch(
+            "events.modules.songrequest.views.ai_search.test_connection",
+            return_value={"ok": True, "latency_ms": 20, "count": 2, "sample_title": "上海天气"},
+        ) as probe:
+            resp = self.client.post(
+                "/events/song/admin/ai/search-test/",
+                {
+                    "search_provider": "tavily",
+                    "search_api_key": "sk-search-draft",
+                    "search_max_results": 3,
+                },
+                format="json",
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.data["ok"])
+        cfg = probe.call_args[0][0]
+        self.assertEqual(cfg.search_provider, "tavily")
+        self.assertEqual(cfg.search_api_key, "sk-search-draft")
+        self.assertEqual(cfg.search_max_results, 3)
+        # 草稿只用于试跑，不落库。
+        self.assertFalse(SongAIConfig.objects.exists())
+
     def test_ai_config_requires_manage_permission(self):
         self.client.force_authenticate(user=self.student_user)
         self.assertEqual(self.client.get("/events/song/admin/ai/").status_code, 403)
         self.assertEqual(self.client.post("/events/song/admin/ai/models/").status_code, 403)
+        self.assertEqual(self.client.post("/events/song/admin/ai/search-test/").status_code, 403)
 
     def test_seasons_list_and_historical_read(self):
         old = SongSeason.objects.create(

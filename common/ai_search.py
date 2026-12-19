@@ -34,6 +34,8 @@ import urllib.request
 
 #: 单次搜索最多返回条数上限（防模型一次要 50 条把上下文打爆）。
 MAX_RESULTS_CAP = 10
+#: 管理端「测试搜索」固定查询词（走真实搜索路径，不写死结果）。
+TEST_QUERY = "上海天气"
 #: 摘要长度上限（面向模型的证据片段，够判断即可）。
 SNIPPET_MAX = 500
 TITLE_MAX = 200
@@ -279,3 +281,53 @@ def search(
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise SearchError(f"{preset['label']} 网络不可达或超时（{type(exc).__name__}）") from exc
     return results[:count]
+
+
+def test_connection(cfg) -> dict:
+    """用配置里的搜索参数发一次真实查询，验证联通（管理端「测试搜索」）。
+
+    返回 ``{ok, latency_ms, count, sample_title}`` 或 ``{ok: False, error}``；
+    错误是可直接展示的中文结论，**绝不回显 API Key**。
+    """
+    import time
+
+    provider = normalize_provider(getattr(cfg, "search_provider", ""))
+    api_key = str(getattr(cfg, "search_api_key", "") or "").strip()
+    base_url = str(getattr(cfg, "search_base_url", "") or "").strip()
+    if not provider:
+        return {"ok": False, "error": "未启用联网搜索：请先选择搜索服务预设"}
+    preset = SEARCH_PRESETS[provider]
+    if preset["needs_key"] and not api_key:
+        return {"ok": False, "error": f"{preset['label']} 需要填写搜索 API Key"}
+    if preset["needs_base_url"] and not base_url:
+        return {"ok": False, "error": f"{preset['label']} 需要填写实例 Base URL"}
+    try:
+        count = max(1, min(int(getattr(cfg, "search_max_results", 5) or 5), MAX_RESULTS_CAP))
+    except (TypeError, ValueError):
+        count = 5
+    try:
+        timeout = float(getattr(cfg, "timeout_seconds", 20) or 20)
+    except (TypeError, ValueError):
+        timeout = 20.0
+    timeout = max(5.0, min(timeout, 15.0))
+    started = time.monotonic()
+    try:
+        results = search(
+            TEST_QUERY, provider=provider, api_key=api_key, base_url=base_url,
+            timeout=timeout, max_results=count,
+        )
+    except SearchError as exc:
+        return {"ok": False, "error": str(exc)}
+    latency_ms = int((time.monotonic() - started) * 1000)
+    if not results:
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "error": f"{preset['label']} 已联通但没有返回任何结果（可能实例引擎不可用或额度异常）",
+        }
+    return {
+        "ok": True,
+        "latency_ms": latency_ms,
+        "count": len(results),
+        "sample_title": _clip(results[0].get("title"), 120),
+    }

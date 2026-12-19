@@ -274,6 +274,14 @@ export interface SongAITestResult {
   error?: string;
 }
 
+export interface SongAISearchTestResult {
+  ok: boolean;
+  latency_ms?: number;
+  count?: number;
+  sample_title?: string;
+  error?: string;
+}
+
 export interface SongAuditLog {
   id: number;
   action: string;
@@ -455,6 +463,8 @@ export const songApi = {
     request("/admin/ai/", { method: "PUT", body: JSON.stringify(data) }),
   testAIConfig: (data: SongAIConfigInput & { dry_run?: boolean }): Promise<SongAITestResult> =>
     request("/admin/ai/test/", { method: "POST", body: JSON.stringify(data) }),
+  testAISearch: (data: SongAIConfigInput): Promise<SongAISearchTestResult> =>
+    request("/admin/ai/search-test/", { method: "POST", body: JSON.stringify(data) }),
   aiModels: (data: SongAIConfigInput): Promise<{ ok: boolean; models?: string[]; error?: string }> =>
     request("/admin/ai/models/", { method: "POST", body: JSON.stringify(data) }),
   reviewQueue: (seasonId?: number | null): Promise<{

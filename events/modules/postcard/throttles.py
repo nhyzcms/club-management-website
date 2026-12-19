@@ -138,3 +138,13 @@ class AIModelsThrottle(IPLimitThrottle):
 
     def get_rate(self):
         return self.RATE
+
+
+class AISearchTestThrottle(IPLimitThrottle):
+    """联网搜索测试：一次请求 = 一次真实搜索调用，按 IP 限流（与测试连接同口径）。"""
+
+    scope = "postcard_ai_search_test"
+    RATE = "60/hour"
+
+    def get_rate(self):
+        return self.RATE

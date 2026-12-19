@@ -122,6 +122,18 @@ class SongAIModelsThrottle(SimpleRateThrottle):
         return self.cache_format % {"scope": self.scope, "ident": request.user.pk}
 
 
+class SongAISearchTestThrottle(SimpleRateThrottle):
+    """联网搜索测试：一次请求 = 一次真实搜索调用，按账号限流。"""
+
+    scope = "song_ai_search_test"
+    rate = "30/hour"
+
+    def get_cache_key(self, request, view):
+        if not request.user or not request.user.is_authenticated:
+            return None
+        return self.cache_format % {"scope": self.scope, "ident": request.user.pk}
+
+
 def _season():
     return SongSeason.objects.filter(status=SongSeason.STATUS_ACTIVE).first()
 
@@ -1878,6 +1890,28 @@ class AdminAIModelsView(APIView):
         return Response({"ok": True, "models": models})
 
 
+class AdminAISearchTestView(APIView):
+    """测试联网搜索：已保存配置 + 本次草稿参数，发一次固定词真实搜索。"""
+
+    permission_classes = [CanManageSong]
+    throttle_classes = [SongAISearchTestThrottle]
+
+    def post(self, request):
+        cfg, dry_run = _ai_probe_config(request)
+        result = ai_search.test_connection(cfg)
+        if not dry_run:
+            lifecycle.audit(
+                _season(), request.user, "ai_search_test", target_type="ai_config",
+                detail={
+                    "ok": bool(result.get("ok")),
+                    "latency_ms": result.get("latency_ms"),
+                    "count": result.get("count"),
+                    "provider": str(getattr(cfg, "search_provider", "") or ""),
+                },
+            )
+        return Response(result)
+
+
 class AdminAISubmissionRetryView(APIView):
     """AI 修好后，把「AI 不可用 / 超时」转人工的投稿重新送 AI 初审。"""
 
@@ -2123,6 +2157,7 @@ _AUDIT_ACTION_LABELS = {
     "announcement_upload": "上传点歌公告",
     "ai_config_update": "保存 AI 配置",
     "ai_test": "测试 AI 连接",
+    "ai_search_test": "测试联网搜索",
     "export_submissions": "导出投稿 Excel",
     "export_schedule": "导出排期 Excel",
 }

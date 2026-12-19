@@ -1922,6 +1922,73 @@ class AITestEndpointTest(TestCase):
         self.assertEqual(client.post("/events/postcard/admin/ai/test/").status_code, 403)
 
 
+class AISearchTestEndpointTest(TestCase):
+    """管理端「测试搜索」：草稿参数生效、不落库、不回显 Key、审计留痕、权限门禁。"""
+
+    def setUp(self):
+        cache.clear()
+        self.event, _ = _config_event()
+        _ai_config()
+        self.client = APIClient()
+        self.client.force_authenticate(user=_admin())
+
+    def test_uses_draft_search_params_and_audits(self):
+        cfg = PostcardAIConfig.load()
+        cfg.search_provider = "bocha"
+        cfg.search_api_key = "saved-search-key"
+        cfg.save(update_fields=["search_provider", "search_api_key"])
+        with mock.patch(
+            "events.modules.postcard.views.ai_search.test_connection",
+            return_value={"ok": True, "latency_ms": 18, "count": 3, "sample_title": "上海天气"},
+        ) as probe:
+            resp = self.client.post(
+                "/events/postcard/admin/ai/search-test/",
+                {
+                    "search_provider": "tavily",
+                    "search_api_key": "sk-search-draft",
+                    "search_max_results": 3,
+                },
+                format="json",
+            )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        data = resp.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["count"], 3)
+        self.assertNotIn("sk-search-draft", json.dumps(data, ensure_ascii=False))
+        draft = probe.call_args[0][0]
+        self.assertEqual(draft.search_provider, "tavily")
+        self.assertEqual(draft.search_api_key, "sk-search-draft")
+        self.assertEqual(draft.search_max_results, 3)
+        # 草稿不落库：已保存的 provider 仍是 bocha。
+        cfg.refresh_from_db()
+        self.assertEqual(cfg.search_provider, "bocha")
+        self.assertTrue(
+            PostcardAuditLog.objects.filter(action="ai_search_test", detail__ok=True).exists()
+        )
+
+    def test_blank_draft_provider_disables_saved_provider(self):
+        cfg = PostcardAIConfig.load()
+        cfg.search_provider = "bocha"
+        cfg.search_api_key = "saved-search-key"
+        cfg.save(update_fields=["search_provider", "search_api_key"])
+        with mock.patch(
+            "events.modules.postcard.views.ai_search.test_connection",
+            return_value={"ok": False, "error": "未启用联网搜索：请先选择搜索服务预设"},
+        ) as probe:
+            resp = self.client.post(
+                "/events/postcard/admin/ai/search-test/",
+                {"search_provider": ""},
+                format="json",
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(probe.call_args[0][0].search_provider, "")
+
+    def test_requires_manage_permission(self):
+        client = APIClient()
+        client.force_authenticate(user=_reviewer())
+        self.assertEqual(client.post("/events/postcard/admin/ai/search-test/").status_code, 403)
+
+
 class AISampleExplainTest(TestCase):
     """「让 AI 读样例」：成功返回理解正文、失败给人话、审计留痕、权限门禁。"""
 

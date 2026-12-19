@@ -30,6 +30,7 @@ const ACTIONS = [
   ["season_config_update", "保存学期配置"],
   ["ai_config_update", "保存 AI 配置"],
   ["ai_test", "测试 AI 连接"],
+  ["ai_search_test", "测试联网搜索"],
   ["export_submissions", "导出投稿"],
   ["export_schedule", "导出排期"],
 ] as const;
