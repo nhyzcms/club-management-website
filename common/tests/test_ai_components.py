@@ -145,6 +145,36 @@ class AISearchPresetTests(SimpleTestCase):
         with self._urlopen({"results": []}):
             self.assertEqual(ai_search.search("q", provider="tavily", api_key="k"), [])
 
+    def test_connection_probe_reports_ok_and_failure(self):
+        cfg = SimpleNamespace(
+            search_provider="tavily", search_api_key="tk", search_base_url="",
+            search_max_results=3, timeout_seconds=20,
+        )
+        body = {"results": [{"title": "上海天气", "url": "https://w.example/1", "content": "晴"}]}
+        with self._urlopen(body) as urlopen:
+            result = ai_search.test_connection(cfg)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["sample_title"], "上海天气")
+        self.assertGreaterEqual(result["latency_ms"], 0)
+        payload = json.loads(urlopen.call_args.args[0].data)
+        self.assertEqual(payload["query"], ai_search.TEST_QUERY)
+
+        # 有响应但 0 条结果按失败处理（引擎不可用 / 额度异常最常见）。
+        with self._urlopen({"results": []}):
+            empty = ai_search.test_connection(cfg)
+        self.assertFalse(empty["ok"])
+        self.assertIn("没有返回任何结果", empty["error"])
+
+        # 未启用 / 缺 Key：直接给人话，不发请求。
+        no_provider = ai_search.test_connection(SimpleNamespace(search_provider=""))
+        self.assertFalse(no_provider["ok"])
+        self.assertIn("未启用联网搜索", no_provider["error"])
+        no_key = ai_search.test_connection(SimpleNamespace(search_provider="bocha"))
+        self.assertFalse(no_key["ok"])
+        self.assertIn("API Key", no_key["error"])
+        self.assertNotIn("tk", json.dumps(result, ensure_ascii=False))
+
 
 class AIWebTests(SimpleTestCase):
     def test_validate_url_blocks_internal_targets(self):
