@@ -543,6 +543,8 @@ export const songApi = {
     draws: SongDraw[];
     no_candidate?: boolean;
     next_week_changed?: boolean;
+    /** 下一跑操日已落库排期（通常为空，当天首次访问才惰性抽取）。 */
+    next_day: { date: string; draws: SongDraw[] } | null;
   }> => request("/broadcast/today/"),
   broadcastAction: (drawId: number, action: "played" | "invalid", note = "") =>
     request(`/broadcast/draws/${drawId}/`, { method: "POST", body: JSON.stringify({ action, note }) }),

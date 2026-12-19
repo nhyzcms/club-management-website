@@ -2478,13 +2478,27 @@ class AdminNextWeekExportView(APIView):
         )
 
 
+def _next_running_day(season, today):
+    """today 之后的下一个跑操日：跳过非跑操日与停跑日；学期内没有则 None。"""
+    day = today + timedelta(days=1)
+    while day <= season.end_date:
+        if season.is_running_on(day) and not SongDayStop.objects.filter(
+            season=season, date=day,
+        ).exists():
+            return day
+        day += timedelta(days=1)
+    return None
+
+
 class BroadcastTodayView(APIView):
     permission_classes = [CanBroadcastSong]
 
     def get(self, request):
         season = _season()
         if season is None:
-            return Response({"season": None, "draws": [], "stopped": False})
+            return Response({
+                "season": None, "draws": [], "stopped": False, "next_day": None,
+            })
         today = song_today()
         rows = draw_mod.ensure_day(season, today)
         stopped = SongDayStop.objects.filter(season=season, date=today).exists()
@@ -2496,6 +2510,13 @@ class BroadcastTodayView(APIView):
             next_week_changed = draw_mod.next_week_export_changed(season, today)
         except Exception:  # noqa: BLE001 —— 提示失败不影响广播台
             next_week_changed = False
+        next_day = _next_running_day(season, today)
+        next_rows = (
+            SongDraw.objects.filter(week__season=season, scheduled_date=next_day)
+            .select_related("grade", "klass", "submission")
+            .order_by("slot_index")
+            if next_day else []
+        )
         return Response({
             "season": _season_payload(season),
             "date": today.isoformat(),
@@ -2504,6 +2525,11 @@ class BroadcastTodayView(APIView):
             "draws": [_draw_payload(row) for row in rows],
             "no_candidate": no_candidate,
             "next_week_changed": next_week_changed,
+            # 下一跑操日只回已落库排期的记录；通常为空（当天首次访问才惰性抽取）。
+            "next_day": {
+                "date": next_day.isoformat(),
+                "draws": [_draw_payload(row) for row in next_rows],
+            } if next_day else None,
         })
 
 
