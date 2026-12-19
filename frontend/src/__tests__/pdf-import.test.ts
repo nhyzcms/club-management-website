@@ -35,6 +35,11 @@ describe("PDF 文字导入转换", () => {
       item("续行", 10, 675),
     ]]);
     expect(html).toBe("<p>Hello world中文续行</p>");
+    const punctuated = pdfTextItemsToHtml([[
+      item("Sentence one.", 10, 720),
+      item("Sentence two", 10, 705),
+    ]]);
+    expect(punctuated).toBe("<p>Sentence one. Sentence two</p>");
   });
 
   it("分页之间强制分段", () => {

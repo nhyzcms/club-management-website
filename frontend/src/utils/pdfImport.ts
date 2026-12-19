@@ -96,7 +96,7 @@ export function pdfTextItemsToHtml(pages: PdfTextItemLike[][]): string {
         current = line.text;
       } else {
         const prevText = current || prev?.text || "";
-        const needsSpace = /[A-Za-z0-9]$/.test(prevText) && /^[A-Za-z0-9]/.test(line.text);
+        const needsSpace = /[A-Za-z0-9.,;:!?)]$/.test(prevText) && /^[A-Za-z0-9(]/.test(line.text);
         current = `${current}${needsSpace ? " " : ""}${line.text}`;
       }
       prev = line;
