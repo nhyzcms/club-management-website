@@ -68,6 +68,10 @@ class SeasonActionInput(serializers.Serializer):
     reason = serializers.CharField(
         max_length=200, required=False, allow_blank=True, default="", trim_whitespace=True,
     )
+    #: 启用新学期时是否继承上学期已通过但未播放的歌曲（默认不继承）。
+    inherit_unplayed = serializers.BooleanField(required=False, default=False)
+    #: 继承时是否沿用上学期年级 / 班级创建新学期学生档案（默认沿用）。
+    use_previous_grade_class = serializers.BooleanField(required=False, default=True)
 
 
 class AIConfigInput(serializers.Serializer):

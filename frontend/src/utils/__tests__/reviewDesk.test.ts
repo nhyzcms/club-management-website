@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deskOrdering, deskTabs } from "../reviewDesk";
+import { deskOrdering, deskTabs, identityDeskOrdering } from "../reviewDesk";
 
 /**
  * 审核台的「桌」清单是桌面 / 手机两套 UI 的共同契约：
@@ -78,5 +78,20 @@ describe("reviewDesk.deskOrdering", () => {
     for (const status of ["dismissed", "upheld", ""]) {
       expect(deskOrdering("open", status)).toBe("-created_at");
     }
+  });
+});
+
+
+/**
+ * 身份审核桌的历史（已通过 / 已驳回）按审核处理时间倒序；待审仍先到先审。
+ */
+describe("reviewDesk.identityDeskOrdering", () => {
+  it("待审队列保持提交先后（pk 正序）", () => {
+    expect(identityDeskOrdering("pending")).toBe("pk");
+  });
+
+  it("已通过与已驳回按审核时间倒序", () => {
+    expect(identityDeskOrdering("approved")).toBe("-moderated_at");
+    expect(identityDeskOrdering("rejected")).toBe("-moderated_at");
   });
 });

@@ -184,6 +184,8 @@ class Verification(models.Model):
     - ``expires_at``（ADR-0041）是该通道的认证有效期：认证通道 = 通过日 + 认证有效期；
       委任通道 = 委任日 + 管理员有效期（超管 null=永久）。null=永久不过期。
     - 审计走 ``IdentityProof``（人工通道证据，永久留底）；本表不留尝试历史。
+    - ``moderated_at`` 记人工通道最近一次审核（通过 / 驳回）的处理时间，供审核台历史倒序；
+      ``verified_at`` 仍只表示「通过时间」（驳回会清空，见 ``reject_manual``）。
     """
 
     CHANNEL_APPOINTMENT = "appointment"
@@ -221,6 +223,9 @@ class Verification(models.Model):
         User, verbose_name="审核人", null=True, blank=True,
         on_delete=models.SET_NULL, related_name="verifications_reviewed",
     )
+    # 人工通道最近一次审核（通过 / 驳回）的处理时间：审核台历史按它倒序。
+    # 与 verified_at 分开——驳回会清 verified_at（认证起点），但历史排序还要有据可依。
+    moderated_at = models.DateTimeField("审核时间", null=True, blank=True)
     expires_at = models.DateTimeField("有效期至", null=True, blank=True)
 
     class Meta:

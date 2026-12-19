@@ -6,6 +6,7 @@ import {
   songDownload,
   type SongConfig,
   type SongDraw,
+  type SongInheritancePreview,
   type SongSeasonSummary,
   type SongStats,
   type SongSubmission,
@@ -325,6 +326,13 @@ export default function SongManagePage() {
   const [suspendOpen, setSuspendOpen] = useState(false);
   const [suspendReason, setSuspendReason] = useState("");
   const [suspendError, setSuspendError] = useState("");
+  const [activateOpen, setActivateOpen] = useState(false);
+  const [activatePreview, setActivatePreview] = useState<SongInheritancePreview | null>(null);
+  const [activatePreviewLoading, setActivatePreviewLoading] = useState(false);
+  const [activateError, setActivateError] = useState("");
+  const [inheritUnplayed, setInheritUnplayed] = useState(false);
+  const [usePreviousGradeClass, setUsePreviousGradeClass] = useState(true);
+  const [activating, setActivating] = useState(false);
   const [rule, setRule] = useState({ ...EMPTY_RULE });
   const [rejectNotes, setRejectNotes] = useState<Record<number, string>>({});
 
@@ -614,16 +622,11 @@ export default function SongManagePage() {
     }
   }
 
-  async function changeSeason(action: "activate" | "archive" | "unarchive") {
+  async function changeSeason(action: "archive" | "unarchive") {
     if (!seasonId) return;
-    const otherActive = seasons.find((item) => item.is_active && item.id !== seasonId);
     const message = action === "archive"
       ? "归档后该学期只能查看、不能再修改，确定归档？"
-      : action === "unarchive"
-        ? "取消归档后该学期回到草稿，可重新编辑，确定？"
-        : otherActive
-          ? `启用后《${otherActive.name}》会自动归档，确定启用？`
-          : "启用该学期？";
+      : "取消归档后该学期回到草稿，可重新编辑，确定？";
     if (!window.confirm(message)) return;
     setLoading(true);
     setError("");
@@ -631,17 +634,62 @@ export default function SongManagePage() {
       await songApi.adminSeason(action, seasonId);
       await loadSeasons(seasonId);
       await loadConfig(seasonId);
-      setNotice(
-        action === "archive"
-          ? "学期已归档。"
-          : action === "unarchive"
-            ? "已取消归档，学期回到草稿。"
-            : "学期已启用。",
-      );
+      setNotice(action === "archive" ? "学期已归档。" : "已取消归档，学期回到草稿。");
     } catch (err) {
       setError(errMessage(err));
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function openActivate() {
+    if (!seasonId) return;
+    setActivateOpen(true);
+    setActivatePreview(null);
+    setActivatePreviewLoading(true);
+    setActivateError("");
+    setInheritUnplayed(false);
+    setUsePreviousGradeClass(true);
+    try {
+      setActivatePreview(await songApi.seasonInheritancePreview(seasonId));
+    } catch (err) {
+      setActivateError(errMessage(err));
+    } finally {
+      setActivatePreviewLoading(false);
+    }
+  }
+
+  async function confirmActivate() {
+    if (!seasonId || activating) return;
+    setActivating(true);
+    setActivateError("");
+    try {
+      const inherit = inheritUnplayed && usePreviousGradeClass;
+      const data = await songApi.adminSeason("activate", seasonId, undefined, {
+        inherit_unplayed: inherit,
+        use_previous_grade_class: usePreviousGradeClass,
+      });
+      setActivateOpen(false);
+      await loadSeasons(seasonId);
+      await loadConfig(seasonId);
+      const result = data.inheritance;
+      if (inherit && result) {
+        setNotice(
+          result.inherited_count > 0
+            ? `学期已启用，已继承 ${result.inherited_count} 首上学期未播放歌曲${
+              result.skipped_count > 0 ? `（跳过 ${result.skipped_count} 首）` : ""
+            }。`
+            : `学期已启用，没有可继承歌曲${
+              result.skipped_count > 0 ? `（跳过 ${result.skipped_count} 首）` : ""
+            }。`,
+        );
+      } else {
+        setNotice("学期已启用。");
+      }
+    } catch (err) {
+      setActivateError(errMessage(err));
+    } finally {
+      setActivating(false);
     }
   }
 
@@ -957,7 +1005,7 @@ export default function SongManagePage() {
                   <div className="song-inline-buttons">
                     {selectedSeason.status === "draft" && (
                       <button className="btn btn-primary btn-sm" type="button"
-                        onClick={() => void changeSeason("activate")}>启用学期</button>
+                        onClick={() => void openActivate()}>启用学期</button>
                     )}
                     {selectedSeason.status === "active" && (
                       <>
@@ -1505,6 +1553,107 @@ export default function SongManagePage() {
           )}
         </div>
       </div>
+
+      {activateOpen && canManage && (
+        <ConfirmModal
+          title="启用新学期"
+          confirmLabel="确认启用"
+          busy={activating || activatePreviewLoading}
+          onCancel={() => {
+            if (activating) return;
+            setActivateOpen(false);
+          }}
+          onConfirm={() => void confirmActivate()}
+        >
+          <div className="song-inherit-dialog">
+            {seasons.some((item) => item.is_active && item.id !== seasonId) && (
+              <p>
+                启用后《{seasons.find((item) => item.is_active && item.id !== seasonId)?.name}》
+                会自动归档。
+              </p>
+            )}
+            {activatePreviewLoading && <p>正在检查上学期未播放歌曲…</p>}
+            {activatePreview && (
+              <>
+                {activatePreview.previous_season ? (
+                  <>
+                    <p>
+                      上学期《{activatePreview.previous_season.name}》有
+                      <b> {activatePreview.eligible_count} </b>
+                      首已审核通过但未播放的歌曲可继承。
+                    </p>
+                    {activatePreview.eligible_count > 0 ? (
+                      <>
+                        <label className="song-inherit-option">
+                          <input
+                            type="checkbox"
+                            checked={inheritUnplayed}
+                            onChange={(e) => setInheritUnplayed(e.target.checked)}
+                          />
+                          <span>
+                            继承上学期未播放歌曲（{activatePreview.eligible_count} 首）
+                          </span>
+                        </label>
+                        {inheritUnplayed && (
+                          <label className="song-inherit-option">
+                            <input
+                              type="checkbox"
+                              checked={usePreviousGradeClass}
+                              onChange={(e) => setUsePreviousGradeClass(e.target.checked)}
+                            />
+                            <span>沿用上学期年级 / 班级，生成新学期学生档案</span>
+                          </label>
+                        )}
+                        {inheritUnplayed && !usePreviousGradeClass && (
+                          <p className="song-hint-error">
+                            未勾选沿用上学期年级 / 班级，本次不会继承歌曲。
+                          </p>
+                        )}
+                        {inheritUnplayed && usePreviousGradeClass && (
+                          <p>
+                            继承的歌曲会重置为「待播放」，计入学生新学期提交次数；
+                            播放后计入成功次数、不能再投稿。
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <p>上学期没有可继承的已通过未播放歌曲。</p>
+                    )}
+                    {activatePreview.skipped_count > 0 && (
+                      <div className="song-inherit-skip">
+                        <p>另有 {activatePreview.skipped_count} 首将跳过：</p>
+                        <ul>
+                          {activatePreview.skipped_groups.map((group) => (
+                            <li key={group.reason}>
+                              <b>{group.reason}</b>（{group.count} 首）
+                              {group.titles.length > 0 && (
+                                <span>
+                                  ：{group.titles.slice(0, 5).join("、")}
+                                  {group.titles.length > 5 ? " 等" : ""}
+                                </span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                        {activatePreview.skipped_groups.some(
+                          (group) => group.reason.includes("年级") || group.reason.includes("班级"),
+                        ) && (
+                          <p className="song-inherit-tip">
+                            如需继承对应歌曲，请先在新学期配置中启用相应年级 / 班级。
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p>没有上学期记录，本次启用不涉及继承。</p>
+                )}
+              </>
+            )}
+            {activateError && <p className="song-hint-error">{activateError}</p>}
+          </div>
+        </ConfirmModal>
+      )}
 
       {suspendOpen && canManage && (
         <ConfirmModal
