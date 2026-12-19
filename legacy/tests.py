@@ -2302,8 +2302,8 @@ class OldBrowserLandingTest(TestCase):
     def test_page_is_html4_and_self_contained(self):
         self.assertIn("<!DOCTYPE HTML PUBLIC", self.html)
         self.assertIn("charset=gb2312", self.html)
-        # IE4/IE5 不支持 margin:auto 居中；用定宽表格 align=center 居中，
-        # 单元格左对齐（<center> 在 IE8/IE9 里会连带把按钮居中）。
+        # IE3 忽略 <table align="center">；居中靠外层 100% 表格的 <td align="center">，
+        # 内层保持 620px 定宽。不用 <center>：IE8/IE9 会把按钮也一起居中。
         self.assertIn('align="center"', self.html)
         self.assertIn('align="left"', self.html)
         self.assertIn('width="620"', self.html)
@@ -2315,6 +2315,20 @@ class OldBrowserLandingTest(TestCase):
         self.assertNotIn("<script", self.html.lower())
         self.assertNotIn('rel="stylesheet"', self.html)
         self.assertNotIn("@import", self.html)
+
+    def test_centering_is_ie3_safe(self):
+        # IE3 支持 td 的 align 属性，但不认 <table align="center">。
+        # 外层 100% 表格 + td align=center 负责居中，620px 内层表格禁止再用 align=center。
+        self.assertRegex(
+            self.html,
+            r'<table width="100%"[^>]*>\s*<tr><td align="center">\s*'
+            r'<table width="620"[^>]*>\s*<tr><td align="left"',
+        )
+        self.assertNotRegex(
+            self.html,
+            r'<table width="620"[^>]*\balign="center"',
+            'IE3 会忽略 <table align="center">，居中必须由外层单元格承担',
+        )
 
     def test_links_stay_on_plain_http(self):
         # 落地页只能往明文里带：出现 https 链接，IE6 点下去就是握手失败。

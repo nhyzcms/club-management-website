@@ -277,7 +277,7 @@ TLS 1.0），所以「在 HTTPS 页面里给旧浏览器提示再跳 legacy」�
 明文 80，因此 80 上：老 UA（`MSIE [1-8]`、`Trident/[4-7]`、`Opera/[89]`、`Firefox/3`）
 `302 /old-browser/`，落地页 `static/legacy/old-browser.html`（HTML 4.01、GB2312/GBK
 编码、纯 HTML 属性与表格布局、零外部请求、不含 `<style>`）给说明和「进入精简版」按钮；
-IE1–3 不认 UTF-8，统一用 GBK 输出；IE4/IE5 不认 `margin:auto`，用 `<center>` + 620px 表格居中；
+IE1–3 不认 UTF-8，统一用 GBK 输出；IE3 不认 `<table align="center">`、IE4/IE5 不认 `margin:auto`，用外层 100% 表格 + `<td align="center">` 包住 620px 内层表格居中；
 IE3 解析 `<style>` 不完整，不能依赖无单位 `line-height`；其余 UA 保持 301 到 HTTPS；`/legacy/` 与
 `/static/legacy/` 用 `^~` 先命中，老浏览器不会在去 legacy 的路上被拦回来。分流响应带
 `Vary: User-Agent`，否则 301 会被缓存给所有 UA。nginx 片段见
