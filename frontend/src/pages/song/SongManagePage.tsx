@@ -14,6 +14,7 @@ import {
 import ConfirmModal from "../../components/ConfirmModal";
 import AITab from "../../components/song/admin/AITab";
 import SubmissionsTab from "../../components/song/admin/SubmissionsTab";
+import StudentsTab from "../../components/song/admin/StudentsTab";
 import AuditTab from "../../components/song/admin/AuditTab";
 import { errMessage } from "../../components/song/admin/pure";
 import "../../styles/song.css";
@@ -26,6 +27,7 @@ type TabKey =
   | "week"
   | "report"
   | "submissions"
+  | "students"
   | "audit"
   | "stats";
 
@@ -37,6 +39,7 @@ const TABS: { key: TabKey; label: string }[] = [
   { key: "week", label: "本周排期" },
   { key: "report", label: "周报" },
   { key: "submissions", label: "投稿检索" },
+  { key: "students", label: "学生名单" },
   { key: "audit", label: "审计日志" },
   { key: "stats", label: "统计" },
 ];
@@ -1472,6 +1475,15 @@ export default function SongManagePage() {
 
           {tab === "submissions" && canManage && (
             <SubmissionsTab
+              seasonId={seasonId}
+              grades={config?.grades || []}
+              onError={showError}
+              onNotice={showNotice}
+            />
+          )}
+
+          {tab === "students" && canManage && (
+            <StudentsTab
               seasonId={seasonId}
               grades={config?.grades || []}
               onError={showError}

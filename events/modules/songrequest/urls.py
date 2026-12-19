@@ -54,6 +54,7 @@ urlpatterns = [
         views.AdminSubmissionRestoreView.as_view(),
         name="song-admin-submission-restore",
     ),
+    path("admin/students/", views.AdminStudentListView.as_view(), name="song-admin-students"),
     path(
         "admin/students/<int:pk>/profile/",
         views.AdminStudentProfileView.as_view(),
