@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { songApi, type SongAuditPage } from "../../../api/song";
+import { songApi, type SongAuditLog, type SongAuditPage } from "../../../api/song";
+import AuditDetailModal from "./AuditDetailModal";
 import { errMessage, fmtTime, jsonPreview } from "./pure";
 
 const ACTIONS = [
@@ -51,6 +52,7 @@ export default function AuditTab({
   const [action, setAction] = useState("");
   const [data, setData] = useState<SongAuditPage | null>(null);
   const [loading, setLoading] = useState(false);
+  const [selected, setSelected] = useState<SongAuditLog | null>(null);
 
   const load = useCallback(
     async (page: number) => {
@@ -94,7 +96,7 @@ export default function AuditTab({
         </select>
       </div>
       <p className="muted">
-        审核、重抽、广播、配置与导出都会留痕；日志只增不改。
+        审核、重抽、广播、配置与导出都会留痕；日志只增不改。点击任意条目可查看完整详情。
       </p>
       {loading && <p className="muted">加载中…</p>}
       {!loading && data && (
@@ -106,12 +108,16 @@ export default function AuditTab({
             <table className="table">
               <thead>
                 <tr>
-                  <th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>详情</th>
+                  <th>时间</th><th>操作人</th><th>动作</th><th>对象</th><th>详情</th><th>操作</th>
                 </tr>
               </thead>
               <tbody>
                 {data.results.map((row) => (
-                  <tr key={row.id}>
+                  <tr
+                    key={row.id}
+                    className="song-audit-row"
+                    onClick={() => setSelected(row)}
+                  >
                     <td className="muted">{fmtTime(row.created_at)}</td>
                     <td>{row.actor}</td>
                     <td>{row.action_label}</td>
@@ -122,10 +128,20 @@ export default function AuditTab({
                     <td className="song-cell-clip" title={jsonPreview(row.detail, 500)}>
                       {Object.keys(row.detail || {}).length ? jsonPreview(row.detail) : "—"}
                     </td>
+                    <td>
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        type="button"
+                        aria-label={`查看「${row.action_label}」审计详情`}
+                        onClick={() => setSelected(row)}
+                      >
+                        查看
+                      </button>
+                    </td>
                   </tr>
                 ))}
                 {data.results.length === 0 && (
-                  <tr><td colSpan={5} className="muted">还没有审计记录。</td></tr>
+                  <tr><td colSpan={6} className="muted">还没有审计记录。</td></tr>
                 )}
               </tbody>
             </table>
@@ -150,6 +166,9 @@ export default function AuditTab({
             </button>
           </div>
         </>
+      )}
+      {selected && (
+        <AuditDetailModal row={selected} onClose={() => setSelected(null)} />
       )}
     </div>
   );
