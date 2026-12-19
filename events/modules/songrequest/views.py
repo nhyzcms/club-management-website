@@ -34,6 +34,7 @@ from . import snapshots
 from .defaults import RULE_FIELDS, default_rule_values
 from . import draw as draw_mod
 from . import lifecycle, metadata as metadata_mod, report as report_mod, services
+from . import inheritance as inheritance_mod
 from .models import (
     SongAIConfig,
     SongAnnouncement,
@@ -1411,6 +1412,7 @@ class AdminSeasonActionView(APIView):
                 detail={"reason": previous_reason},
             )
             return Response({"season": _season_payload(season)})
+        inheritance_result = None
         if action == "archive":
             season.status = SongSeason.STATUS_ARCHIVED
             season.suspended = False
@@ -1430,27 +1432,74 @@ class AdminSeasonActionView(APIView):
                     {"detail": "请先上传点歌公告，再启用学期"},
                     status=http_status.HTTP_400_BAD_REQUEST,
                 )
-            SongSeason.objects.exclude(pk=season.pk).filter(
-                status=SongSeason.STATUS_ACTIVE,
-            ).update(
-                status=SongSeason.STATUS_ARCHIVED, suspended=False, suspend_reason="",
-                suspended_at=None, suspended_by=None,
-            )
-            season.status = SongSeason.STATUS_ACTIVE
-            season.suspended = False
-            season.suspend_reason = ""
-            season.suspended_at = None
-            season.suspended_by = None
-            season.save(update_fields=[
-                "status", "suspended", "suspend_reason", "suspended_at", "suspended_by",
-                "updated_at",
-            ])
+            was_active = season.status == SongSeason.STATUS_ACTIVE
+            with transaction.atomic():
+                SongSeason.objects.exclude(pk=season.pk).filter(
+                    status=SongSeason.STATUS_ACTIVE,
+                ).update(
+                    status=SongSeason.STATUS_ARCHIVED, suspended=False, suspend_reason="",
+                    suspended_at=None, suspended_by=None,
+                )
+                season.status = SongSeason.STATUS_ACTIVE
+                season.suspended = False
+                season.suspend_reason = ""
+                season.suspended_at = None
+                season.suspended_by = None
+                season.save(update_fields=[
+                    "status", "suspended", "suspend_reason", "suspended_at", "suspended_by",
+                    "updated_at",
+                ])
+                if (
+                    not was_active
+                    and serializer.validated_data.get("inherit_unplayed")
+                    and serializer.validated_data.get("use_previous_grade_class", True)
+                ):
+                    inheritance_result = inheritance_mod.inherit_unplayed(
+                        season, actor=request.user,
+                    )
+        audit_detail = {}
+        if inheritance_result is not None:
+            audit_detail["inheritance"] = {
+                "previous_season_id": (
+                    inheritance_result["previous_season"]["id"]
+                    if inheritance_result.get("previous_season") else None
+                ),
+                "inherited_count": inheritance_result.get("inherited_count", 0),
+                "skipped_count": inheritance_result.get("skipped_count", 0),
+                "student_profiles_created": inheritance_result.get(
+                    "student_profiles_created", 0,
+                ),
+            }
         lifecycle.audit(
             season, request.user, f"season_{action}",
             target_type="season", target_id=season.pk,
+            detail=audit_detail or None,
         )
-        return Response({"season": _season_payload(season)})
+        payload = {"season": _season_payload(season)}
+        if inheritance_result is not None:
+            payload["inheritance"] = inheritance_result
+        return Response(payload)
 
+
+
+class AdminSeasonInheritancePreviewView(APIView):
+    """启用新学期前预览：上学期可继承的未播放歌曲与跳过原因（只读）。"""
+
+    permission_classes = [CanManageSong]
+
+    def get(self, request):
+        season, error = _selected_season(request)
+        if error:
+            return error
+        if season is None:
+            return Response({
+                "previous_season": None,
+                "eligible_count": 0,
+                "skipped_count": 0,
+                "total_count": 0,
+                "skipped_groups": [],
+            })
+        return Response(inheritance_mod.preview(season))
 
 
 class AdminReviewQueueView(APIView):
