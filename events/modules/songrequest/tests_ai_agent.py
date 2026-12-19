@@ -180,6 +180,22 @@ class SongAIConfigSearchTests(SongFixture):
         self.assertEqual(cfg.search_api_key, "bk-secret")
         self.assertEqual(cfg.search_provider, "tavily")
 
+    def test_deepseek_provider_roundtrip(self):
+        resp = self.client.put("/events/song/admin/ai/", {
+            "base_url": "https://api.deepseek.com/v1",
+            "model": "deepseek-flash",
+            "search_provider": "deepseek",
+            "search_api_key": "dk-secret",
+        }, format="json")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(resp.data["search_provider"], "deepseek")
+        self.assertEqual(resp.data["search_provider_label"], "DeepSeek（联网搜索）")
+        self.assertTrue(resp.data["search_ready"])
+        self.assertNotIn("dk-secret", resp.content.decode())
+        cfg = SongAIConfig.load()
+        self.assertEqual(cfg.search_provider, "deepseek")
+        self.assertEqual(cfg.search_api_key, "dk-secret")
+
     def test_invalid_search_provider_rejected(self):
         resp = self.client.put("/events/song/admin/ai/", {
             "base_url": "https://ai.example/v1", "model": "m",
