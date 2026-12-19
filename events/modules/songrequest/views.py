@@ -2047,6 +2047,65 @@ def _page_params(request, *, default_size=30):
     return page, min(100, max(10, size))
 
 
+def _admin_student_queryset(request, season):
+    """管理端学生名单检索：学期内全部已登记学生（含未投稿）；年级 / 班级 / 关键词。"""
+    qs = (
+        SongStudent.objects.filter(season=season)
+        .select_related("grade", "klass", "user", "user__identity_record")
+        .annotate(submission_count=Count("submissions"))
+    )
+    grade = (request.query_params.get("grade") or "").strip()
+    if grade:
+        qs = qs.filter(grade__key=grade)
+    klass = (request.query_params.get("klass") or "").strip()
+    if klass:
+        qs = qs.filter(klass__name=klass)
+    keyword = (request.query_params.get("q") or "").strip()
+    if keyword:
+        qs = qs.filter(
+            Q(real_name__icontains=keyword)
+            | Q(user__identity_record__real_name__icontains=keyword)
+            | Q(user__username__icontains=keyword)
+        )
+    return qs.order_by("grade__sort", "grade_id", "klass__sort", "klass_id", "id")
+
+
+def _student_row_payload(student) -> dict:
+    return {
+        "id": student.pk,
+        "real_name": services.student_real_name(student),
+        "grade": student.grade.label if student.grade_id else "",
+        "grade_key": student.grade.key if student.grade_id else "",
+        "class_name": student.klass.name if student.klass_id else "",
+        "class_locked": student.class_locked_at is not None,
+        "submit_count": student.submit_count,
+        "success_count": student.success_count,
+        "submission_count": getattr(student, "submission_count", 0),
+    }
+
+
+class AdminStudentListView(APIView):
+    """管理端学生名单：列出本学期所有已登记学生（未投稿也可在此更正资料）。"""
+
+    permission_classes = [CanManageSong]
+
+    def get(self, request):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        rows = _admin_student_queryset(request, season)
+        total = rows.count()
+        page, size = _page_params(request)
+        start = (page - 1) * size
+        return Response({
+            "season": _season_payload(season),
+            "total": total,
+            "page": page,
+            "page_size": size,
+            "results": [_student_row_payload(row) for row in rows[start:start + size]],
+        })
+
+
 class AdminStudentProfileView(APIView):
     """管理端更正学生姓名 / 年级 / 班级；可解锁让本人重新登记。"""
 

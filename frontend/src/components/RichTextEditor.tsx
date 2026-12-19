@@ -40,6 +40,8 @@ interface Props {
   imageUpload?: (file: File) => Promise<string>;
   /** 启用「导入 Word」(.docx → HTML) 按钮。 */
   wordImport?: boolean;
+  /** 启用「导入 PDF」（提取文字层 → 段落 HTML）按钮。 */
+  pdfImport?: boolean;
   /** 视频上传：传入即启用「上传视频」按钮；返回上传后的视频 URL（可带进度）。 */
   videoUpload?: (file: File, onProgress: (ratio: number) => void) => Promise<string>;
   /** 启用「插入网页 iframe」按钮（粘贴 <iframe> 嵌入代码，src 须为 https）。 */
@@ -67,6 +69,11 @@ const Icon = {
   doc: (
     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
       <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /><path d="M9 13h6M9 17h4" />
+    </svg>
+  ),
+  pdf: (
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /><path d="M8.5 12.5v4M8.5 12.5h1.2a1.1 1.1 0 0 1 0 2.2H8.5M12.5 16.5v-4h1.2a2 2 0 0 1 0 4z" />
     </svg>
   ),
   video: (
@@ -229,24 +236,28 @@ const Toolbar = ({
   editor,
   imageUpload,
   wordImport,
+  pdfImport,
   videoUpload,
   iframeEmbed,
   importing,
   onInsertImage,
   onAddLink,
   onImportWord,
+  onImportPdf,
   onInsertVideoFile,
   onInsertIframe,
 }: {
   editor: ReturnType<typeof useEditor>;
   imageUpload?: Props["imageUpload"];
   wordImport?: boolean;
+  pdfImport?: boolean;
   videoUpload?: Props["videoUpload"];
   iframeEmbed?: boolean;
   importing: boolean;
   onInsertImage: () => void;
   onAddLink: () => void;
   onImportWord: () => void;
+  onImportPdf: () => void;
   onInsertVideoFile: () => void;
   onInsertIframe: () => void;
 }) => {
@@ -315,7 +326,7 @@ const Toolbar = ({
         {btn("— 分割线", () => editor!.chain().focus().setHorizontalRule().run(), false, "分割线")}
       </div>
 
-      {(imageUpload || wordImport || videoUpload || iframeEmbed) && <span className="rte-spacer" />}
+      {(imageUpload || wordImport || pdfImport || videoUpload || iframeEmbed) && <span className="rte-spacer" />}
       <div className="rte-group rte-actions">
         {iframeEmbed && (
           <button type="button" className="rte-action" onClick={onInsertIframe} title="插入网页嵌入代码（<iframe>…</iframe>，src 须为 https）">
@@ -338,6 +349,11 @@ const Toolbar = ({
             {Icon.doc} {importing ? "导入中…" : "导入 Word"}
           </button>
         )}
+        {pdfImport && (
+          <button type="button" className="rte-action" onClick={onImportPdf} disabled={importing} title="从 PDF 文档导入文字（仅支持有文字层的 PDF）">
+            {Icon.pdf} {importing ? "导入中…" : "导入 PDF"}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -352,11 +368,13 @@ export default function RichTextEditor({
   minHeight,
   imageUpload,
   wordImport,
+  pdfImport,
   videoUpload,
   iframeEmbed,
 }: Props) {
   const imageInput = useRef<HTMLInputElement>(null);
   const wordInput = useRef<HTMLInputElement>(null);
+  const pdfInput = useRef<HTMLInputElement>(null);
   const videoInput = useRef<HTMLInputElement>(null);
   const [importing, setImporting] = useState(false);
   const [err, setErr] = useState("");
@@ -463,6 +481,27 @@ export default function RichTextEditor({
     }
   };
 
+  const importPdf = async (file: File | null) => {
+    if (!file || !editor) return;
+    if (editor.getText().trim() && !window.confirm("导入将替换当前正文内容，是否继续？")) {
+      return;
+    }
+    setImporting(true);
+    setErr("");
+    try {
+      // 动态导入：只在真正导入时加载转换逻辑（pdf.js 本身仍是运行时按需加载）。
+      const { extractPdfHtml } = await import("../utils/pdfImport");
+      const html = await extractPdfHtml(file);
+      editor.chain().focus().setContent(html).run();
+      onChangeRef.current?.(editor.getHTML());
+      onStatsRef.current?.(editor.getText().length);
+    } catch (e: any) {
+      setErr(e?.message || "PDF 导入失败，请确认是 PDF 格式且含文字层");
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const insertVideoFile = async (file: File | null) => {
     if (!file || !editor || !videoUpload) return;
     setErr("");
@@ -504,12 +543,14 @@ export default function RichTextEditor({
         editor={editor}
         imageUpload={imageUpload}
         wordImport={wordImport}
+        pdfImport={pdfImport}
         videoUpload={videoUpload}
         iframeEmbed={iframeEmbed}
         importing={importing}
         onInsertImage={() => imageInput.current?.click()}
         onAddLink={addLink}
         onImportWord={() => wordInput.current?.click()}
+        onImportPdf={() => pdfInput.current?.click()}
         onInsertVideoFile={() => videoInput.current?.click()}
         onInsertIframe={insertIframe}
       />
@@ -555,6 +596,10 @@ export default function RichTextEditor({
       <input
         ref={wordInput} type="file" accept=".docx" className="rte-file"
         onChange={(e) => { importWord(e.target.files?.[0] ?? null); e.target.value = ""; }}
+      />
+      <input
+        ref={pdfInput} type="file" accept=".pdf,application/pdf" className="rte-file"
+        onChange={(e) => { importPdf(e.target.files?.[0] ?? null); e.target.value = ""; }}
       />
       <input
         ref={videoInput} type="file" accept="video/*" className="rte-file"
