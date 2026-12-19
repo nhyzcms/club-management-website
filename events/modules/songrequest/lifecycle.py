@@ -26,6 +26,13 @@ class SongStateError(ValueError):
     """状态迁移不允许；``str(exc)`` 可直接展示给用户。"""
 
 
+def _success_limit() -> int:
+    """每学期成功播放名额（真源在 ``services.SUCCESS_LIMIT``，延迟导入避免环）。"""
+    from .services import SUCCESS_LIMIT
+
+    return SUCCESS_LIMIT
+
+
 STOP_DAY_NOTE = "今日停跑顺延"
 DEFAULT_INVALID_NOTE = "播放当日链接失效"
 UNDO_DRAW_NOTES = frozenset({"撤销播放", "撤销链接失效", "撤销重抽"})
@@ -76,11 +83,6 @@ def can_undo_review(submission: SongSubmission) -> bool:
             SongDraw.STATUS_PLAYED,
         ],
     ).exists():
-        return False
-    if submission.status == SongSubmission.STATUS_REJECTED and SongSubmission.objects.filter(
-        student_id=submission.student_id,
-        status__in=SongSubmission.ACTIVE_STATUSES,
-    ).exclude(pk=submission.pk).exists():
         return False
     return True
 
@@ -178,6 +180,18 @@ def apply_review(submission_id: int, action: str, note: str, reviewer) -> SongSu
         )
         if submission.status != SongSubmission.STATUS_MANUAL_PENDING:
             raise SongStateError("这首投稿已不在人工审核队列里，请刷新后再试")
+        if action == "approve":
+            # 待审可多首，待播池 / 已排期仍每人同时最多一首；锁住学生档案防止并发连点。
+            student = SongStudent.objects.select_for_update().get(pk=submission.student_id)
+            if student.success_count >= _success_limit():
+                raise SongStateError("该同学本学期已有一首歌被播放，不能再通过新的投稿")
+            if SongSubmission.objects.filter(
+                student_id=submission.student_id,
+                status__in=SongSubmission.POOL_STATUSES,
+            ).exclude(pk=submission.pk).exists():
+                raise SongStateError(
+                    "该同学已有一首歌在待播池 / 已排期，请先处理那首歌后再通过这首"
+                )
         submission.status = (
             SongSubmission.STATUS_APPROVED if action == "approve" else SongSubmission.STATUS_REJECTED
         )
@@ -291,11 +305,6 @@ def restore_withdrawn(submission_id: int, actor) -> SongSubmission:
             raise SongStateError("该学期已归档，不能恢复投稿")
         if submission.status != SongSubmission.STATUS_WITHDRAWN:
             raise SongStateError("只有已撤回的投稿可以恢复")
-        if SongSubmission.objects.filter(
-            student_id=submission.student_id,
-            status__in=SongSubmission.ACTIVE_STATUSES,
-        ).exclude(pk=submission.pk).exists():
-            raise SongStateError("该同学已有新的活跃投稿，不能恢复这首")
         state = dict(submission.undo_state or {})
         previous = state.get("previous_status")
         if previous == SongSubmission.STATUS_APPROVED:
@@ -308,6 +317,18 @@ def restore_withdrawn(submission_id: int, actor) -> SongSubmission:
         else:
             # AI 初审中的撤回不重新跑 AI，交给人工。
             target = SongSubmission.STATUS_MANUAL_PENDING
+        if target in SongSubmission.POOL_STATUSES:
+            # 待审可多首；待播池 / 已排期仍限每人一首，且被播放后不再收新歌。
+            student = SongStudent.objects.select_for_update().get(pk=submission.student_id)
+            if student.success_count >= _success_limit():
+                raise SongStateError("该同学本学期已有一首歌被播放，不能再恢复这首")
+            if SongSubmission.objects.filter(
+                student_id=submission.student_id,
+                status__in=SongSubmission.POOL_STATUSES,
+            ).exclude(pk=submission.pk).exists():
+                raise SongStateError(
+                    "该同学已有一首歌在待播池 / 已排期，请先处理那首歌后再恢复这首"
+                )
         submission.status = target
         submission.review_note = ""
         submission.undo_state = {}
@@ -436,9 +457,12 @@ def undo_invalid(draw_id: int, actor) -> SongDraw:
             raise SongStateError("补位歌曲已经播放，不能撤销")
         if SongSubmission.objects.filter(
             student_id=old.student_id,
-            status__in=SongSubmission.ACTIVE_STATUSES,
+            status__in=SongSubmission.POOL_STATUSES,
         ).exclude(pk=old.pk).exists():
-            raise SongStateError("该同学已有新的活跃投稿，不能恢复这首")
+            raise SongStateError("该同学已有其他待播 / 已排期歌曲，不能恢复这首")
+        student = SongStudent.objects.select_for_update().get(pk=old.student_id)
+        if student.success_count >= _success_limit():
+            raise SongStateError("该同学本学期已有一首歌被播放，不能恢复这首")
         now = timezone.now()
         if refill is not None and refill.pk != old.pk and refill.status == SongSubmission.STATUS_SCHEDULED:
             refill.status = SongSubmission.STATUS_APPROVED
@@ -495,11 +519,6 @@ def undo_review(submission_id: int, reviewer) -> SongSubmission:
             ],
         ).exists():
             raise SongStateError("这首已经进入排期，不能撤销审核")
-        if submission.status == SongSubmission.STATUS_REJECTED and SongSubmission.objects.filter(
-            student_id=submission.student_id,
-            status__in=SongSubmission.ACTIVE_STATUSES,
-        ).exclude(pk=submission.pk).exists():
-            raise SongStateError("该同学已有新的活跃投稿，不能撤销这次驳回")
         submission.status = SongSubmission.STATUS_MANUAL_PENDING
         submission.review_note = ""
         submission.reviewed_by = None

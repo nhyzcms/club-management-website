@@ -131,12 +131,22 @@ class RestoreWithdrawnTests(SongFixture):
         submission.refresh_from_db()
         self.assertEqual(submission.status, SongSubmission.STATUS_APPROVED)
 
-    def test_restore_blocked_when_student_has_new_active(self):
+    def test_restore_allowed_with_new_pending(self):
         student, submission = self._student_and_submission()
         lifecycle.withdraw_submission(submission, student.user)
         self.make_submission(student, title="B", artist="B", status=SongSubmission.STATUS_MANUAL_PENDING)
         resp = self.client.post(f"/events/song/admin/submissions/{submission.pk}/restore/")
+        self.assertEqual(resp.status_code, 200)
+        submission.refresh_from_db()
+        self.assertEqual(submission.status, SongSubmission.STATUS_APPROVED)
+
+    def test_restore_blocked_when_student_has_other_pooled(self):
+        student, submission = self._student_and_submission()
+        lifecycle.withdraw_submission(submission, student.user)
+        self.make_submission(student, title="B", artist="B", status=SongSubmission.STATUS_APPROVED)
+        resp = self.client.post(f"/events/song/admin/submissions/{submission.pk}/restore/")
         self.assertEqual(resp.status_code, 400)
+        self.assertIn("待播池", resp.data["detail"])
 
     def test_restore_blocked_for_archived_season(self):
         student, submission = self._student_and_submission()
