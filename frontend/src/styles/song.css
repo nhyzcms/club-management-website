@@ -521,6 +521,41 @@
   margin-bottom: var(--s-3);
 }
 
+/* 启用新学期弹窗：继承上学期未播放歌曲（颜色走语义变量，自动适配深色模式）。 */
+.song-inherit-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: var(--fg);
+  font-size: 14px;
+}
+.song-inherit-dialog p { margin: 0; }
+.song-inherit-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm, 6px);
+  background: var(--bg-subtle, transparent);
+  cursor: pointer;
+}
+.song-inherit-option input {
+  margin-top: 3px;
+  accent-color: var(--brand, #2563eb);
+}
+.song-inherit-skip {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+  font-size: 13px;
+}
+.song-inherit-skip ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  line-height: 1.7;
+}
+.song-inherit-tip { color: var(--muted); }
+
 .song-review-recent { margin-bottom: var(--s-4); }
 .song-review-recent-head {
   display: flex;
