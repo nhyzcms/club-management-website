@@ -312,3 +312,38 @@ class RuleRegistryTests(TestCase):
                 with self.assertLogs("accounts.risk", level="ERROR"):
                     risk.note_response(request, 404)
         self.assertTrue(RiskBan.objects.filter(prefix=IP + "/32", rule=RiskBan.RULE_SCAN).exists())
+
+@override_settings(RISK_BAN_ENABLED=True)
+class UaMismatchRuleTests(TestCase):
+    """R6：UA 家族不符 → 吊销令牌；同 IP 多枚令牌触发 → 封 IP。"""
+
+    def setUp(self):
+        cache.clear()
+
+    def _token(self, token_id):
+        return DeviceToken.objects.create(token_id=token_id, issued_ip=IP)
+
+    def test_mismatch_revokes_token_and_counts_once_per_token(self):
+        token = self._token("c" * 32)
+        request = _req("/")
+        risk.note_device_flags(request, ["ua_mismatch"], token.token_id, issued=False)
+        token.refresh_from_db()
+        self.assertIsNotNone(token.revoked_at)
+        self.assertTrue(token.risk_flags.get("ua_mismatch"))
+        # 同一令牌重复触发不再计数（否则吊销后每个请求都会再 +1，秒刷阈值）
+        for _ in range(risk.UA_MISMATCH_THRESHOLD + 2):
+            risk.note_device_flags(request, ["ua_mismatch"], token.token_id, issued=False)
+        self.assertFalse(RiskBan.objects.exists())
+
+    def test_distinct_tokens_from_same_ip_reach_threshold_and_ban(self):
+        request = _req("/")
+        for index in range(risk.UA_MISMATCH_THRESHOLD - 1):
+            risk.note_device_flags(request, ["ua_mismatch"], f"{index:032d}", issued=False)
+        self.assertFalse(RiskBan.objects.exists())
+        risk.note_device_flags(
+            request, ["ua_mismatch"], f"{risk.UA_MISMATCH_THRESHOLD - 1:032d}", issued=False
+        )
+        ban = RiskBan.objects.get(rule="r6_ua_mismatch")
+        self.assertEqual(ban.scope, "all")
+        self.assertEqual(ban.status, RiskBan.STATUS_ACTIVE)
+        self.assertTrue(risk.should_block(_req("/version/"), risk.active_ban(_req("/version/"))))
