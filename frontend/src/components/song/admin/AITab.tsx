@@ -9,6 +9,7 @@ import { errMessage } from "./pure";
 const SEARCH_PROVIDERS = [
   { key: "", label: "不启用联网搜索" },
   { key: "bocha", label: "博查 Bocha" },
+  { key: "deepseek", label: "DeepSeek（联网搜索）" },
   { key: "tavily", label: "Tavily" },
   { key: "serper", label: "Serper (Google)" },
   { key: "searxng", label: "SearXNG（自建）" },
@@ -561,6 +562,11 @@ export default function AITab({
               placeholder={cfg?.search_api_key_set ? "已保存，留空表示不修改" : "未配置"}
               onChange={(e) => patch({ search_api_key: e.target.value })}
             />
+            {draft.search_provider === "deepseek" && (
+              <small className="muted">
+                填 DeepSeek 开放平台的 API Key（可与上面 AI 用的 Key 相同）；走 DeepSeek 自研搜索引擎，按成功请求计费。
+              </small>
+            )}
           </label>
         </div>
         {draft.search_provider === "searxng" && (

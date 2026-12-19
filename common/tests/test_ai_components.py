@@ -41,6 +41,8 @@ class AISearchPresetTests(SimpleTestCase):
         self.assertFalse(ai_search.is_ready("bogus"))
         self.assertFalse(ai_search.is_ready("bocha", api_key=""))
         self.assertTrue(ai_search.is_ready("bocha", api_key="k"))
+        self.assertFalse(ai_search.is_ready("deepseek", api_key=""))
+        self.assertTrue(ai_search.is_ready("deepseek", api_key="k"))
         self.assertFalse(ai_search.is_ready("searxng"))
         self.assertTrue(ai_search.is_ready("searxng", base_url="https://s.example"))
 
@@ -59,6 +61,31 @@ class AISearchPresetTests(SimpleTestCase):
         payload = json.loads(request.data)
         self.assertEqual(payload["query"], "某歌曲")
         self.assertEqual(payload["count"], 5)
+
+    def test_deepseek_request_and_parse(self):
+        body = {"results": [
+            {
+                "title": "歌曲背景", "url": "https://ds.example/1",
+                "snippet": "短摘要", "summary": "长摘要：歌手资料与争议",
+            },
+            {"title": "无摘要", "url": "https://ds.example/2", "snippet": "仅有短摘要"},
+            {"title": "缺链接", "url": "", "snippet": "忽略"},
+        ]}
+        with self._urlopen(body) as urlopen:
+            results = ai_search.search(
+                "某歌曲 争议", provider="deepseek", api_key="dk", max_results=3,
+            )
+        self.assertEqual(results, [
+            {"title": "歌曲背景", "url": "https://ds.example/1", "snippet": "长摘要：歌手资料与争议"},
+            {"title": "无摘要", "url": "https://ds.example/2", "snippet": "仅有短摘要"},
+        ])
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, "https://api.deepseek.com/v1/tools/search")
+        self.assertEqual(request.get_header("Authorization"), "Bearer dk")
+        self.assertEqual(request.get_method(), "POST")
+        payload = json.loads(request.data)
+        self.assertEqual(payload["query"], "某歌曲 争议")
+        self.assertEqual(payload["count"], 3)
 
     def test_tavily_request_and_parse(self):
         body = {"results": [{"title": "T", "url": "https://t.example", "content": "C"}]}
@@ -106,6 +133,13 @@ class AISearchPresetTests(SimpleTestCase):
                 ai_search.search("q", provider="tavily", api_key="bad")
         self.assertIn("鉴权失败", str(ctx.exception))
         self.assertNotIn("bad", str(ctx.exception))
+        with mock.patch(
+            "common.ai_search.urllib.request.urlopen",
+            side_effect=urllib.error.HTTPError("https://x", 402, "Payment Required", {}, None),
+        ):
+            with self.assertRaises(ai_search.SearchError) as ctx:
+                ai_search.search("q", provider="deepseek", api_key="dk")
+        self.assertIn("余额不足", str(ctx.exception))
 
     def test_empty_results_ok(self):
         with self._urlopen({"results": []}):
