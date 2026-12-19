@@ -444,6 +444,133 @@
 
 .song-audit-filter { min-width: 170px; }
 
+/* —— 点歌审计详情：整行可点 + 详情弹窗（深浅色都走设计令牌）—— */
+.song-audit-row { cursor: pointer; }
+.song-audit-row:hover td { background: var(--bg-soft); }
+
+.song-audit-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.55);
+}
+.song-audit-modal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  width: 720px;
+  max-width: 94vw;
+  max-height: 88vh;
+  overflow: auto;
+  padding: var(--s-5) var(--s-6);
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.28);
+}
+.song-audit-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-3);
+}
+.song-audit-modal-head h3 { margin: 0; }
+.song-audit-modal-head p { margin: 2px 0 0; font-size: 13px; }
+.song-audit-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  color: var(--muted);
+  border-radius: var(--r-sm);
+}
+.song-audit-close:hover { background: var(--surface-2); color: var(--fg); }
+
+.song-audit-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  margin: 0;
+  padding: 12px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+}
+.song-audit-meta > div { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.song-audit-meta dt { flex-shrink: 0; font-size: 13px; color: var(--muted); }
+.song-audit-meta dd { margin: 0; word-break: break-word; }
+
+.song-audit-section h4 { margin: 0 0 8px; font-size: 14px; }
+.song-audit-opinion { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.song-audit-opinion:last-child { margin-bottom: 0; }
+.song-audit-opinion-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.song-audit-opinion-text {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.song-audit-opinion-list {
+  margin: 0;
+  padding: 10px 12px 10px 28px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  line-height: 1.6;
+  word-break: break-word;
+}
+.song-audit-detail-table td { vertical-align: top; word-break: break-word; }
+/* 深色模式下全局 .table tr:hover 的 --brand-50 仍是浅色，行内文字变浅后对比度不足；弹窗内改用令牌。 */
+.song-audit-detail-table tbody tr:hover { background: var(--bg-soft); }
+.song-audit-detail-table td:first-child {
+  width: 34%;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.song-audit-json summary { cursor: pointer; font-size: 13px; color: var(--muted); }
+.song-audit-json pre {
+  margin: 8px 0 0;
+  padding: 12px;
+  max-height: 36vh;
+  overflow: auto;
+  background: var(--bg-soft);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.song-audit-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+@media (max-width: 560px) {
+  .song-audit-meta { grid-template-columns: 1fr; }
+  .song-audit-modal { padding: var(--s-4); }
+}
+
 /* —— 学生台的管理入口（对照明信片 pc-admin-bar / pc-admin-hint）—— */
 
 .song-admin-bar {
