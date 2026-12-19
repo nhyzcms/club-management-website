@@ -15,6 +15,18 @@
 
 计分全部走缓存桶（按时间片取整的计数器），不依赖 Redis 专有数据结构：
 用的是 ``cache.incr``，locmem 与 Redis 都支持，测试里不用起真 Redis。
+
+规则怎么加（2026-12-19 起是声明式清单）：
+规则元数据（name/label/scope/ladder/开关）在 ``accounts/risk_rules.py`` 的
+``BAN_RULES``；本文件是「怎么判」——每条规则一个 handler 函数，登记在三张表之一：
+
+* ``RESPONSE_HANDLERS``：响应期（拿到 status_code 后）计分 → R1 / R2
+* ``LOGIN_FAILURE_HANDLERS``：登录失败入口 → R3
+* ``DEVICE_FLAG_HANDLERS``：设备令牌信号（flag → 处置）→ R4 / R5
+
+三张表都由 ``_run_handlers`` 逐个调用：**单条规则抛异常只记日志，不影响同一请求内
+其它规则**。加一条规则 = risk_rules.py 一行声明 + 这里一个 handler + 测试；
+``create_ban``/``should_block``/``RULE_CHOICES``/后台/``risk_report`` 都不用动。
 """
 from __future__ import annotations
 
@@ -22,14 +34,17 @@ import ipaddress
 import logging
 import re
 import time
+from dataclasses import dataclass
 from datetime import timedelta
+from typing import Any, Callable
 
 from django.conf import settings
 from django.core.cache import cache
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.utils import timezone
 from django.utils.html import escape
 
+from .risk_rules import BAN_RULES, SCOPE_ALL, SCOPE_LOGIN
 from .utils import get_client_ip
 
 logger = logging.getLogger(__name__)
@@ -57,11 +72,10 @@ LOGIN_WINDOW = 900
 LOGIN_FAIL_THRESHOLD = 10
 LOGIN_USERNAME_THRESHOLD = 5
 
-#: 阶梯时长：30 天内同规则第 N 次犯，取第 N 档（超出取最后一档）。
-BAN_LADDER = {
-    "r1_scan": (timedelta(hours=24), timedelta(days=7), timedelta(days=30)),
-    "r2_404_flood": (timedelta(hours=1), timedelta(hours=6), timedelta(days=1), timedelta(days=7)),
-    "r3_login_spray": (timedelta(hours=1), timedelta(hours=6), timedelta(days=1)),
+#: 阶梯时长从 ``risk_rules.BAN_RULES[name].ladder`` 取；这里保留一份只读派生供
+#: 排查/文档引用（历史名字，别往里写）。
+BAN_LADDER: dict[str, tuple[timedelta, ...]] = {
+    name: rule.ladder for name, rule in BAN_RULES.items()
 }
 #: 阶梯的统计回看窗口。
 STRIKE_WINDOW = timedelta(days=30)
@@ -108,14 +122,27 @@ def enforce() -> bool:
     return enabled()
 
 
-def r2_enabled() -> bool:
-    """R2（404 洪水）单独开关：它是唯一可能误伤真人的规则，最后开。"""
+def rule_enabled(name: str) -> bool:
+    """该规则是否生效。
+
+    没配 ``policy_switch`` 的规则恒为 True（跟全局总闸）；配了就读
+    ``SitePolicy`` 里对应的布尔字段（如 R2 的 ``risk_ban_r2_enabled``）。
+    策略读不到时按「该规则关着」处理（老 ``r2_enabled`` 的行为）——宁可少拦。
+    """
+    rule = BAN_RULES[name]
+    if not rule.policy_switch:
+        return True
     try:
         from common.policy import get_policy
 
-        return bool(get_policy().risk_ban_r2_enabled)
-    except Exception:  # pragma: no cover
+        return bool(getattr(get_policy(), rule.policy_switch, True))
+    except Exception:  # pragma: no cover - 策略表读不到时按关闭处理
         return False
+
+
+def r2_enabled() -> bool:
+    """R2（404 洪水）单独开关：它是唯一可能误伤真人的规则，最后开。"""
+    return rule_enabled("r2_404_flood")
 
 
 def ip_prefix(ip: str | None) -> str:
@@ -158,7 +185,7 @@ def note_stat(name: str, delta: int = 1) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 计分
+# 计分：handler 表 + 上下文
 # ---------------------------------------------------------------------------
 
 
@@ -172,11 +199,78 @@ def _should_score(request) -> bool:
     return not (user is not None and getattr(user, "is_authenticated", False))
 
 
+def _run_handlers(handlers, ctx: Any, event: str) -> None:
+    """逐个执行 handler；**单条规则抛异常只记日志**，不影响同一请求内其它规则。"""
+    for handler in handlers:
+        try:
+            handler(ctx)
+        except Exception:  # pragma: no cover - 规则故障隔离
+            logger.exception(
+                "risk handler 异常 event=%s handler=%s",
+                event, getattr(handler, "__name__", handler),
+            )
+
+
+@dataclass(frozen=True)
+class ResponseContext:
+    request: HttpRequest
+    status_code: int
+    ip: str
+    prefix: str
+    path: str
+
+
+def _rule_r1_scan(ctx: ResponseContext) -> None:
+    """R1：扫描敏感路径（``SCAN_PATH_RE`` 命中计次，够阈值封 IP）。"""
+    if not SCAN_PATH_RE.search(ctx.path):
+        return
+    note_stat("scan_hit")
+    hits = _incr(f"rk:sc:{ctx.prefix}:{_bucket(SCAN_WINDOW)}", SCAN_WINDOW * 2)
+    if hits >= SCAN_THRESHOLD:
+        create_ban(
+            ctx.prefix,
+            "r1_scan",
+            evidence={"hits": hits, "window_seconds": SCAN_WINDOW, "path": ctx.path[:80], "ip": ctx.ip},
+        )
+
+
+def _rule_r2_404_flood(ctx: ResponseContext) -> None:
+    """R2：404 洪水（快 / 慢双窗口 + 404 占比门槛）。"""
+    if ctx.status_code != 404:
+        return
+    note_stat("not_found")
+    fast_404 = _incr(f"rk:r4:f:{ctx.prefix}:{_bucket(FLOOD_FAST_WINDOW)}", FLOOD_FAST_WINDOW * 2)
+    slow_404 = _incr(f"rk:r4:s:{ctx.prefix}:{_bucket(FLOOD_SLOW_WINDOW)}", FLOOD_SLOW_WINDOW * 2)
+    if fast_404 >= FLOOD_FAST_THRESHOLD and _ratio_ok(ctx.prefix, FLOOD_FAST_WINDOW, fast_404):
+        create_ban(
+            ctx.prefix, "r2_404_flood",
+            evidence={
+                "window": "fast", "seconds": FLOOD_FAST_WINDOW,
+                "not_found": fast_404, "ip": ctx.ip, "path": ctx.path[:80],
+            },
+        )
+    elif slow_404 >= FLOOD_SLOW_THRESHOLD and _ratio_ok(ctx.prefix, FLOOD_SLOW_WINDOW, slow_404):
+        create_ban(
+            ctx.prefix, "r2_404_flood",
+            evidence={
+                "window": "slow", "seconds": FLOOD_SLOW_WINDOW,
+                "not_found": slow_404, "ip": ctx.ip, "path": ctx.path[:80],
+            },
+        )
+
+
+#: 响应期规则（拿到 status_code 之后跑）。加规则：写 handler + 加进这个元组。
+RESPONSE_HANDLERS: tuple[Callable[[ResponseContext], None], ...] = (
+    _rule_r1_scan,
+    _rule_r2_404_flood,
+)
+
+
 def note_response(request, status_code: int) -> None:
-    """响应后计分：R1（扫描路径）+ R2（404 洪水）。"""
+    """响应后计分：把请求交给响应期各规则（R1 扫描路径 / R2 404 洪水）。"""
     if not _should_score(request):
         return
-    ip = get_client_ip(request)
+    ip = get_client_ip(request) or ""
     prefix = ip_prefix(ip)
     if not prefix:
         return
@@ -184,43 +278,14 @@ def note_response(request, status_code: int) -> None:
     path = getattr(request, "path", "") or ""
     note_stat("requests")
 
-    # ---- 分母：两个窗口各记一次总请求数 ----
+    # ---- 分母：两个窗口各记一次总请求数（公共输入，不属于某条规则）----
     _incr(f"rk:rq:f:{prefix}:{_bucket(FLOOD_FAST_WINDOW)}", FLOOD_FAST_WINDOW * 2)
     _incr(f"rk:rq:s:{prefix}:{_bucket(FLOOD_SLOW_WINDOW)}", FLOOD_SLOW_WINDOW * 2)
 
-    # ---- R1：扫描敏感路径 ----
-    if SCAN_PATH_RE.search(path):
-        note_stat("scan_hit")
-        hits = _incr(f"rk:sc:{prefix}:{_bucket(SCAN_WINDOW)}", SCAN_WINDOW * 2)
-        if hits >= SCAN_THRESHOLD:
-            create_ban(
-                prefix,
-                "r1_scan",
-                scope="all",
-                evidence={"hits": hits, "window_seconds": SCAN_WINDOW, "path": path[:80], "ip": ip},
-            )
-
-    # ---- R2：404 洪水 ----
-    if status_code == 404:
-        note_stat("not_found")
-        fast_404 = _incr(f"rk:r4:f:{prefix}:{_bucket(FLOOD_FAST_WINDOW)}", FLOOD_FAST_WINDOW * 2)
-        slow_404 = _incr(f"rk:r4:s:{prefix}:{_bucket(FLOOD_SLOW_WINDOW)}", FLOOD_SLOW_WINDOW * 2)
-        if fast_404 >= FLOOD_FAST_THRESHOLD and _ratio_ok(prefix, FLOOD_FAST_WINDOW, fast_404):
-            create_ban(
-                prefix, "r2_404_flood", scope="all",
-                evidence={
-                    "window": "fast", "seconds": FLOOD_FAST_WINDOW,
-                    "not_found": fast_404, "ip": ip, "path": path[:80],
-                },
-            )
-        elif slow_404 >= FLOOD_SLOW_THRESHOLD and _ratio_ok(prefix, FLOOD_SLOW_WINDOW, slow_404):
-            create_ban(
-                prefix, "r2_404_flood", scope="all",
-                evidence={
-                    "window": "slow", "seconds": FLOOD_SLOW_WINDOW,
-                    "not_found": slow_404, "ip": ip, "path": path[:80],
-                },
-            )
+    ctx = ResponseContext(
+        request=request, status_code=status_code, ip=ip, prefix=prefix, path=path,
+    )
+    _run_handlers(RESPONSE_HANDLERS, ctx, "response")
 
 
 def _ratio_ok(prefix: str, window: int, not_found: int) -> bool:
@@ -230,24 +295,26 @@ def _ratio_ok(prefix: str, window: int, not_found: int) -> bool:
     return (not_found / total) >= FLOOD_RATIO
 
 
-def note_login_failure(request, username: str = "") -> None:
+@dataclass(frozen=True)
+class LoginFailureContext:
+    request: HttpRequest
+    ip: str
+    prefix: str
+    username: str
+
+
+def _rule_r3_login_spray(ctx: LoginFailureContext) -> None:
     """R3：同一 IP 在窗口内失败够多、且覆盖够多不同用户名 → 视为撞库/喷洒。"""
-    if not enabled():
-        return
-    ip = get_client_ip(request)
-    prefix = ip_prefix(ip)
-    if not prefix:
-        return
     bucket = _bucket(LOGIN_WINDOW)
-    fails = _incr(f"rk:lf:{prefix}:{bucket}", LOGIN_WINDOW * 2)
+    fails = _incr(f"rk:lf:{ctx.prefix}:{bucket}", LOGIN_WINDOW * 2)
 
     # 用户名集合必须**每次都记**：只在达到失败阈值之后再记的话，集合里永远只有
     # 最后一次的那个名字，"换着用户名试"这个特征就消失了（最初的实现就是错的）。
-    key = f"rk:lu:{prefix}:{bucket}"
+    key = f"rk:lu:{ctx.prefix}:{bucket}"
     names = _get(key, [])
     if not isinstance(names, list):
         names = []
-    username = (username or "")[:150]
+    username = (ctx.username or "")[:150]
     if username and username not in names and len(names) < 50:
         names.append(username)
         try:
@@ -259,39 +326,83 @@ def note_login_failure(request, username: str = "") -> None:
         return
     note_stat("login_spray")
     create_ban(
-        prefix, "r3_login_spray", scope="login",
+        ctx.prefix, "r3_login_spray",
         evidence={
             "failures": fails, "usernames": len(names),
-            "window_seconds": LOGIN_WINDOW, "ip": ip,
+            "window_seconds": LOGIN_WINDOW, "ip": ctx.ip,
         },
     )
 
 
-def note_device_flags(request, flags, token_id: str, issued: bool) -> None:
-    """把设备令牌侧的两条信号接到封禁/处置上（ADR-0047 的 R4 / R5）。
+#: 登录失败期规则。加规则：写 handler + 加进这个元组。
+LOGIN_FAILURE_HANDLERS: tuple[Callable[[LoginFailureContext], None], ...] = (
+    _rule_r3_login_spray,
+)
 
-    * ``ip_hop``（同 token 一天内跳 N 个 IP）→ **作废令牌**，不封 IP；
-    * ``new_token_burst``（同 IP 一小时签发太多）→ 只为统计，不封 IP（校园 NAT
-      开学季会被误伤）。
-    """
+
+def note_login_failure(request, username: str = "") -> None:
+    """R3：登录失败入口（把请求交给各条登录期规则）。"""
+    if not enabled():
+        return
+    ip = get_client_ip(request) or ""
+    prefix = ip_prefix(ip)
+    if not prefix:
+        return
+    ctx = LoginFailureContext(
+        request=request, ip=ip, prefix=prefix, username=username or "",
+    )
+    _run_handlers(LOGIN_FAILURE_HANDLERS, ctx, "login_failure")
+
+
+@dataclass(frozen=True)
+class DeviceFlagContext:
+    request: HttpRequest
+    token_id: str
+    issued: bool
+
+
+def _flag_new_token_burst(ctx: DeviceFlagContext) -> None:
+    """R5 信号：同 IP 新令牌爆发 → 只统计，不封 IP（校园 NAT 开学季会误伤）。"""
+    note_stat("flag_token_burst")
+
+
+def _flag_ip_hop(ctx: DeviceFlagContext) -> None:
+    """R4 信号：同 token 一天内跳 N 个 IP → **作废令牌**，不封 IP。"""
+    note_stat("flag_ip_hop")
+    if not (enforce() and ctx.token_id):
+        return
+    from .device_token import mark_revoked
+
+    mark_revoked(ctx.token_id)
+    try:
+        from .models import DeviceToken
+
+        DeviceToken.objects.filter(token_id=ctx.token_id, revoked_at__isnull=True).update(
+            revoked_at=timezone.now(), risk_flags={"ip_hop": True},
+        )
+    except Exception:  # pragma: no cover - 台账缺失不影响主流程
+        logger.exception("device token ip_hop 落库失败 token=%s", ctx.token_id)
+
+
+#: 设备信号 → 处置。加一种信号：在 device_token.assess_request 产 flag，
+#: 然后在这里登记一个 handler（key = flag 名）。
+DEVICE_FLAG_HANDLERS: dict[str, Callable[[DeviceFlagContext], None]] = {
+    "new_token_burst": _flag_new_token_burst,
+    "ip_hop": _flag_ip_hop,
+}
+
+
+def note_device_flags(request, flags, token_id: str, issued: bool) -> None:
+    """把设备令牌侧的信号分发给对应处置（ADR-0047 的 R4 / R5）。"""
     if not flags:
         return
-    if "new_token_burst" in flags:
-        note_stat("flag_token_burst")
-    if "ip_hop" in flags:
-        note_stat("flag_ip_hop")
-        if enforce() and token_id:
-            from .device_token import mark_revoked
-
-            mark_revoked(token_id)
-            try:
-                from .models import DeviceToken
-
-                DeviceToken.objects.filter(token_id=token_id, revoked_at__isnull=True).update(
-                    revoked_at=timezone.now(), risk_flags={"ip_hop": True},
-                )
-            except Exception:  # pragma: no cover - 台账缺失不影响主流程
-                logger.exception("device token ip_hop 落库失败 token=%s", token_id)
+    ctx = DeviceFlagContext(request=request, token_id=token_id, issued=issued)
+    for flag in flags:
+        handler = DEVICE_FLAG_HANDLERS.get(flag)
+        if handler is None:
+            logger.warning("未知 device risk flag=%r", flag)
+            continue
+        _run_handlers((handler,), ctx, f"device_flag:{flag}")
 
 
 # ---------------------------------------------------------------------------
@@ -328,9 +439,10 @@ def _strike(prefix: str, rule: str) -> int:
     ).count() + 1
 
 
-def create_ban(prefix: str, rule: str, *, scope: str = "all", evidence: dict | None = None):
-    """落一条封禁（影子期是 candidate），返回 ``RiskBan`` 或 None。
+def create_ban(prefix: str, rule: str, *, scope: str | None = None, evidence: dict | None = None):
+    """落一条封禁（规则开关关着时是 candidate），返回 ``RiskBan`` 或 None。
 
+    规则元数据全部查 ``BAN_RULES``（阶梯 / 默认 scope / 开关 / 计数名）。
     去重：同网段同规则 6 小时内只记一条。扫描器一秒一个 404，不去重这张表会被灌满。
     """
     if not enabled() or not prefix:
@@ -338,25 +450,26 @@ def create_ban(prefix: str, rule: str, *, scope: str = "all", evidence: dict | N
     from .models import RiskBan
 
     try:
+        rule_def = BAN_RULES[rule]
         if _recent(prefix, rule):
             return None
-        ladder = BAN_LADDER[rule]
         strike = _strike(prefix, rule)
+        ladder = rule_def.ladder
         duration = ladder[min(strike - 1, len(ladder) - 1)]
-        live = enforce() and not (rule == "r2_404_flood" and not r2_enabled())
+        live = enforce() and rule_enabled(rule)
         now = timezone.now()
         obj = RiskBan.objects.create(
             prefix=prefix,
             rule=rule,
             status=RiskBan.STATUS_ACTIVE if live else RiskBan.STATUS_CANDIDATE,
-            scope=scope,
+            scope=scope or rule_def.scope,
             strike=strike,
             evidence=evidence or {},
             expires_at=now + duration if live else None,
         )
         if live:
             _cache_ban(prefix, obj)
-        note_stat("ban_" + rule.split("_")[0])
+        note_stat(rule_def.stat)
         return obj
     except Exception:  # pragma: no cover - 台账写失败不能影响请求
         logger.exception("risk ban 写入失败 prefix=%s rule=%s", prefix, rule)
@@ -395,16 +508,38 @@ def active_ban(request):
         return None
 
 
+def _scope_all(path: str) -> bool:
+    """全站：除豁免前缀（认证入口 / 后台 / 静态资源）外都挡。"""
+    return not path.startswith(EXEMPT_PREFIXES)
+
+
+def _scope_login(path: str) -> bool:
+    """仅登录接口。"""
+    return path.startswith("/auth/login")
+
+
+#: scope → 「这条封禁挡不挡当前路径」。新 scope：加一个函数 + 这里登记一行。
+SCOPE_MATCHERS: dict[str, Callable[[str], bool]] = {
+    SCOPE_ALL: _scope_all,
+    SCOPE_LOGIN: _scope_login,
+}
+
+
 def should_block(request, ban) -> bool:
-    """这条封禁是否作用于当前请求。"""
+    """这条封禁是否作用于当前请求。
+
+    未知 scope：**不拦**（fail-open，日志留痕；契约测试保证表里的 scope 都注册过）。
+    宁可少拦，不可因为一个拼写错误把封禁范围放大成"全站"。
+    """
     if not ban:
         return False
     if not _should_score(request):
         return False  # 登录用户永远豁免（误封自愈路径）
-    path = getattr(request, "path", "") or ""
-    if ban.get("scope") == "login":
-        return path.startswith("/auth/login")
-    return not path.startswith(EXEMPT_PREFIXES)
+    matcher = SCOPE_MATCHERS.get(ban.get("scope") or "")
+    if matcher is None:
+        logger.warning("risk ban 未知 scope=%r，按不拦截处理", ban.get("scope"))
+        return False
+    return matcher(getattr(request, "path", "") or "")
 
 
 def _seconds_left(ban) -> int:
@@ -472,7 +607,11 @@ def activate(obj, actor=None) -> bool:
 
     if obj.status != RiskBan.STATUS_CANDIDATE:
         return False
-    ladder = BAN_LADDER[obj.rule]
+    rule = BAN_RULES.get(obj.rule)
+    if rule is None:
+        logger.warning("activate 未知规则 rule=%s ban=%s", obj.rule, obj.pk)
+        return False
+    ladder = rule.ladder
     duration = ladder[min(max(obj.strike, 1) - 1, len(ladder) - 1)]
     obj.status = RiskBan.STATUS_ACTIVE
     obj.expires_at = timezone.now() + duration

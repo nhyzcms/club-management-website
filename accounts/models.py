@@ -10,6 +10,7 @@ from django.db.models import prefetch_related_objects
 from django.utils import timezone
 
 from common.uploads import safe_extension
+from .risk_rules import RULE_CHOICES as RISK_RULE_CHOICES
 
 
 def avatar_upload_path(instance, filename):
@@ -828,11 +829,8 @@ class RiskBan(models.Model):
     RULE_SCAN = "r1_scan"
     RULE_FLOOD = "r2_404_flood"
     RULE_LOGIN = "r3_login_spray"
-    RULE_CHOICES = (
-        (RULE_SCAN, "扫描敏感路径"),
-        (RULE_FLOOD, "404 洪水"),
-        (RULE_LOGIN, "登录撞库/喷洒"),
-    )
+    # 规则清单在 accounts/risk_rules.py 的 BAN_RULES（加规则改那里，不动这里）。
+    RULE_CHOICES = RISK_RULE_CHOICES
 
     STATUS_CANDIDATE = "candidate"
     STATUS_ACTIVE = "active"
