@@ -549,3 +549,52 @@
 .song-class-check { font-size: 14px; }
 .song-class-check input:disabled + * { opacity: .6; }
 .song-class-check:has(input:disabled) { color: var(--muted); cursor: not-allowed; }
+
+/* 广播台：下一跑操日待播放曲目（深浅色都走设计令牌，无硬编码色）。 */
+.song-upcoming {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  margin-top: var(--s-8);
+}
+.song-upcoming-heading {
+  margin: 0;
+  font-size: clamp(20px, 2.2vw, 26px);
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+.song-upcoming-heading::before {
+  content: "";
+  width: 4px;
+  height: 1.1em;
+  border-radius: var(--r-pill);
+  background: linear-gradient(180deg, var(--brand-400), var(--brand-700));
+}
+.song-upcoming-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.song-upcoming-sub {
+  margin: 0;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+  color: var(--ink-700);
+}
+.song-upcoming-date {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.song-upcoming-card .song-broadcast-buttons {
+  min-width: 0;
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+@media (max-width: 640px) {
+  .song-upcoming-card .song-broadcast-buttons { width: 100%; }
+}
