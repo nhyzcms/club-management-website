@@ -946,6 +946,44 @@ class AdminConsoleTests(SongFixture):
         self.assertEqual(resp.data["results"][0]["action_label"], "人工通过")
         self.assertEqual(resp.data["results"][0]["actor"], "李老师")
 
+    def test_audit_list_includes_submission_ai_comment_and_review_note(self):
+        self.submission.ai_comment = "完整 AI 审核意见：" + "歌词内容需复核。" * 40
+        self.submission.ai_verdict = {"reasons": ["理由一", "理由二", "理由三", "理由四"]}
+        self.submission.review_note = "完整教师不通过原因：" + "与跑操主题不符。" * 40
+        self.submission.status = SongSubmission.STATUS_REJECTED
+        self.submission.save(update_fields=[
+            "ai_comment", "ai_verdict", "review_note", "status", "updated_at",
+        ])
+        SongAuditLog.objects.create(
+            season=self.season, actor=self.teacher, action="reject",
+            target_type="submission", target_id=self.submission.pk,
+            detail={"title": self.submission.title, "note": "旧记录截断"},
+        )
+        SongAuditLog.objects.create(
+            season=self.season, actor=self.teacher, action="ai_test",
+            target_type="", target_id=None, detail={},
+        )
+        resp = self.client.get("/events/song/admin/audit/")
+        self.assertEqual(resp.status_code, 200)
+        rows = {row["action"]: row for row in resp.data["results"]}
+        sub = rows["reject"]["submission"]
+        self.assertEqual(sub["ai_comment"], self.submission.ai_comment)
+        self.assertEqual(sub["ai_reasons"], ["理由一", "理由二", "理由三", "理由四"])
+        self.assertEqual(sub["review_note"], self.submission.review_note)
+        self.assertIsNone(rows["ai_test"]["submission"])
+
+    def test_reject_audit_detail_keeps_full_note(self):
+        note = "不通过原因说明：" + "歌词不适合作跑操曲目。" * 25
+        resp = self.client.post(
+            f"/events/song/admin/review/{self.submission.pk}/",
+            {"action": "reject", "note": note},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        log = SongAuditLog.objects.filter(action="reject").latest("id")
+        self.assertEqual(log.detail["note"], note[:500])
+        self.assertGreater(len(log.detail["note"]), 200)
+
     def test_audit_actor_uses_account_real_name_not_western_user_fields(self):
         """回归：User.get_full_name() 按「名 姓」拼中文名会颠倒，审计改读账户实名。"""
         from accounts.models import AccountIdentity

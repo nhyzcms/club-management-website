@@ -205,7 +205,7 @@ def apply_review(submission_id: int, action: str, note: str, reviewer) -> SongSu
             submission.season, reviewer,
             "approve" if action == "approve" else "reject",
             target_type="submission", target_id=submission.pk,
-            detail={"title": submission.title, "artist": submission.artist, "note": note[:200]},
+            detail={"title": submission.title, "artist": submission.artist, "note": note[:500]},
         )
         event = "approved" if action == "approve" else "rejected"
         _notify(submission.student.user, event, submission, {"note": submission.review_note})

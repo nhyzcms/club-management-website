@@ -24,6 +24,26 @@ const ROWS = [
   },
   {
     id: 2,
+    action: "reject",
+    action_label: "人工驳回",
+    actor: "李老师",
+    target_type: "submission",
+    target_id: 15,
+    detail: { title: "歌曲", artist: "歌手", note: "旧记录截断" },
+    submission: {
+      id: 15,
+      title: "歌曲",
+      artist: "歌手",
+      status: "rejected",
+      status_label: "审核未通过",
+      ai_comment: "完整 AI 审核意见：歌词涉及敏感内容，请人工复核",
+      ai_reasons: ["理由一", "理由二"],
+      review_note: "完整教师不通过原因：歌词与活动主题不符",
+    },
+    created_at: "2026-12-19T15:05:00+08:00",
+  },
+  {
+    id: 3,
     action: "ai_test",
     action_label: "测试 AI 连接",
     actor: "系统",
@@ -58,8 +78,23 @@ describe("AuditTab 详情弹窗", () => {
     expect(within(dialog).getByText("submission #12")).toBeInTheDocument();
     expect(within(dialog).getByText("before.submit_count")).toBeInTheDocument();
     expect(within(dialog).getByText("reasons[0]")).toBeInTheDocument();
-    expect(within(dialog).getByText("理由一")).toBeInTheDocument();
+    expect(within(dialog).getAllByText("理由一").length).toBeGreaterThan(0);
     expect(dialog.querySelector("pre")?.textContent).toContain("\"submit_count\": 2");
+  });
+
+  it("人工驳回条目以可读文本展示完整 AI 审核意见与教师不通过原因", async () => {
+    render(<AuditTab seasonId={1} onError={() => {}} />);
+    await waitFor(() => expect(screen.getByText("李老师")).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "查看「人工驳回」审计详情" }));
+
+    const dialog = screen.getByRole("dialog", { name: "审计详情" });
+    expect(within(dialog).getByText("AI 审核意见")).toBeInTheDocument();
+    expect(within(dialog).getByText("完整 AI 审核意见：歌词涉及敏感内容，请人工复核")).toBeInTheDocument();
+    expect(within(dialog).getByText("AI 审核理由")).toBeInTheDocument();
+    expect(within(dialog).getByText("理由二")).toBeInTheDocument();
+    expect(within(dialog).getByText("教师不通过原因")).toBeInTheDocument();
+    expect(within(dialog).getByText("完整教师不通过原因：歌词与活动主题不符")).toBeInTheDocument();
   });
 
   it("「查看」按钮可打开；无 detail 的条目只显示基本信息", async () => {
