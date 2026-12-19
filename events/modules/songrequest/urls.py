@@ -32,6 +32,11 @@ urlpatterns = [
     path("admin/config/undo/", views.AdminConfigUndoView.as_view(), name="song-admin-config-undo"),
     path("admin/seasons/", views.AdminSeasonsView.as_view(), name="song-admin-seasons"),
     path("admin/season/", views.AdminSeasonActionView.as_view(), name="song-admin-season"),
+    path(
+        "admin/season/inheritance/",
+        views.AdminSeasonInheritancePreviewView.as_view(),
+        name="song-admin-season-inheritance",
+    ),
     path("admin/ai/", views.AdminAIConfigView.as_view(), name="song-admin-ai"),
     path("admin/ai/undo/", views.AdminAIUndoView.as_view(), name="song-admin-ai-undo"),
     path("admin/ai/test/", views.AdminAITestView.as_view(), name="song-admin-ai-test"),

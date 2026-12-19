@@ -199,6 +199,31 @@ export interface SongConfig {
   } | null;
 }
 
+export interface SongInheritanceSkippedGroup {
+  reason: string;
+  count: number;
+  titles: string[];
+}
+
+/** 启用新学期前预览：上学期已通过未播放歌曲的可继承数量与跳过原因。 */
+export interface SongInheritancePreview {
+  previous_season: { id: number; name: string } | null;
+  eligible_count: number;
+  skipped_count: number;
+  total_count: number;
+  skipped_groups: SongInheritanceSkippedGroup[];
+}
+
+export interface SongInheritanceResult extends SongInheritancePreview {
+  inherited_count: number;
+  student_profiles_created: number;
+}
+
+export interface SongSeasonActionResult {
+  season: SongSeasonInfo;
+  inheritance?: SongInheritanceResult;
+}
+
 export interface SongStats {
   season: SongSeasonInfo | null;
   submissions?: number;
@@ -498,14 +523,17 @@ export const songApi = {
     request("/admin/ai/undo/", { method: "POST" }),
   saveConfig: (data: unknown): Promise<SongConfig> =>
     request("/admin/config/", { method: "PUT", body: JSON.stringify(data) }),
+  seasonInheritancePreview: (seasonId?: number | null): Promise<SongInheritancePreview> =>
+    request(withQuery("/admin/season/inheritance/", { season: seasonId })),
   adminSeason: (
     action: "activate" | "archive" | "unarchive" | "suspend" | "resume",
     seasonId?: number,
     reason?: string,
-  ) =>
+    options?: { inherit_unplayed?: boolean; use_previous_grade_class?: boolean },
+  ): Promise<SongSeasonActionResult> =>
     request("/admin/season/", {
       method: "POST",
-      body: JSON.stringify({ action, season_id: seasonId, reason }),
+      body: JSON.stringify({ action, season_id: seasonId, reason, ...options }),
     }),
   aiConfig: (): Promise<SongAIConfig> => request("/admin/ai/"),
   saveAIConfig: (data: SongAIConfigInput): Promise<SongAIConfig> =>

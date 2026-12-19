@@ -73,6 +73,116 @@ async function renderManage(config: SongConfig) {
   await screen.findByText("已勾选 7 个班");
 }
 
+describe("点歌配置：启用新学期继承上学期未播放歌曲", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  function draftSeason(): SongSeasonSummary {
+    return {
+      ...seasonSummary,
+      id: 2,
+      name: "2026-2027 第二学期",
+      start_date: "2027-02-01",
+      end_date: "2027-06-30",
+      status: "draft",
+      status_label: "草稿",
+      is_active: false,
+    };
+  }
+
+  async function renderDraft() {
+    const draft = draftSeason();
+    vi.spyOn(api, "me").mockResolvedValue({
+      user: { permissions: { can_manage_songrequest: true } },
+    } as never);
+    vi.spyOn(songApi, "adminSeasons").mockResolvedValue({
+      active_id: draft.id,
+      seasons: [draft],
+    });
+    vi.spyOn(songApi, "adminConfig").mockResolvedValue({
+      ...makeConfig(),
+      season: draft,
+    });
+    vi.spyOn(songApi, "seasonInheritancePreview").mockResolvedValue({
+      previous_season: { id: 1, name: "2026-2027 第一学期" },
+      eligible_count: 2,
+      skipped_count: 1,
+      total_count: 3,
+      skipped_groups: [{
+        reason: "班级未在新学期启用",
+        count: 1,
+        titles: ["旧歌"],
+      }],
+    });
+    render(<SongManagePage />);
+    await screen.findByRole("button", { name: "启用学期" });
+    return draft;
+  }
+
+  it("默认不勾选继承；勾选后显示沿用年级班级并随启用提交", async () => {
+    const draft = await renderDraft();
+    const save = vi.spyOn(songApi, "adminSeason").mockResolvedValue({
+      season: draft,
+      inheritance: {
+        previous_season: { id: 1, name: "2026-2027 第一学期" },
+        eligible_count: 2,
+        skipped_count: 1,
+        total_count: 3,
+        skipped_groups: [{ reason: "班级未在新学期启用", count: 1, titles: ["旧歌"] }],
+        inherited_count: 2,
+        student_profiles_created: 2,
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "启用学期" }));
+    const inherit = await screen.findByRole("checkbox", {
+      name: /继承上学期未播放歌曲（2 首）/,
+    }) as HTMLInputElement;
+    expect(inherit.checked).toBe(false);
+    expect(screen.getByText(/另有 1 首将跳过/)).toBeTruthy();
+    expect(screen.getByText(/班级未在新学期启用/)).toBeTruthy();
+
+    fireEvent.click(inherit);
+    const profile = screen.getByRole("checkbox", {
+      name: /沿用上学期年级 \/ 班级/,
+    }) as HTMLInputElement;
+    expect(profile.checked).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "确认启用" }));
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0].slice(0, 4)).toEqual([
+      "activate", 2, undefined,
+      { inherit_unplayed: true, use_previous_grade_class: true },
+    ]);
+    await waitFor(() =>
+      expect(screen.getByText(/已继承 2 首上学期未播放歌曲/)).toBeTruthy(),
+    );
+  });
+
+  it("不勾选继承时提交 inherit_unplayed=false", async () => {
+    const draft = await renderDraft();
+    const save = vi.spyOn(songApi, "adminSeason").mockResolvedValue({ season: draft });
+    fireEvent.click(screen.getByRole("button", { name: "启用学期" }));
+    await screen.findByText(/已审核通过但未播放的歌曲可继承/);
+    fireEvent.click(screen.getByRole("button", { name: "确认启用" }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0][3]).toEqual({
+      inherit_unplayed: false,
+      use_previous_grade_class: true,
+    });
+  });
+
+  it("取消沿用年级班级时提示本次不会继承", async () => {
+    const draft = await renderDraft();
+    vi.spyOn(songApi, "adminSeason").mockResolvedValue({ season: draft });
+    fireEvent.click(screen.getByRole("button", { name: "启用学期" }));
+    fireEvent.click(await screen.findByRole("checkbox", {
+      name: /继承上学期未播放歌曲/,
+    }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /沿用上学期年级 \/ 班级/ }));
+    expect(screen.getByText(/本次不会继承歌曲/)).toBeTruthy();
+  });
+});
+
 describe("点歌配置：整年级关闭再开启", () => {
   afterEach(() => vi.restoreAllMocks());
 
