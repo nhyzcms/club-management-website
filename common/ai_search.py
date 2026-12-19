@@ -7,6 +7,10 @@
 
 - ``bocha``   博查 Web Search API —— ``POST https://api.bochaai.com/v1/web-search``，
   ``Authorization: Bearer <key>``，响应读 ``data.webPages.value[]``；
+- ``deepseek`` DeepSeek Search API（自研搜索引擎）—— ``POST https://api.deepseek.com/v1/tools/search``，
+  ``Authorization: Bearer <DeepSeek API Key>``，响应读 ``results[]``（优先取长摘要 ``summary``）；
+  按成功请求计费（5 元/千次），与对话内 ``deepseek_web_search`` 服务端工具不是一回事：
+  独立接口不限模型，结果能进本地 trace 与「不可信外部内容」包装；
 - ``tavily``  Tavily Search API —— ``POST https://api.tavily.com/search``，
   ``Authorization: Bearer <key>``，响应读 ``results[]``；
 - ``serper``  Serper（Google SERP）—— ``POST https://google.serper.dev/search``，
@@ -45,6 +49,12 @@ SEARCH_PRESETS: dict[str, dict] = {
     "bocha": {
         "label": "博查 Bocha",
         "base_url": "https://api.bochaai.com/v1/web-search",
+        "needs_key": True,
+        "needs_base_url": False,
+    },
+    "deepseek": {
+        "label": "DeepSeek（联网搜索）",
+        "base_url": "https://api.deepseek.com/v1/tools/search",
         "needs_key": True,
         "needs_base_url": False,
     },
@@ -120,6 +130,8 @@ def _clean_results(items: list) -> list[dict]:
 def _http_error_text(code: int, provider: str) -> str:
     if code in (401, 403):
         return f"{provider} 鉴权失败：API Key 无效或额度不足"
+    if code == 402:
+        return f"{provider} 账户余额不足，请充值后重试"
     if code == 404:
         return f"{provider} 接口不存在：请检查搜索 Base URL"
     if code == 429:
@@ -166,6 +178,26 @@ def _search_bocha(query: str, api_key: str, base_url: str, timeout: float, count
     return _clean_results(value if isinstance(value, list) else [])
 
 
+def _search_deepseek(query: str, api_key: str, base_url: str, timeout: float, count: int) -> list[dict]:
+    url = base_url or SEARCH_PRESETS["deepseek"]["base_url"]
+    payload = _request_json(
+        url,
+        data={"query": query, "count": count},
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=timeout,
+    )
+    results = payload.get("results")
+    if not isinstance(results, list):
+        return []
+    # DeepSeek 的 summary 是给模型读的长摘要（约 600–800 字），snippet 只有 100–200 字；
+    # 统一结果格式只有 snippet 字段，优先用 summary（_clean_results 再截到 SNIPPET_MAX）。
+    items = [
+        {**item, "snippet": item.get("summary") or item.get("snippet") or item.get("content")}
+        for item in results if isinstance(item, dict)
+    ]
+    return _clean_results(items)
+
+
 def _search_tavily(query: str, api_key: str, base_url: str, timeout: float, count: int) -> list[dict]:
     url = base_url or SEARCH_PRESETS["tavily"]["base_url"]
     payload = _request_json(
@@ -203,6 +235,7 @@ def _search_searxng(query: str, api_key: str, base_url: str, timeout: float, cou
 
 _ADAPTERS = {
     "bocha": _search_bocha,
+    "deepseek": _search_deepseek,
     "tavily": _search_tavily,
     "serper": _search_serper,
     "searxng": _search_searxng,

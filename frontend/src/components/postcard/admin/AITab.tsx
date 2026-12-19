@@ -10,6 +10,7 @@ import { errMessage, isForbidden } from "./pure";
 const SEARCH_PROVIDERS = [
   { key: "", label: "不启用联网搜索" },
   { key: "bocha", label: "博查 Bocha" },
+  { key: "deepseek", label: "DeepSeek（联网搜索）" },
   { key: "tavily", label: "Tavily" },
   { key: "serper", label: "Serper (Google)" },
   { key: "searxng", label: "SearXNG（自建）" },
@@ -577,6 +578,11 @@ export default function AITab() {
             placeholder={config?.search_api_key_set ? "••••••••" : "未配置"}
           />
         </label>
+        {searchProvider === "deepseek" && (
+          <p className="pa-hint">
+            填 DeepSeek 开放平台的 API Key（可与上面 AI 用的 Key 相同）；走 DeepSeek 自研搜索引擎，按成功请求计费。
+          </p>
+        )}
         {searchProvider === "searxng" && (
           <label className="pa-field">
             <span>SearXNG 实例 Base URL</span>
