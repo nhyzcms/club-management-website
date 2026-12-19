@@ -307,7 +307,12 @@ def _settle(submission_id: int, status: str, *, verdict: dict, comment: str, con
         lifecycle.audit(
             submission.season, None, "ai_review",
             target_type="submission", target_id=submission.pk,
-            detail={"status": status, "confidence": confidence, "reasons": verdict.get("reasons", [])[:3]},
+            detail={
+                "status": status,
+                "confidence": confidence,
+                "reasons": verdict.get("reasons", [])[:3],
+                "comment": submission.ai_comment,
+            },
         )
     if status == SongSubmission.STATUS_AI_REJECTED:
         lifecycle._notify(  # noqa: SLF001 —— 同模块内部通知助手
@@ -335,7 +340,7 @@ def _to_manual(submission_id: int, reason: str) -> None:
         lifecycle.audit(
             submission.season, None, "ai_fallback",
             target_type="submission", target_id=submission.pk,
-            detail={"reason": reason[:200]},
+            detail={"reason": reason[:200], "comment": submission.ai_comment},
         )
     lifecycle.notify_reviewers(submission)
 
@@ -591,6 +596,7 @@ def _apply_rereview_verdict(
                 "decision": verdict.get("decision", ""),
                 "confidence": confidence,
                 "reasons": list(verdict.get("reasons") or [])[:3],
+                "comment": locked.ai_comment,
             },
         )
     return locked

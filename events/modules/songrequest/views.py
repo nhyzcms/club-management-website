@@ -2337,9 +2337,37 @@ class AdminAuditView(APIView):
         total = qs.count()
         page, size = _page_params(request, default_size=50)
         start = (page - 1) * size
+        page_rows = list(qs[start:start + size])
+        # 审计 detail 里旧记录只存了截断理由 / 前 3 条 AI 理由；这里按对象补齐当前投稿的
+        # 完整 AI 审核意见与教师审核理由，供详情弹窗以可读形式展示（只读、不写入审计）。
+        sub_ids = {
+            row.target_id for row in page_rows
+            if row.target_type == "submission" and row.target_id
+        }
+        submissions = SongSubmission.objects.in_bulk(sub_ids)
         rows = []
-        for row in qs[start:start + size]:
+        for row in page_rows:
             actor = row.actor
+            sub = (
+                submissions.get(row.target_id)
+                if row.target_type == "submission" and row.target_id else None
+            )
+            submission_payload = None
+            if sub is not None:
+                verdict = sub.ai_verdict if isinstance(sub.ai_verdict, dict) else {}
+                reasons = verdict.get("reasons")
+                submission_payload = {
+                    "id": sub.pk,
+                    "title": sub.title,
+                    "artist": sub.artist,
+                    "status": sub.status,
+                    "status_label": sub.get_status_display(),  # type: ignore[attr-defined]
+                    "ai_comment": sub.ai_comment,
+                    "ai_reasons": [
+                        str(item) for item in reasons
+                    ] if isinstance(reasons, list) else [],
+                    "review_note": sub.review_note,
+                }
             rows.append({
                 "id": row.pk,
                 "action": row.action,
@@ -2348,6 +2376,7 @@ class AdminAuditView(APIView):
                 "target_type": row.target_type,
                 "target_id": row.target_id,
                 "detail": row.detail,
+                "submission": submission_payload,
                 "created_at": row.created_at.isoformat(),
             })
         return Response({

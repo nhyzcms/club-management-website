@@ -335,6 +335,18 @@ export interface SongAIRereviewStatus {
   busy_other_season: boolean;
 }
 
+/** 审计记录关联的投稿快照（详情弹窗用来补全 AI 意见与教师审核理由）。 */
+export interface SongAuditSubmission {
+  id: number;
+  title: string;
+  artist: string;
+  status: string;
+  status_label: string;
+  ai_comment: string;
+  ai_reasons: string[];
+  review_note: string;
+}
+
 export interface SongAuditLog {
   id: number;
   action: string;
@@ -343,6 +355,7 @@ export interface SongAuditLog {
   target_type: string;
   target_id: number | null;
   detail: Record<string, unknown>;
+  submission?: SongAuditSubmission | null;
   created_at: string;
 }
 
