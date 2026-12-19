@@ -70,11 +70,6 @@ HOP_CACHE_TTL = 48 * 3600
 #: 管理员封禁的令牌（缓存镜像，避免每请求查库）。
 REVOKE_CACHE_KEY = "devtok:revoked:{token}"
 
-#: R6：UA 家族哈希（抹掉版本号后的 UA 摘要）。签发时写缓存 + 台账 risk_flags，
-#: 请求时比对——不一致即「同令牌换了客户端」。
-UA_FAMILY_CACHE_KEY = "devtok:uafam:{token}"
-_UA_VERSION_RE = re.compile(r"\d+(?:[._]\d+)*")
-
 #: 默认阈值（policy 未配置时的兜底；实际值走 RateLimitPolicy）。
 DEFAULT_ISSUE_PER_IP_PER_DAY = 10
 DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR = 5
@@ -160,51 +155,6 @@ def _ua_hash(ua: str) -> str:
     return hashlib.sha256(("ua:" + ua).encode()).hexdigest()[:32]
 
 
-def _ua_family(ua: str) -> str:
-    """UA 家族哈希：把版本号数字抹掉再哈希。
-
-    为什么要抹版本号：完整 UA 摘要里带着浏览器版本（Chrome/145 → Chrome/146），
-    浏览器一次自动升级就会整个变掉——拿完整摘要判「UA 不符」的话，每个长期令牌
-    在浏览器升级后都会被判成「不符」。抹掉数字后：同浏览器升级不触发，
-    Chrome→Firefox / Windows→Linux 这种「换了客户端」才会。
-    """
-    if not ua:
-        return ""
-    family = _UA_VERSION_RE.sub("", ua)
-    return hashlib.sha256(("uafam:" + family).encode()).hexdigest()[:32]
-
-
-def ua_family_of(token_id: str) -> str:
-    """令牌签发时的 UA 家族哈希（缓存优先，miss 时查台账一次并回填）。"""
-    if not token_id:
-        return ""
-    key = UA_FAMILY_CACHE_KEY.format(token=token_id)
-    try:
-        fam = cache.get(key)
-    except Exception:  # pragma: no cover
-        fam = None
-    if fam is not None:
-        return str(fam or "")
-    from .models import DeviceToken
-
-    try:
-        flags = (
-            DeviceToken.objects.filter(token_id=token_id)
-            .values_list("risk_flags", flat=True)
-            .first()
-        )
-    except Exception:  # pragma: no cover
-        return ""
-    fam = ""
-    if isinstance(flags, dict):
-        fam = str(flags.get("ua_family") or "")
-    try:
-        cache.set(key, fam, None)
-    except Exception:  # pragma: no cover
-        pass
-    return fam
-
-
 def _client_ip(request) -> str:
     """与全站同源：生产取 XFF 第一跳（nginx 写入）。延迟导入避免循环。"""
     from .utils import get_client_ip
@@ -248,16 +198,6 @@ def record_issue(token_id: str, request) -> bool:
     )
     count = _bump(ISSUE_CACHE_KEY.format(ip=ip or "unknown", day=day), ISSUE_CACHE_TTL)
     over_limit = bool(limit and count > limit)
-
-    # UA 家族哈希：先进缓存（超 hard_cap 不落台账的令牌也能做 UA 比对）
-    ua = request.META.get("HTTP_USER_AGENT", "")
-    family = _ua_family(ua)
-    if family:
-        try:
-            cache.set(UA_FAMILY_CACHE_KEY.format(token=token_id), family, None)
-        except Exception:  # pragma: no cover
-            pass
-
     hard_cap = max(1, limit) * 2 if limit else 0
     if hard_cap and count > hard_cap:
         return over_limit
@@ -266,8 +206,7 @@ def record_issue(token_id: str, request) -> bool:
         DeviceToken.objects.create(
             token_id=token_id,
             issued_ip=ip or None,
-            issued_ua_hash=_ua_hash(ua),
-            risk_flags={"ua_family": family} if family else {},
+            issued_ua_hash=_ua_hash(request.META.get("HTTP_USER_AGENT", "")),
             over_limit=over_limit,
         )
     except Exception:  # pragma: no cover - DB 抖动不阻断请求
@@ -279,11 +218,8 @@ def record_issue(token_id: str, request) -> bool:
 def assess_request(request, token_id: str) -> list[str]:
     """轻量风控信号（只读缓存 + 偶发计数），返回标记列表。
 
-    只做能在中间件里廉价完成的几条；「同 IP + 同令牌高频」交给
+    只做三条里能在中间件里廉价完成的两条；「同 IP + 同令牌高频」交给
     限流层，避免两套计数漂移。
-
-    信号：``new_token_burst``（同 IP 发号爆发）、``ip_hop``（同令牌跳 IP）、
-    ``ua_mismatch``（同令牌换了 UA 家族——cookie 被搬到别的浏览器 / 设备）。
     """
     flags: list[str] = []
     ip = _client_ip(request)
@@ -316,13 +252,6 @@ def assess_request(request, token_id: str) -> list[str]:
                 cache.set(last_key, ip, LAST_IP_CACHE_TTL)
         except Exception:  # pragma: no cover
             pass
-
-    # R6：同令牌 UA 家族不符（cookie 被搬到别的浏览器 / 设备）
-    if token_id:
-        expected_family = ua_family_of(token_id)
-        current_family = _ua_family(request.META.get("HTTP_USER_AGENT", ""))
-        if expected_family and current_family and expected_family != current_family:
-            flags.append("ua_mismatch")
 
     return flags
 

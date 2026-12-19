@@ -63,10 +63,6 @@ BAN_RULES: dict[str, BanRule] = {
         "r3_login_spray", "登录撞库/喷洒", SCOPE_LOGIN,
         (timedelta(hours=1), timedelta(hours=6), timedelta(days=1)),
     ),
-    "r6_ua_mismatch": BanRule(
-        "r6_ua_mismatch", "设备令牌 UA 不符", SCOPE_ALL,
-        (timedelta(hours=1), timedelta(hours=6), timedelta(days=1)),
-    ),
 }
 
 #: 供 ``RiskBan.RULE_CHOICES`` 用（顺序与 BAN_RULES 一致，值必须保持历史字符串不变）。
