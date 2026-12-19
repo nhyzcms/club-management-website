@@ -293,3 +293,81 @@ class IdentityReviewSelfApprovalTest(TestCase):
         self.assertEqual(resp.status_code, 403)
         su.refresh_from_db()
         self.assertTrue(su.is_active)
+
+
+class IdentityReviewHistoryOrderTest(TestCase):
+    """身份审核桌历史排序（2026-12-19）：已通过 / 已驳回按审核处理时间从新到旧。"""
+
+    def setUp(self):
+        cache.clear()
+        self.reviewer = grant_review(User.objects.create_user(username="rev2", password="p"))
+        self.client = APIClient()
+        self.client.force_authenticate(self.reviewer)
+
+    def tearDown(self):
+        cache.clear()
+
+    def _row(self, name, status, moderated_at=None, verified_at=None):
+        user = User.objects.create_user(username=name, password="p")
+        return Verification.objects.create(
+            user=user, channel=Verification.CHANNEL_MANUAL, status=status,
+            moderated_at=moderated_at, verified_at=verified_at,
+        )
+
+    def test_approved_history_newest_first(self):
+        base = timezone.now() - timedelta(days=3)
+        older = self._row("h1", Verification.STATUS_APPROVED, base, base)
+        newest = self._row("h2", Verification.STATUS_APPROVED, base + timedelta(days=2),
+                           base + timedelta(days=2))
+        middle = self._row("h3", Verification.STATUS_APPROVED, base + timedelta(days=1),
+                           base + timedelta(days=1))
+        resp = self.client.get(LIST + "?status=approved&ordering=-moderated_at")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            [r["id"] for r in resp.data["results"]],
+            [newest.pk, middle.pk, older.pk],
+        )
+
+    def test_rejected_history_newest_first_and_legacy_null_last(self):
+        now = timezone.now()
+        timed = self._row("hr1", Verification.STATUS_REJECTED, now)
+        legacy_old = self._row("hr2", Verification.STATUS_REJECTED, None)
+        legacy_new = self._row("hr3", Verification.STATUS_REJECTED, None)
+        resp = self.client.get(LIST + "?status=rejected&ordering=-moderated_at")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            [r["id"] for r in resp.data["results"]],
+            [timed.pk, legacy_new.pk, legacy_old.pk],
+        )
+
+    def test_pending_keeps_first_come_order(self):
+        first = self._row("p1", Verification.STATUS_PENDING)
+        second = self._row("p2", Verification.STATUS_PENDING)
+        resp = self.client.get(LIST + "?ordering=pk")
+        self.assertEqual([r["id"] for r in resp.data["results"]], [first.pk, second.pk])
+
+    def test_approve_and_reject_record_moderated_at(self):
+        a = self._row("m1", Verification.STATUS_PENDING)
+        r = self._row("m2", Verification.STATUS_PENDING)
+        self.client.post(f"{LIST}{a.pk}/approve/")
+        self.client.post(f"{LIST}{r.pk}/reject/")
+        a.refresh_from_db()
+        r.refresh_from_db()
+        self.assertIsNotNone(a.moderated_at)
+        self.assertEqual(a.moderated_at, a.verified_at)
+        self.assertIsNotNone(r.moderated_at)
+        self.assertIsNone(r.verified_at)
+
+    def test_resubmit_clears_moderated_at(self):
+        row = self._row("m3", Verification.STATUS_REJECTED, timezone.now())
+        submitter = APIClient()
+        submitter.force_login(row.user)
+        resp = submitter.post(
+            SUBMIT,
+            data={"real_name": "王五", "identity": "student", "card_no": "B456",
+                  "proof_files": _proof("d.png")},
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        row.refresh_from_db()
+        self.assertEqual(row.status, Verification.STATUS_PENDING)
+        self.assertIsNone(row.moderated_at)
