@@ -24,8 +24,9 @@ from django.utils import timezone
 
 from accounts.models import RiskBan
 from accounts.risk import STAT_KEY
+from accounts.risk_rules import BAN_RULES
 
-METRICS = (
+_BASE_METRICS = (
     ("requests", "请求"),
     ("not_found", "404"),
     ("scan_hit", "扫描路径"),
@@ -33,9 +34,10 @@ METRICS = (
     ("flag_token_burst", "发号爆发"),
     ("flag_ip_hop", "令牌跳 IP"),
     ("blocked", "已拦截"),
-    ("ban_r1", "封R1"),
-    ("ban_r2", "封R2"),
-    ("ban_r3", "封R3"),
+)
+#: 封禁计数项从规则清单派生（加规则不用再来改这里）。
+METRICS = _BASE_METRICS + tuple(
+    (rule.stat, f"封禁·{rule.label}") for rule in BAN_RULES.values()
 )
 
 

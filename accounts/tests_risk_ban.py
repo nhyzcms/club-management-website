@@ -10,6 +10,7 @@
 """
 import json
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.auth.models import AnonymousUser, User
 from django.core.cache import cache
@@ -250,3 +251,64 @@ class OpsSurfaceTests(TestCase):
         ban.refresh_from_db()
         self.assertEqual(ban.status, RiskBan.STATUS_ACTIVE)
         self.assertIsNotNone(ban.expires_at)
+
+@override_settings(RISK_BAN_ENABLED=True)
+class RuleRegistryTests(TestCase):
+    """规则清单（accounts/risk_rules.py 的 BAN_RULES）的契约与扩展性。"""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_rule_registry_contract(self):
+        from common.policy import SitePolicy
+
+        from . import risk_rules
+
+        defaults = SitePolicy.defaults()
+        self.assertTrue(risk_rules.BAN_RULES)
+        for key, rule in risk_rules.BAN_RULES.items():
+            with self.subTest(rule=key):
+                self.assertEqual(rule.name, key)
+                self.assertTrue(rule.label)
+                self.assertIn(rule.scope, risk.SCOPE_MATCHERS)
+                self.assertTrue(rule.ladder)
+                self.assertTrue(all(isinstance(step, timedelta) for step in rule.ladder))
+                if rule.policy_switch:
+                    self.assertIsInstance(getattr(defaults, rule.policy_switch), bool)
+        self.assertEqual(tuple(RiskBan.RULE_CHOICES), risk_rules.RULE_CHOICES)
+
+    def test_unknown_scope_is_not_blocked(self):
+        request = _req("/version/")
+        with self.assertLogs("accounts.risk", level="WARNING"):
+            self.assertFalse(risk.should_block(request, {"scope": "nope", "rule": "r1_scan"}))
+
+    def test_unknown_rule_does_not_raise(self):
+        with self.assertLogs("accounts.risk", level="ERROR"):
+            self.assertIsNone(risk.create_ban(IP + "/32", "r9_nope"))
+
+    def test_new_rule_works_from_registry_only(self):
+        from .risk_rules import BAN_RULES, SCOPE_ALL, BanRule
+
+        new_rule = BanRule("r9_test", "测试规则", SCOPE_ALL, (timedelta(minutes=5),))
+        with patch.dict(BAN_RULES, {"r9_test": new_rule}):
+            ban = risk.create_ban(IP + "/32", "r9_test")
+            self.assertIsNotNone(ban)
+            ban.refresh_from_db()
+            self.assertEqual(ban.status, RiskBan.STATUS_ACTIVE)
+            self.assertEqual(ban.scope, "all")
+            self.assertGreaterEqual(ban.expires_at - ban.created_at, timedelta(minutes=4, seconds=59))
+            self.assertTrue(risk.should_block(_req("/version/"), risk.active_ban(_req("/version/"))))
+        # 出表后 create_ban 不再认这条规则（记日志、返回 None，不抛）
+        with self.assertLogs("accounts.risk", level="ERROR"):
+            self.assertIsNone(risk.create_ban(IP2 + "/32", "r9_test"))
+
+    def test_handler_failure_is_isolated(self):
+        def boom(ctx):
+            raise RuntimeError("boom")
+
+        with patch.object(risk, "RESPONSE_HANDLERS", (boom, risk._rule_r1_scan)):
+            request = _req("/.env")
+            for _ in range(risk.SCAN_THRESHOLD):
+                with self.assertLogs("accounts.risk", level="ERROR"):
+                    risk.note_response(request, 404)
+        self.assertTrue(RiskBan.objects.filter(prefix=IP + "/32", rule=RiskBan.RULE_SCAN).exists())
