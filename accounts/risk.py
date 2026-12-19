@@ -72,6 +72,10 @@ LOGIN_WINDOW = 900
 LOGIN_FAIL_THRESHOLD = 10
 LOGIN_USERNAME_THRESHOLD = 5
 
+#: R6：设备令牌 UA 家族不符（先吊销令牌）；同 IP 窗口内多枚令牌触发就封 IP
+UA_MISMATCH_WINDOW = 3600
+UA_MISMATCH_THRESHOLD = 5
+
 #: 阶梯时长从 ``risk_rules.BAN_RULES[name].ladder`` 取；这里保留一份只读派生供
 #: 排查/文档引用（历史名字，别往里写）。
 BAN_LADDER: dict[str, tuple[timedelta, ...]] = {
@@ -176,6 +180,14 @@ def _get(key: str, default=None):
         return cache.get(key, default)
     except Exception:  # pragma: no cover
         return default
+
+
+def _once(key: str, ttl: int) -> bool:
+    """缓存原子置位：该 key 第一次出现返回 True（「每个令牌只计一次」用）。"""
+    try:
+        return bool(cache.add(key, 1, timeout=ttl))
+    except Exception:  # pragma: no cover - 缓存故障按「已计过」处理
+        return False
 
 
 def note_stat(name: str, delta: int = 1) -> None:
@@ -384,11 +396,53 @@ def _flag_ip_hop(ctx: DeviceFlagContext) -> None:
         logger.exception("device token ip_hop 落库失败 token=%s", ctx.token_id)
 
 
+def _flag_ua_mismatch(ctx: DeviceFlagContext) -> None:
+    """R6：同令牌 UA 家族不符 → **吊销该令牌**；同 IP 多次触发 → 封 IP。
+
+    * 吊销：缓存镜像 ``mark_revoked`` + 台账 ``revoked_at`` / ``risk_flags``。
+    * 计数：**每个令牌只在第一次被吊销时给 IP 计 1 次**（``rk:uari:`` 一次性键）。
+      否则吊销后客户端不会自动换令牌，同一个令牌下面每个请求都再触发一次，
+      几秒就能把阈值刷满（被浏览器升级误伤的恰恰会是这条路）。
+    * 够阈值（同 IP 60 分钟内 ``UA_MISMATCH_THRESHOLD`` 枚令牌）→ 封该 IP。
+    """
+    note_stat("flag_ua_mismatch")
+    if not (enforce() and ctx.token_id):
+        return
+    from .device_token import mark_revoked
+
+    mark_revoked(ctx.token_id)
+    try:
+        from .models import DeviceToken
+
+        DeviceToken.objects.filter(token_id=ctx.token_id, revoked_at__isnull=True).update(
+            revoked_at=timezone.now(), risk_flags={"ua_mismatch": True},
+        )
+    except Exception:  # pragma: no cover - 台账缺失不影响主流程
+        logger.exception("device token ua_mismatch 落库失败 token=%s", ctx.token_id)
+
+    if not _once(f"rk:uari:{ctx.token_id}", UA_MISMATCH_WINDOW * 2):
+        return
+    ip = get_client_ip(ctx.request) or ""
+    prefix = ip_prefix(ip)
+    if not prefix:
+        return
+    hits = _incr(f"rk:ua:{prefix}:{_bucket(UA_MISMATCH_WINDOW)}", UA_MISMATCH_WINDOW * 2)
+    if hits >= UA_MISMATCH_THRESHOLD:
+        create_ban(
+            prefix, "r6_ua_mismatch",
+            scope="all",
+            evidence={
+                "tokens": hits, "window_seconds": UA_MISMATCH_WINDOW, "ip": ip,
+            },
+        )
+
+
 #: 设备信号 → 处置。加一种信号：在 device_token.assess_request 产 flag，
 #: 然后在这里登记一个 handler（key = flag 名）。
 DEVICE_FLAG_HANDLERS: dict[str, Callable[[DeviceFlagContext], None]] = {
     "new_token_burst": _flag_new_token_burst,
     "ip_hop": _flag_ip_hop,
+    "ua_mismatch": _flag_ua_mismatch,
 }
 
 
