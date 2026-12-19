@@ -13,7 +13,7 @@
 | **发布审核** | `Review` | 一条正交的通用审核轴，门控新闻 / 活动 / 教程的**公开展示** | `pending` → `approved` / `rejected`；`approved` → `removed`（可再 `approve`） |
 | **意见反馈** | `Feedback` | 无对象投递箱：建议 / 投诉 / 其他 | `pending` → `closed` |
 | **举报案** | `ReportCase` + `ReportFiling` | 有对象的调查票：新闻 / 活动 / 教程 / 评论 / 用户 | `open` → `dismissed` / `upheld` |
-| **身份审核** | `Verification`（manual 通道） | 人工审批通道的证明材料审核（既有桌，仍独立） | `pending` → `approved` / `rejected`；另有账号停用 |
+| **身份审核** | `Verification`（manual 通道） | 实名认证通道的证明材料审核（既有桌，仍独立） | `pending` → `approved` / `rejected`；另有账号停用 |
 | **密码重置** | `PasswordResetRequest` | 忘记密码的线下复核：核对身份证明 → 批准重置 / 驳回 | `pending` → `approved` / `rejected` |
 | **明信片复核** | `PostcardPhoto`（`events` 形态模块） | AI 判不匹配 / 转人工的明信片照片复核与签收入口 | `pending` / `ai_failed` / `manual_pending` → `manual_passed` / `manual_failed` |
 
@@ -80,10 +80,10 @@
 
 ### 4. 身份审核（身份桌）
 
-**人工审批通道**的身份证明审核（`accounts.identity_review`）。一用户一行（其 manual `Verification`），队列端点 `/auth/identity-reviews/`，前端在 `/reviews` 的「身份」桌。
+**实名认证通道**的身份证明审核（`accounts.identity_review`）。一用户一行（其 manual `Verification`），队列端点 `/auth/identity-reviews/`，前端在 `/reviews` 的「身份」桌。
 
 - 桌面展示真实姓名、身份（教师身份带所属部门，如「教师 · 德育处」）、证明材料图（可点开大图；图下标注每张的上传时间），三个动作：
-  - **通过**：manual 通道置 `approved` + `verified_at` / `verified_by`，并发邮件；
+  - **通过**：manual 通道置 `approved` + `verified_at` / `verified_by`，并发邮件；通过后本人侧实名资料（姓名 / 身份 / 校牌号）锁定只读（管理员后台更正入口保留）；
   - **驳回**：manual 通道置 `rejected`，邮件提示可在面板重交（驳回 ≠ 停用，账号仍可登录、可重交证明）；
   - **停用账号**：`is_active=False` 并**立即吊销既有会话**（删 Session 行 + 写 `UserSession.revoked_at` / `revoked_reason=security`），发邮件通知。
 - 站点策略 `verification_enabled` 关闭时，通过 / 驳回返回 403「认证通道已关闭」（停用不受影响）；已通过者仍算已认证。

@@ -4,7 +4,7 @@
 
 ## 是什么
 
-给不支持现代 JS / CSS 的浏览器留一个**只读**入口：首页、关于、新闻、活动、教程、更新日志。目标浏览器分档：现代浏览器观感优先；**IE8 是旧浏览器的设计基线**（CSS 2.1、媒体查询不可用）；**IE6 是实际验收下限**——2026-12 起按 XP/IE6 真机截图逐页修到可读，不再是「象征性兼容」。2026-12 中再向下补了一层 **IE 5.01（Win2000 真机）**：`base.html` 用 `<!--[if lt IE 6]>` 条件注释加 IE5 专属 CSS（IE5 不认 `zoom`、不画无固定宽度的 inline-block、不支持 `margin:0 auto` 居中），只作用于 IE6 以下，不改 IE6+ 与现代浏览器的渲染。**IE 1–4 另有一层「复古前端」`/legacy-retro/`**（表格布局、独立样式）：访问 `/legacy/...` 会被 302 到 `/legacy-retro/...`，见下文「IE1–4 与复古前端」。
+给不支持现代 JS / CSS 的浏览器留一个**只读**入口：首页、关于、新闻、活动、教程、更新日志。目标浏览器分档：现代浏览器观感优先；**IE8 是旧浏览器的设计基线**（CSS 2.1、媒体查询不可用）；**IE6 是实际验收下限**——2026-12 起按 XP/IE6 真机截图逐页修到可读，不再是「象征性兼容」。2026-12 中再向下补了一层 **IE 5.01（Win2000 真机）**：`base.html` 用 `<!--[if lt IE 6]>` 条件注释加 IE5 专属 CSS（IE5 不认 `zoom`、不画无固定宽度的 inline-block、不支持 `margin:0 auto` 居中），只作用于 IE6 以下，不改 IE6+ 与现代浏览器的渲染。**IE 1–4 另有一层「复古前端」`/legacy-retro/`**（表格布局、独立样式）：访问 `/legacy/...` 会被 302 到 `/legacy-retro/...`，见下文「IE1–4 与复古前端」；其中 IE1–2 只做象征式兼容（与 IE3 同一套 GBK 输出）。
 
 - 主站 SPA 在旧浏览器上会落到「请更换浏览器」提示页，提示下方新增「仍然进入精简版（只读，排版从简）」链接（`frontend/template.html`）；也可以直接访问 `/legacy/`。
 - **双入口（2026-12）**：HTTPS 保留给现代浏览器；IE6/7 走明文 HTTP——生产 `http://8.153.145.175/legacy/`。test 环境 HTTPS 为 52603（复用生产 IP 证书），明文 52604 供 IE6 手工直连（也是明文页脚上「测试环境」的落点）。**页脚按当前页面协议切换入口**：HTTPS 页给 `https://…:52603/legacy/`，明文页给 `http://…:52604/legacy/`（`LEGACY_HTTP_TEST_URL` 可覆盖）。生产 IP 带 HSTS，现代浏览器会把 `http://…:52604` 升级成 `https://…:52604`，而该 vhost 只监听明文 → 400；但能进入明文页的 IE6/7 不认 HSTS，明文入口对它们有效。HTTP 只给只读页，不是整站明文；nginx、HSTS 与防火墙细节见仓库 [`deploy/legacy-http.md`](https://github.com/nhyzcms/club-management-website/blob/main/deploy/legacy-http.md)。
@@ -46,8 +46,8 @@
 
 - **导流**：`LegacyOldBrowserRedirectMiddleware`（`legacy/middleware.py`，挂在 `MIDDLEWARE` 最前段、安全中间件之前）匹配 UA 里的 `MSIE 1.`–`MSIE 4.`；命中且路径是 `/legacy` 或 `/legacy/**` 时 302 到 `/legacy-retro` 的对应子路径（保留查询串），并 `patch_vary_headers(..., "User-Agent")`。IE5/5.5/6/7/8 与现代浏览器保持 `/legacy/` 原样输出。
 - **旧预览地址**：`/legacy-new` 及 `/legacy-new/...` 由 `config/urls.py:legacy_new_redirect` 301 到 `/legacy-retro/...`（保留子路径与查询串）；裸 `/legacy-retro` 301 到 `/legacy-retro/`。
-- **渲染**：复古前端沿用同一批视图（`legacy/retro_urls.py` 给视图挂 `request.legacy_retro = True`，`_render` 据此切到 `legacy_retro/` 模板并选 `legacy-retro.css`）。页面用表格布局；**IE3 输出 GBK 字节**（`Content-Type: text/html; charset=gb2312`，`meta` 同声明；GBK 是 GB2312 超集）、**IE4 为 UTF-8**。IE3 还会把页面类名去连字符、换单类名、把数字字符引用归一成命名实体，正文 PNG/BMP/TIFF 走 JPEG 兜底。
-- **`/legacy/` 的 IE3/IE4 降级分支只作兜底**：`views._is_ie3()` / `_is_ie4()` 仍保留（直接命中 `/legacy/` 且没被中间件转走时使用）：IE4 走单类名 HTML + `legacy-ie4.css`（去掉 `<img>` 的 `height` 属性）；IE3 走 GBK + 单类无连字符 HTML + `legacy-ie3.css`（由 `_tools/mk_ie3_css.py` 从 `legacy-ie4.css` 生成，改 IE4 CSS 后要重新生成）。IE3 不解析 `<style>`、`border`、宽高属性，布局用表格属性与外部 CSS 文本属性。
+- **渲染**：复古前端沿用同一批视图（`legacy/retro_urls.py` 给视图挂 `request.legacy_retro = True`，`_render` 据此切到 `legacy_retro/` 模板并选 `legacy-retro.css`）。页面用表格布局；**IE1–3 输出 GBK 字节**（`Content-Type: text/html; charset=gb2312`，`meta` 同声明；GBK 是 GB2312 超集）、**IE4 为 UTF-8**。IE1–3 还会把页面类名去连字符、换单类名、把数字字符引用归一成命名实体，正文 PNG/BMP/TIFF 走 JPEG 兜底。
+- **`/legacy/` 的 IE1–4 降级分支只作兜底**：`views._is_ie3()`（匹配 `MSIE 1.`–`MSIE 3.`）/ `_is_ie4()` 仍保留（直接命中 `/legacy/` 且没被中间件转走时使用）：IE4 走单类名 HTML + `legacy-ie4.css`（去掉 `<img>` 的 `height` 属性）；IE1–3 走 GBK + 单类无连字符 HTML + `legacy-ie3.css`（由 `_tools/mk_ie3_css.py` 从 `legacy-ie4.css` 生成，改 IE4 CSS 后要重新生成）。IE1–3 不解析 `<style>`、`border`、宽高属性，布局用表格属性与外部 CSS 文本属性。
 - **缓存**：`_render` 对所有 legacy / retro 响应都设 `Vary: User-Agent`（三套字节 + 内容按 UA 分键），绝不设 `Vary: Cookie`；测试 `HeaderTest.test_ie_user_agent_gets_same_document` 同时守着「IE6/IE8 与现代拿到同一份字节」。
 - **nginx**：生产 443 / 生产 80 / 测试 52604 都必须显式代理 `/legacy-retro/` 与 `/legacy-new`，否则会落到 `location / { return 404; }` 或 SPA 兜底；片段与自检命令见仓库 [`deploy/legacy-http.md`](https://github.com/nhyzcms/club-management-website/blob/main/deploy/legacy-http.md)。
 
@@ -65,7 +65,7 @@
 
 ## IE8 兼容性基线
 
-- 服务端**不按 UA 分流**：IE8 与现代浏览器拿到同一份字节（只有 IE3 / IE4 走降级分支，IE1–4 还会被 302 到 `/legacy-retro/`）；兼容靠「CSS 2.1 + 未知元素降级」，不用 polyfill。
+- 服务端**不按 UA 分流**：IE8 与现代浏览器拿到同一份字节（只有 IE1–4 走降级分支（IE1–3 共用 IE3 分支、IE4 独立），且 IE1–4 还会被 302 到 `/legacy-retro/`）；兼容靠「CSS 2.1 + 未知元素降级」，不用 polyfill。
 - 媒体查询只写在 `legacy.css` 末尾，且必须带 `only`（`@media only screen and (...)`）——IE8 不认识媒体查询，会把整块丢弃，桌面渲染因此不受影响。
 - 列表末项用 `.last` 兜底类，且**不能与 `:last-child` 写在同一个选择器列表**：IE8 遇到不认识的选择器会丢弃整条规则，兜底类会一起失效（`legacy.css` 里已拆成两条）。
 - `<picture>` 只是渐进增强：图片的兜底必须永远写在 `<img src>` 上（IE8 把 `picture` / `source` 当未知元素、忽略 `srcset`）。

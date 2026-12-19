@@ -115,13 +115,14 @@ uv run python manage.py check                           # 项目配置自检
 
 测试期有两项专门的提速设置（仅 `TESTING=True` 生效，零生产影响）：密码哈希切 MD5、邮件走内存后端。详见 [配置参考 §2.8](configuration.md)。
 
-浏览器 E2E（Playwright，chromium）是「真实浏览器里的整栈冒烟」，现已覆盖前端全部模块与关键路由：登录 / 注册与社员认领 / 安全验证 / 账号有效期 / 新闻（含封面上传、编辑器插图）/ 活动（含发起时设计问卷）/ 明信片互寄 / 考试看板 / 问卷 / 审核台 / 消息 / 反馈 / 个人中心 / 移动版 / 未知路由重定向等。
+浏览器 E2E（Playwright，chromium · firefox · webkit 三内核）是「真实浏览器里的整栈冒烟」，现已覆盖前端全部模块与关键路由：登录 / 注册与社员认领 / 安全验证 / 账号有效期 / 新闻（含封面上传、编辑器插图）/ 活动（含发起时设计问卷）/ 明信片互寄 / 考试看板 / 问卷 / 审核台 / 消息 / 反馈 / 个人中心 / 移动版 / 未知路由重定向等。
 
 ```bash
 cd frontend
 npm run build                                    # 首次需要：Django 直接托管 frontend/dist
-npx playwright install chromium --with-deps      # 首次需要：安装浏览器（国内网络可加 PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright 走镜像）
-npx playwright test                              # 自动：独立库 run/e2e.sqlite3 → migrate → seed_e2e → 起服务（:8010）→ 跑用例
+npx playwright install chromium firefox webkit --with-deps   # 首次需要：三个内核（国内网络可加 PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright 走镜像）
+npx playwright test --project=chromium                       # 本地快跑（自动：独立库 run/e2e.sqlite3 → migrate → seed_e2e → 起服务（:8010）→ 跑用例）
+npx playwright test                                          # 全量三内核（chromium / firefox / webkit，共用一次 webServer）
 ```
 
 测试数据由 `uv run python manage.py seed_e2e` 生成（幂等；账号 `e2e_info`（管理权限）、`e2e_plain`（普通），密码 `e2e-pass-123`）。失败产物在 `frontend/playwright-report/`（`npx playwright show-report` 查看，含 trace 回放）。
@@ -142,7 +143,7 @@ CI 配置见 `.github/workflows/`：`ci.yml`（测试）、`image.yml`（镜像�
 | `backend` | push main / develop、任意 PR | `astral-sh/setup-uv`（python 3.14）→ `uv sync --frozen` → `uv run python manage.py test` |
 | `frontend` | 同上 | Node 22 → `npm ci && npm run build`（工作目录 `frontend`）→ 断言 `frontend/dist/surveyjs/survey.core.min.js` 存在 → 上传 `frontend-dist` artifact（保留 1 天） |
 | `frontend-test` | 同上 | Node 22 → `npm ci` → `npm test`（Vitest 单元 / 组件测试，工作目录 `frontend`） |
-| `e2e` | 见下 | 复用 `frontend-dist` artifact + `uv sync` → 安装 chromium → `npx playwright test`（自动起独立库与服务）；上传 `playwright-report`（含 trace 回放，保留 7 天） |
+| `e2e` | 见下 | 复用 `frontend-dist` artifact + `uv sync` → 安装 chromium / firefox / webkit → 按 `--project` 逐个 `npx playwright test --project=<name>`（每个内核独立起库与服务、互不污染；三内核约 12–15 分钟）；上传 `playwright-report`（含 trace 回放，保留 7 天） |
 | `release` | push 到 `main` | 打包 `club-<sha>.tar.gz` + `.sha256`；仅当该提交带 `v*` tag 时作为资产挂到对应 Release（每个版本一份），否则只留 90 天 workflow artifact |
 
 `e2e` 的闸门在 **step 层**（job 总会启动并报 success，避免必需检查停在 skipped）：**只有 PR→`main` 与 push `main` 真跑**。其余（PR→`develop`、push `develop`、`ci:full` 标签）一律 no-op（约 8 秒仍报 success）——develop 的集成验证交给预演环境（`test-env.yml`），不再每次推 develop 都烧一遍浏览器全量。**必需检查 + 条件闸门 = 假保护**：改闸门后先列清「哪些 PR 目标 / 分支会落到 else」，再对照 ruleset 的必需检查清单，差额就是空闸门。
@@ -160,7 +161,7 @@ cd frontend && npm test                                   # frontend-test job
 cd frontend && npx playwright test                        # e2e job（需已装浏览器与前端产物，见上）
 ```
 
-前端单元测试用 Vitest（`src/**/__tests__/*.test.ts(x)`，`cd frontend && npm test`）；浏览器 E2E 用 Playwright（`frontend/e2e/`，chromium，CI job `e2e`）；自动质量关口另有构建断言脚本（`assert-live2d-dist.js` / `assert-surveyjs-dist.js`）与 TypeScript 编译，页面质量仍依赖人工验收。
+前端单元测试用 Vitest（`src/**/__tests__/*.test.ts(x)`，`cd frontend && npm test`）；浏览器 E2E 用 Playwright（`frontend/e2e/`，chromium · firefox · webkit 三内核，CI job `e2e`）；自动质量关口另有构建断言脚本（`assert-live2d-dist.js` / `assert-surveyjs-dist.js`）与 TypeScript 编译，页面质量仍依赖人工验收。
 
 ## 常用命令速查
 

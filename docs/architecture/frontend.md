@@ -104,7 +104,7 @@ frontend/
 - **作用域**：所有业务内容挂在 `.cs` 之下（reset 也以 `.cs` 为前缀，避免污染 Django admin 等外站页面）；body 级样式与 `:focus-visible` 焦点环在文件顶部单独声明。
 - **token**：颜色（`--brand-*`、`--ink-*`、`--bg/--fg`、状态色）、圆角、阴影、动效（`--ease`、`--dur-*`）等均为 CSS 变量；图表/画布类库颜色也回读 token（如 `TaskGantt` 用 `getComputedStyle` 读 `--brand-600`/`--warning` 生成甘特条配色），保证不脱离主题。
 - **状态类**：`AppShell` 在 body 上切换 `is-authed`，cobalt 的 `.act-guest` / `.act-user` 由此控制登录前后两套界面显隐；考试看板另有 `exam-board-*` 系列类名（`examBoard/prefs.ts` 同步切换）。
-- **字体**：Sora + Noto Sans SC，Google Fonts `@import` 引入，中文正文 15px / line-height 1.6。
+- **字体**：Sora 自托管（`src/styles/fonts/` 两个 woff2 变量字体，`@font-face` + webpack `asset/resource` 发射；不再 `@import` Google Fonts——国内不可达且 `@import` 阻塞渲染），中文走系统字体（PingFang / 雅黑 / Noto），正文 15px / line-height 1.6。
 - **域样式**：各域 CSS 与页面就近 import；移动版共享 `mobile.css` 并以 `m-` 前缀隔离。
 - **写入习惯**：新域样式尽量用 `var(--token, 兜底值)` 写法（token 改名时不会整块“无样式”，深色模式下也不会突然不可读）。
 - **深色模式**：全局主题系统（`theme.ts`）支持浅色 / 深色 / 跟随系统三态，偏好按设备存 localStorage（`cobalt:theme`）；解析结果写入 `<html data-theme>` 并同步 `color-scheme` 与页面 `<meta name="theme-color">`（地址栏配色），同时镜像到 Django admin 约定的 `theme` 键（`auto/light/dark`），使后台自动跟随。切换入口为顶栏 `ThemeToggle`（`AppShell`）；`template.html` 内联脚本在首屏前预应用主题、避免闪白；深色配色在 `styles/theme-dark.css`（覆盖 cobalt token）。**页面基底为纯黑 `#000`（2026-11，OLED 省电）**，卡片与表单靠 `--bg-soft` / `--surface-2` 保持层次；`<html>` 也设纯黑背景，避免移动端 overscroll / 地址栏上方露白。App 壳内（`device.ts::isAppShell`）无存储偏好时默认「跟随系统」，并对旧版壳存下的「浅色」做一次性迁移；该逻辑在 `template.html` 与 `theme.ts` 各有一份，改动需两处同步。
@@ -372,7 +372,7 @@ Django admin 用 iframe 内嵌 SPA 页面（如审核对象预览 `/#/news/5?emb
 - **富文本**：Tiptap 3 编辑器（`RichTextEditor.tsx`），自定义原子节点 `rte/VideoNode.ts`（本地上传视频）与 `rte/IframeNode.ts`（仅 https iframe 嵌入，sandbox 属性与后端 `common/rich_text.py` 保持一致）；`utils/iframeEmbed.ts` 解析用户粘贴的 embed HTML（仅取首个 iframe 的 src/title，安全边界仍在服务端 sanitize）。工具栏扩展高亮 / 文字颜色 / 对齐 / 上下标 / 字数统计与选区气泡菜单、空行浮动菜单；新闻编辑页（`NewsFormPage`）为文档式布局，编辑内容自动保存至服务端草稿区（已发布稿存独立草稿表 `NewsDraft`、模型上保留 `draft_*` 只读属性，未发布稿直写正文；读写弃均须 `news.manage_news`），详情页提供「编辑 / 继续编辑」入口。
 - **文档处理**：`DocxPreview`（docx-preview 保真渲染 Word 原件）与 mammoth（Word 导入转富文本）；全站弹窗公告的 PDF 原件用内置 **pdf.js**（`vendor/pdfjs/`：解析器 + worker + CJK CMap，构建时直拷到 `/static/pdfjs/`，不进 bundle——`PdfPreview` 按页懒渲染，页数封顶）。
 - **条码解码（`barcode-detector`）**：`MemberLookupPage`（`/#/v`）的摄像头扫码按需动态加载 `barcode-detector`（zxing wasm 兜底；iOS 没有原生 `BarcodeDetector`），只解 Code128。wasm 文件来自其依赖 `zxing-wasm`，由 webpack 的 `asset/resource` 规则发射成带 contenthash 的静态资源，运行时用 `prepareZXingModule({ overrides: { locateFile } })` 指回自托管副本——默认实现会去 jsdelivr 取 wasm，国内基本取不到；wasm 约 950KB，只在点「扫码」时下载，不进首屏。取流与解码流程统一在 `hooks/useBarcodeScan` + `utils/barcodeCamera.ts`（明信片登记 / 签收与 `/#/v` 共用）：请求高分辨率并按设备能力开连续对焦 / 曝光、取景按视频真实宽高比完整显示（不裁切）、全画面解不出时只把中心 60% 裁切放大交给解码器重试，另支持轻点画面手动对焦。
-- **其他**：`frappe-gantt`（任务甘特，`TaskGantt`，配色映射 cobalt token）；`tus-js-client`（超过同步上限的大文件走 tus 可续传上传，端点 `/uploads/files/`，完成后后端自动挂为统一附件）；字体 Sora / Noto Sans SC 由 `cobalt.css` 以 Google Fonts `@import` 引入。
+- **其他**：`frappe-gantt`（任务甘特，`TaskGantt`，配色映射 cobalt token）；`tus-js-client`（超过同步上限的大文件走 tus 可续传上传，端点 `/uploads/files/`，完成后后端自动挂为统一附件）；Sora 字体由 `cobalt.css` 以 `@font-face` 自托管引入（woff2，`asset/resource`），中文走系统字体。
 
 ## 开发惯例
 
@@ -391,7 +391,7 @@ Django admin 用 iframe 内嵌 SPA 页面（如审核对象预览 `/#/news/5?emb
 
 ## 已知边界
 
-- 前端测试：单元 / 组件测试用 Vitest + React Testing Library（测试文件在 `src/**/__tests__/*.test.ts(x)`，`cd frontend && npm test`）；浏览器 E2E 用 Playwright（chromium，用例在 `frontend/e2e/`，`cd frontend && npx playwright test` 自动起独立测试库与服务）。E2E 登录态 setup 按可访问名「打开用户菜单」断言顶栏用户菜单触发器——修改 `UserMenu.tsx` 的 `aria-label` 时需同步 `e2e/auth.setup.ts` 与 `e2e/login.spec.ts`；自动化关口另有构建断言脚本（`assert-*-dist.js`）与 TypeScript 编译；页面质量仍依赖逐页预览与人工验收。
+- 前端测试：单元 / 组件测试用 Vitest + React Testing Library（测试文件在 `src/**/__tests__/*.test.ts(x)`，`cd frontend && npm test`）；浏览器 E2E 用 Playwright（chromium · firefox · webkit 三内核，配置里三个 project，用例在 `frontend/e2e/`，`cd frontend && npx playwright test` 自动起独立测试库与服务；本地快跑加 `--project=chromium`）。E2E 登录态 setup 按可访问名「打开用户菜单」断言顶栏用户菜单触发器——修改 `UserMenu.tsx` 的 `aria-label` 时需同步 `e2e/auth.setup.ts` 与 `e2e/login.spec.ts`；自动化关口另有构建断言脚本（`assert-*-dist.js`）与 TypeScript 编译；页面质量仍依赖逐页预览与人工验收。
 - `user.permissions` 与 `available_actions` 等能力投影是 **UI 预判**，不是安全边界：任何被隐藏的操作在后端仍会做权限校验（403 已由类型化错误统一接住）。
 - **全景浏览页依赖自托管渲染器**：Marzipano 走 `/static/panorama/marzipano.js`（非 npm 包），故「静态资源缺失 / 改名」会让全景页报「全景渲染器加载失败」；两者必须同步变更（见「静态资源与第三方库」）。全景层级图走 `/media/panorama/...`，开发态由 `devServer.proxy` 的 `/media` 代理覆盖。
 - 移动版是独立布局站点：`/m` 页面与桌面页面**不共享**同一组件实现（共享的只有 `api/`、`types/`、`utils/`），桌面端的改动不会自动出现在手机版，反之亦然。

@@ -55,11 +55,13 @@
 | GET | `/events/song/admin/submissions/` | `manage_songrequest` | 投稿检索（状态 / 年级 / 班级 / 关键词 + 分页） |
 | POST | `/events/song/admin/submissions/{pk}/ai-retry/` | `review_songrequest` 或 `manage_songrequest` | 重跑 AI 初审 |
 | POST | `/events/song/admin/submissions/{pk}/restore/` | `manage_songrequest` | 恢复学生已撤回的投稿 |
-| POST | `/events/song/admin/students/{pk}/profile/` | `manage_songrequest` | 更正点歌档案姓名 / 年级 / 班级，可解锁重登记（不改账户实名） |
+| POST | `/events/song/admin/students/{pk}/profile/` | `manage_songrequest` | 更正点歌档案姓名 / 年级 / 班级（姓名同步写穿账户实名），可解锁重登记 |
 | POST | `/events/song/admin/students/{pk}/refund/` | `manage_songrequest` | 退还 1 次提交次数 |
 | GET | `/events/song/admin/audit/` | `manage_songrequest` | 审计日志（按动作筛选 + 分页） |
 | GET | `/events/song/admin/export/submissions.xlsx` | `manage_songrequest` | 导出投稿 Excel（受当前筛选条件影响） |
 | GET | `/events/song/admin/export/schedule.xlsx` | `manage_songrequest` | 导出某一周排期 Excel（默认最近一周） |
+| POST | `/events/song/admin/next-week/generate/` | `manage_songrequest` | 提前生成下周排期（须本周跑操日结束） |
+| GET | `/events/song/admin/export/next-week.xlsx` | `manage_songrequest` | 导出次周准备歌单（需先提前生成） |
 | GET | `/events/song/broadcast/today/` | `broadcast_songrequest` 或 `manage_songrequest` | 广播台今日曲目 |
 | POST | `/events/song/broadcast/draws/{draw_id}/` | 同上 | 标记已播放 / 链接失效 |
 | POST | `/events/song/broadcast/draws/{draw_id}/undo/{action}/` | 同上 | 撤销误操作：`action` = `played` / `invalid` |
@@ -219,11 +221,11 @@
 
 ### AI 配置 `GET / PUT /events/song/admin/ai/`
 
-全局单例；`GET` 只回配置与 `api_key_set`，**`api_key` 永不回显**。`PUT` 字段：`enabled` / `base_url` / `api_key`（留空 = 保持原值）/ `model` / `extra_headers`（字符串键值对）/ `timeout_seconds`（5–120）/ `temperature`（0–2，步进 0.1）/ `prompt_prefix`（≤4000 字）。管理页的模型 ID **从服务商 `/models` 列表下拉选择**（打开页面用已保存的连接参数自动拉一次；列表拉取失败才显示手填入口，保存时不允许空模型）；`enabled` 关闭或缺少 Base URL / 模型时，投稿直接转人工。保存前自动写快照，`POST /events/song/admin/ai/undo/` 撤销上一次保存（快照不保存明文 Key，撤销不会还原 `api_key`）。
+全局单例；`GET` 只回配置与 `api_key_set`，**`api_key` 永不回显**。`GET` 另含联网搜索与 Agent 字段：`search_provider` / `search_provider_label` / `search_api_key_set` / `search_base_url` / `search_max_results` / `agent_max_steps` / `search_ready`。`PUT` 字段：`enabled` / `base_url` / `api_key`（留空 = 保持原值）/ `model` / `extra_headers`（字符串键值对）/ `timeout_seconds`（5–120）/ `temperature`（0–2，步进 0.1）/ `prompt_prefix`（≤4000 字）/ `search_provider`（`bocha` 博查 / `tavily` / `serper` / `searxng`，空 = 不挂载联网搜索）/ `search_api_key`（留空 = 保持原值，写后不可读）/ `search_base_url`（仅 SearXNG 必填）/ `search_max_results`（1–10，默认 5）/ `agent_max_steps`（2–12，默认 6）。管理页的模型 ID **从服务商 `/models` 列表下拉选择**（打开页面用已保存的连接参数自动拉一次；列表拉取失败才显示手填入口，保存时不允许空模型）；`enabled` 关闭或缺少 Base URL / 模型时，投稿直接转人工。AI 审核为 LangGraph agent：可调用 `web_search` / `fetch_page` 查证公开网页（受控抓取 + SSRF 防护），最终必须调用结构化工具 `SongVerdict` 提交判定；每次运行的模型轮数与工具调用轨迹落 `common.AIReviewTrace`（Django 后台「通用 → AI 审核轨迹」只读可查）；后台调度为固定 2 worker + 进程内有界队列（队列满立即转人工）。保存前自动写快照，`POST /events/song/admin/ai/undo/` 撤销上一次保存（快照不保存明文 Key，撤销不会还原 `api_key`）。
 
 ### AI 测试 `POST /events/song/admin/ai/test/` / 模型清单 `POST /events/song/admin/ai/models/`
 
-两者都接受与 `PUT` 同名的**草稿参数**（不落库），用于管理员填完还没保存时先验证：
+两者都接受与 `PUT` 同名的**草稿参数**（含联网搜索与 Agent 轮数；不落库），用于管理员填完还没保存时先验证：
 
 - `test` 返回 `{ok, latency_ms, model, reply}` 或 `{ok: false, error}`（HTTP 200，按 `ok` 展示；不回显 API Key）。限 20 次/时。
 - `models` 代理服务商 `POST {base_url}/models`，只回 `{ok: true, models: ["…"]}` 或 `{ok: false, error}`；不内置写死清单，前端用它填下拉框（拉取失败才允许手填）。限 30 次/时。
@@ -241,6 +243,8 @@
 - `GET /events/song/admin/week/`：`{season, week: {iso_year, iso_week, grade_order}, draws, carry}`。`draws` 是本周抽取，`carry` 是顺延到本周的补抽。
 - `POST /events/song/admin/week/{draw_id}/redraw/`：教师重抽（例如链接失效或人为调整）。重抽补位会排除原曲，不会抽回同一首歌。
 - `POST /events/song/admin/week/{draw_id}/undo-redraw/`：撤销重抽——新曲回待播池、原班 / 原曲恢复；新曲已播放或原曲状态已变化时 400。
+- `POST /events/song/admin/next-week/generate/`：提前生成下一周排期。仅允许在**本周全部跑操日结束后**调用，否则 400「本周还有跑操日没结束：结束后再提前生成下周排期」；下周无跑操日 400。返回 `{iso_year, iso_week, days, count}`；先把本周未处理的已排期结算为顺延，再按轮转规则排满下周每个跑操日；生成后下周的 `ensure_day` 沿用既有结果（不重抽）。写审计 `generate_next_week`。
+- `GET /events/song/admin/export/next-week.xlsx`：导出次周准备歌单（尚未生成下周排期时 400）。列：日期 / 顺序 / 年级 / 班级 / 歌曲 / 演唱者 / 平台 / 链接 / 学生 / 原周次 / 顺延来源 / 当前状态，另附「说明」页（周次 / 导出时间 / 清单版本 / 行数）；记录导出版本（`SongNextWeekExport`），之后清单变化时 `next_week_changed=true` 提示重新导出。写审计 `export_next_week`。
 
 ### `GET /events/song/admin/stats/`
 
@@ -259,7 +263,7 @@
 ### 投稿检索与审计
 
 - `GET /events/song/admin/submissions/`：查询参数 `status` / `grade`（年级键）/ `klass`（班级名）/ `q`（歌名 / 歌手 / 投稿人姓名 / 用户名）/ `page` / `page_size`（10–100，默认 30）。返回 `{season, total, page, page_size, results}`，每条含学生信息与 `metadata` 快照。
-- `GET /events/song/admin/audit/`：查询参数 `action` / `page` / `page_size`（默认 50）。返回 `{season, total, page, page_size, results}`；动作标签覆盖 AI 初审 / 转人工 / 人工通过 / 驳回 / 复核 / 撤销审核 / 撤回 / 恢复撤回 / 播放 / 撤销播放 / 失效 / 撤销失效 / 停跑 / 恢复播放 / 重抽 / 撤销重抽 / 学期启停、中止 / 恢复服务与取消归档 / 公告上传 / 配置保存与撤销 / AI 测试 / 资料更正 / 退还次数 / 两种导出。
+- `GET /events/song/admin/audit/`：查询参数 `action` / `page` / `page_size`（默认 50）。返回 `{season, total, page, page_size, results}`；动作标签覆盖 AI 初审 / 转人工 / 人工通过 / 驳回 / 复核 / 撤销审核 / 撤回 / 恢复撤回 / 播放 / 撤销播放 / 失效 / 撤销失效 / 额度失效退还 / 撤销失效恢复 / 停跑 / 恢复播放 / 重抽 / 撤销重抽 / 提前生成下周排期 / 学期启停、中止 / 恢复服务与取消归档 / 公告上传 / 配置保存与撤销 / AI 测试 / 资料更正 / 退还次数 / 各导出（投稿 / 排期 / 次周）。
 
 ### 管理端兜底（误操作补偿）
 
@@ -267,7 +271,7 @@
 
 | 接口 | 权限 | 行为 |
 |---|---|---|
-| `POST /events/song/admin/students/{pk}/profile/` | `manage_songrequest` | 更正点歌档案姓名 / 年级 / 班级（年级与班级须一起提交，不改账户实名）；`{"unlock": true}` 解锁让本人重新登记 |
+| `POST /events/song/admin/students/{pk}/profile/` | `manage_songrequest` | 更正点歌档案姓名 / 年级 / 班级（年级与班级须一起提交；**姓名同步写穿 `AccountIdentity.real_name`**，年级 / 班级只改点歌档案）；`{"unlock": true}` 解锁让本人重新登记 |
 | `POST /events/song/admin/students/{pk}/refund/` | `manage_songrequest` | 退还 1 次提交次数：学期累计次数 -1；若最近一次提交就在今天，当日次数也 -1（均不低于 0）。学生收到站内通知 |
 | `POST /events/song/admin/submissions/{pk}/restore/` | `manage_songrequest` | 恢复学生已撤回的投稿：回待播池 / 待人工审核，**不恢复原排期**；与「同时 1 首」冲突时 400 |
 
@@ -275,20 +279,23 @@
 
 - `GET /events/song/admin/export/submissions.xlsx`：沿用 `submissions` 的筛选条件；列含提交时间 / 年级 / 班级 / 学生 / 歌名 / 演唱者 / 平台 / 链接 / 状态 / AI 理由 / 审核理由 / 审核人 / 审核时间 / 播放时间 / 元数据核验。
 - `GET /events/song/admin/export/schedule.xlsx`：可带 `?iso_year=&iso_week=`；缺省最近一周。列含周次 / 排期日期 / 年级 / 班级 / 歌曲 / 演唱者 / 平台 / 链接 / 学生 / 状态 / 顺延自 / 备注。
-- 两条都做公式注入防护（危险前缀前置单引号），并写审计（`export_submissions` / `export_schedule`）。导出里的时间（含文件名时间戳）统一用 Asia/Shanghai 本地时区。
+- `GET /events/song/admin/export/next-week.xlsx`：次周准备歌单（见「周计划与重抽」）。
+- 导出都做公式注入防护（危险前缀前置单引号），并写审计（`export_submissions` / `export_schedule` / `export_next_week`）。导出里的时间（含文件名时间戳）统一用 Asia/Shanghai 本地时区。
 
 ## 广播室
 
-- `GET /events/song/broadcast/today/`：`{season, date, running, draws}`；`running=false` 表示今天不是跑操日。
-- `POST /events/song/broadcast/draws/{draw_id}/`：`{"action": "played"}` 标记已播放；`{"action": "invalid", "note": "链接失效"}` 作废本次并换同班下一首。
+- `GET /events/song/broadcast/today/`：`{season, date, running, stopped, draws, no_candidate, next_week_changed}`；`running=false` 表示今天不是跑操日；`no_candidate=true` = 今天已尝试抽取但确实没有可播歌曲（非跑操日 / 停跑 / 未尝试都不置位）；`next_week_changed=true` = 次周准备歌单导出过、且之后清单有变化。
+- `POST /events/song/broadcast/draws/{draw_id}/`：`{"action": "played"}` 标记已播放；`{"action": "invalid", "note": "链接失效"}` 作废本次并换同班下一首，同事务自动退还 1 次提交次数（累计 + 当日；次日才点只返累计），按 `SongQuotaAdjustment` 流水幂等。
 - `POST /events/song/broadcast/draws/{draw_id}/undo/played/`：撤销「已播放」——歌曲回待播、学生成功次数 -1，并发更正通知。
-- `POST /events/song/broadcast/draws/{draw_id}/undo/invalid/`：撤销「链接失效」——补位曲回待播池、原曲恢复已排期。
-- `POST /events/song/broadcast/stop/`：今日停跑，名额顺延（仍记原周）；响应 `{"count": N}`。
+- `POST /events/song/broadcast/draws/{draw_id}/undo/invalid/`：撤销「链接失效」——补位曲回待播池、原曲恢复已排期，并把失效时退还的提交次数反向补回（连续多次失效可逐次撤销）。
+- `POST /events/song/broadcast/stop/`：今日停跑，**只顺延真有歌且未处理的 `scheduled` 排期**（空缺不再跟着顺延），仍记原周；响应 `{"count": N}`。
 - `POST /events/song/broadcast/resume/`：误点停跑后恢复本日播放（删除停跑记录并重新排期）；响应 `{"count": N, "stopped": false}`。
 
 ## 状态机与通知
 
 投稿状态：`ai_pending → ai_rejected / manual_pending → approved / rejected → scheduled → played / invalid / withdrawn`。
+
+- **跨日顺延与无候选**：`ensure_day` 先把更早日期仍为 `scheduled` 的排期改回 `deferred`（`deferred_from` 记原日期），次日优先接上；空班 / 空年级自动让位不占当天；所有可排名额都无候选时记 `SongDayAttempt`（当天不重抽，不再落占当天的 vacant 行）。点歌台各展示位实时读账户实名（仅账户实名为空时回退点歌档案快照）；审计日志与投稿导出的操作人姓名读账户实名、空时回退登录名。
 
 - **AI 技术失败 / 未配置 / 超时一律转人工**，绝不自动打回；AI 打回保留一次人工复核入口。
 - `note` / `review_note` 返回前会过滤失效的瞬时动作备注（撤销类备注、状态已恢复的「今日停跑顺延」、状态不是失效时的「播放当日链接失效」）；`can_undo_review` 按真实前置条件（学期未归档；已通过的不能已有排期 / 顺延 / 已播放记录；已驳回的不能已有新活跃投稿）计算。

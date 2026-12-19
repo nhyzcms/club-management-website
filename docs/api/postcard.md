@@ -295,7 +295,7 @@
 
 - `POST admin/publish/`：仅 `draft` 可发布；`start_at` 在未来 → `scheduled`，否则 → `active`。
 - `POST admin/archive/`：把当前活动置 `archived`（数据保留、可查）；已归档 400。
-- `POST admin/new-season/`：归档当前活动（若未归档）+ 新建草稿活动（标题 `明信片互寄 <年份>`，`start_at=now+7d`、`end_at=now+37d`），复制上一届的年级与寄达校清单；**AI 配置为全局单例，新一届自动继承上一年度的参数，但 `api_key` 会清空**（需管理员重新填写；审计 `new_season` 记录 `api_key_cleared`）。响应 `{event_id, previous_event, status}`（201）。
+- `POST admin/new-season/`：归档当前活动（若未归档）+ 新建草稿活动（标题 `明信片互寄 <年份>`，`start_at=now+7d`、`end_at=now+37d`），复制上一届的年级与寄达校清单；**AI 配置为全局单例，新一届自动继承上一年度的参数，但 `api_key` 与 `search_api_key` 都会清空**（需管理员重新填写；审计 `new_season` 记录 `api_key_cleared` / `search_api_key_cleared`）。响应 `{event_id, previous_event, status}`（201）。
 
 ### 条码
 
@@ -346,17 +346,17 @@
 
 ### AI 审核配置
 
-`GET admin/ai/config/` 只回 `{configured, enabled, ready, base_url, model, extra_headers, timeout_seconds, temperature, ip_blacklist, prompt_prefix, api_key_set}`——**`api_key` 永不回显**。`ready` = 启用 + `base_url` + `model` 齐备（部分兼容服务可免鉴权）。字段 `model` 在界面上叫「模型 ID」。
+`GET admin/ai/config/` 只回 `{configured, enabled, ready, base_url, model, extra_headers, timeout_seconds, temperature, ip_blacklist, prompt_prefix, api_key_set, search_provider, search_provider_label, search_api_key_set, search_base_url, search_max_results, agent_max_steps, search_ready}`——**`api_key` / `search_api_key` 永不回显**。`ready` = 启用 + `base_url` + `model` 齐备（部分兼容服务可免鉴权）。字段 `model` 在界面上叫「模型 ID」。
 
-`PUT admin/ai/config/`：`base_url`（http/https）、`api_key`（留空 = 保持原值）、`model`、`extra_headers`（字符串键值对）、`timeout_seconds`（5–120，默认 20）、`temperature`（0–2，步进 0.1，默认 0；越低越确定）、`ip_blacklist`（动漫形象黑名单，默认 38 条）、`prompt_prefix`（前置提示词，≤4000 字，可多行；空 = 不附加；有默认文案）、`enabled`。`prompt_prefix` 会并入每次请求的首条 system 消息——审图 / 样例解读 / 海报识别 / 测试连接统一生效；审计只记长度（`prompt_prefix_len`），不落正文。**升级迁移 `0008` 会把已存配置的黑名单与前置提示词整体覆盖为新默认值**（旧清单是早期摘录，留旧值等于线上用过期名单）。
+`PUT admin/ai/config/`：`base_url`（http/https）、`api_key`（留空 = 保持原值）、`model`、`extra_headers`（字符串键值对）、`timeout_seconds`（5–120，默认 20）、`temperature`（0–2，步进 0.1，默认 0；越低越确定）、`ip_blacklist`（动漫形象黑名单，默认 38 条）、`prompt_prefix`（前置提示词，≤4000 字，可多行；空 = 不附加；有默认文案）、`enabled`、`search_provider`（`bocha` / `tavily` / `serper` / `searxng`，空 = 不挂载联网搜索）、`search_api_key`（留空 = 保持原值，写后不可读）、`search_base_url`（仅 SearXNG 必填）、`search_max_results`（1–10，默认 5）、`agent_max_steps`（2–12，默认 6）。`prompt_prefix` 会并入每次请求的首条 system 消息——审图 / 样例解读 / 海报识别 / 测试连接统一生效；审计只记长度（`prompt_prefix_len`），不落正文。**升级迁移 `0008` 会把已存配置的黑名单与前置提示词整体覆盖为新默认值**（旧清单是早期摘录，留旧值等于线上用过期名单）。
 
-**草稿参数（不落库）**：下列所有管理端 AI 端点都以 `_admin_ai_cfg` 为唯一取值入口，接受请求体覆盖任一 AI 配置字段（`base_url` / `model` / `api_key` / `extra_headers` / `timeout_seconds` / `temperature` / `prompt_prefix` / `ip_blacklist`），缺省回落到已保存配置，**只在本次请求生效**。管理员「填完没保存」时，读样例 / 导入海报也能用这套参数试跑。
+**草稿参数（不落库）**：下列所有管理端 AI 端点都以 `_admin_ai_cfg` 为唯一取值入口，接受请求体覆盖任一 AI 配置字段（`base_url` / `model` / `api_key` / `extra_headers` / `timeout_seconds` / `temperature` / `prompt_prefix` / `ip_blacklist` / `search_provider` / `search_api_key` / `search_base_url` / `search_max_results` / `agent_max_steps`），缺省回落到已保存配置，**只在本次请求生效**。管理员「填完没保存」时，读样例 / 导入海报也能用这套参数试跑。
 
 `POST admin/ai/test/`：用**当前填写的草稿参数**发一次最小对话请求，返回 `{ok, latency_ms, model, reply}` 或 `{ok: false, error}`（HTTP 200，按 `ok` 展示；不回显密钥）。限 60 次/时。
 
 `POST admin/ai/models/`：代理服务商 `GET {base_url}/models`，可选带本次填写的 `base_url` / `api_key` / `extra_headers` / `timeout_seconds` 覆盖参数（不落库）。只回 `{ok: true, models: ["…"]}` 或 `{ok: false, error}`；响应上限 512 KiB、模型 ID 经白名单校验；服务商无 `/models`（404）时提示手填模型 ID。**不内置写死清单**。限 120 次/时。
 
-审核管线：OpenAI 兼容 `/chat/completions`（urllib 实现，零 SDK），输入用户照片 + 管理员样例 + 规则 + 黑名单；输出严格 JSON（`matched` / `mismatched_items` / `blacklist_hit` / `blacklist_names` / `comment`）。最多 6 次调用机会、指数退避；全败转人工复核。连续 5 个用户失败会邮件告警所有绑定邮箱的管理员。
+审核管线：OpenAI 兼容 `/chat/completions`（经 `common.ai_agent` 的 LangChain `ChatOpenAI` + LangGraph `create_agent`），输入用户照片 + 管理员样例 + 规则 + 黑名单；模型可调用 `web_search` / `fetch_page` 查证公开网页（受控抓取带 SSRF 防护），最终必须调用结构化工具 `PostcardVerdict` 提交判定（`matched` / `mismatched_items` / `blacklist_hit` / `blacklist_names` / `comment` / `sources`，不再解析文本 JSON）。最多 6 次调用机会、指数退避；全败转人工复核。连续 5 个用户失败会邮件告警所有绑定邮箱的管理员。每次运行（成功 / 最终失败）写 `common.AIReviewTrace`（Django 后台「通用 → AI 审核轨迹」只读）；后台调度为固定 2 worker + 有界队列（队列满立即转人工）。
 
 ### 样例与海报导入
 

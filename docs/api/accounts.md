@@ -1,6 +1,6 @@
 # 账号与认证 API
 
-账号体系：注册 / 登录 / 登出 / 会话记录、认证通道（邮箱、人工审批、后台委任）、密码重置、资料与头像、能力投影（`can_*`）、用户检索，以及人工身份审核队列与待办收件箱；2026-10 起新增**账号安全中心**（登录方式 / 设备 / 登录记录 / 滚动密钥 / 恢复代码）与**陌生设备登录挑战**。端点全部由 `accounts/urls.py` 暴露（前缀 `/auth/`，其中 `identity-reviews`、`password-reset-requests` 由 `DefaultRouter` 注册）。
+账号体系：注册 / 登录 / 登出 / 会话记录、认证通道（邮箱、实名认证、后台委任、认证码）、密码重置、资料与头像、能力投影（`can_*`）、用户检索，以及实名认证审核队列与待办收件箱；2026-10 起新增**账号安全中心**（登录方式 / 设备 / 登录记录 / 滚动密钥 / 恢复代码）与**陌生设备登录挑战**。端点全部由 `accounts/urls.py` 暴露（前缀 `/auth/`，其中 `identity-reviews`、`password-reset-requests` 由 `DefaultRouter` 注册）。
 
 > 全局约定（认证 / 错误 / 分页 / CSRF）见 [API 总览](README.md)。相关设计记录：[ADR-0005](../adr/0005-access-control-principle.md)、[ADR-0006](../adr/0006-verification-model.md)、[ADR-0008](../adr/0008-list-pagination.md)、[ADR-0010](../adr/0010-runtime-site-policy.md)、[ADR-0013](../adr/0013-appointment-verification-channel.md)、[ADR-0023](../adr/0023-email-domain-allowlist.md)、[ADR-0025](../adr/0025-member-identity.md)、[ADR-0026](../adr/0026-stepup-verification.md)、[ADR-0028](../adr/0028-multi-device-login.md)、[ADR-0029](../adr/0029-account-security-center.md)
 
@@ -58,7 +58,7 @@
 | GET | `/auth/validity/` | 登录 | — | 账号有效期快照（状态 / 到期时间 / 剩余天数 / 提示键） |
 | POST | `/auth/validity/ack/` | 登录 | — | 标记「账号有效期」弹窗已读（写回快照键） |
 | POST | `/auth/verification/email/bind/` | 登录 | — | 绑定 / 换邮 / 重发邮箱认证 |
-| POST | `/auth/verification/manual/submit/` | 登录 | — | 提交人工通道身份证明（multipart） |
+| POST | `/auth/verification/manual/submit/` | 登录 | — | 提交实名认证材料（multipart） |
 | POST | `/auth/verification/authcode/redeem/` | 登录 | — | 兑换认证码（即时通过） |
 | GET | `/auth/member/` | 登录 | — | 本人社员身份 + 可认领候选（[ADR-0025](../adr/0025-member-identity.md)） |
 | POST | `/auth/member/claim/` | 登录 | — | 自助认领（身份 + 手机号后四位） |
@@ -72,7 +72,7 @@
 | GET/POST | `/auth/stepup/questions/` | 登录 | — | 题库 / 设置与更换安全问题 |
 | GET | `/auth/stepup/events/` | 登录 | — | 本人最近验证记录 |
 | GET | `/auth/identity-proof/{pk}/` | 登录 | 本人或 `accounts.can_review_identity` | 身份证明文件（鉴权下载） |
-| GET | `/auth/identity-reviews/` | 登录 | `accounts.can_review_identity` | 人工身份审核队列 |
+| GET | `/auth/identity-reviews/` | 登录 | `accounts.can_review_identity` | 实名认证审核队列 |
 | GET | `/auth/identity-reviews/{pk}/` | 登录 | `accounts.can_review_identity` | 单条审核记录 |
 | POST | `/auth/identity-reviews/{pk}/approve/` | 登录 | `accounts.can_review_identity` | 通过身份审核 |
 | POST | `/auth/identity-reviews/{pk}/reject/` | 登录 | `accounts.can_review_identity` | 驳回身份审核 |
@@ -222,14 +222,14 @@
   "role": {"label": "用户", "variant": "user"},
   "profile": {"avatar": "/media/avatars/user_7.png", "nickname": "张三", "birthday": "2007-05-01",
     "gender": "M", "bio": "摄影部部长", "real_name": "张三", "real_name_editable": true,
-    "real_name_locked_until": null, "identity": "student", "card_no": "20260101",
+    "real_name_locked_until": null, "real_name_locked_reason": "", "identity": "student", "card_no": "20260101",
     "card_no_editable": false, "card_no_locked_reason": "member", "is_verified": true}
 }
 ```
 
 `avatar` 无头像时为 `null`；`birthday` 未填为 `null`；`gender` 可为 `""` / `M` / `F` / `O`（男 / 女 / 其他）。`profile.is_verified` 为账号总认证态（任一通道 `approved` 且未过期）。`role` 四档：`superadmin` 超级管理员（`is_superuser`）＞ `admin` 管理员（`is_staff`，仅徽章展示）＞ `user` 用户（`is_verified`，后台委任通道计入）＞ `visitor` 访客（匿名或已登录未认证）。
 
-**实名资料字段（2026-11）**：`real_name` / `identity` / `card_no` 只经本人接口返回，**不进入他人主页**序列化。`real_name_editable` 表示本人现在能否自助修改姓名：**每个自然年一次**（按 `Asia/Shanghai` 划年，改后锁定到次年 1 月 1 日）；注册时填的姓名不占当年机会，可改时 `real_name_locked_until` 为 `null`。`card_no` 已绑定名册时取 `MemberIdentity.card_no`，否则取待绑的 `AccountIdentity.pending_card_no`。`card_no_editable` 仅在「校牌号为空 + 身份为在校生 / 毕业生」时为 true（只能从空补录一次）；`card_no_locked_reason` ∈ `""` / `filled`（已登记）/ `member`（已绑定名册，以名册为准）。管理员在后台更正姓名不受自然年限制。**身份（`identity`）自助不可改**：持 `accounts.manage_identity` 的管理员可在 Django 后台「实名资料」更正（仅下位账号、原因必填、通知本人；超管不受层级限制），没有对应 API。
+**实名资料字段（2026-11；2026-12-18 实名认证锁定）**：`real_name` / `identity` / `card_no` 只经本人接口返回，**不进入他人主页**序列化。`real_name_editable` 表示本人现在能否自助修改姓名：**每个自然年一次**（按 `Asia/Shanghai` 划年，改后锁定到次年 1 月 1 日）；注册时填的姓名不占当年机会，可改时 `real_name_locked_until` 为 `null`。**已通过实名认证（`manual` 通道存在 `approved` 记录，含已过期）后本人侧姓名 / 身份 / 校牌号全部只读**：`real_name_editable=false`、`real_name_locked_until=null`、`real_name_locked_reason="verified"`（其余：`""`=可改 / `"yearly"`=本年度已改过）。`card_no` 已绑定名册时取 `MemberIdentity.card_no`，否则取待绑的 `AccountIdentity.pending_card_no`。`card_no_editable` 仅在「校牌号为空 + 身份为在校生 / 毕业生」时为 true（只能从空补录一次），实名认证通过后也为 false；`card_no_locked_reason` ∈ `""` / `filled`（已登记）/ `member`（已绑定名册，以名册为准）/ `verified`（已通过实名认证）。管理员在后台更正姓名不受自然年限制。**身份（`identity`）自助不可改**：持 `accounts.manage_identity` 的管理员可在 Django 后台「实名资料」更正（仅下位账号、原因必填、通知本人；超管不受层级限制），没有对应 API；后台更正入口不受实名认证锁定限制。
 
 ### 能力投影（`permissions.can_*`）
 
@@ -262,10 +262,10 @@
 | avatar | file | 否 | ≤2MB；仅 JPG / PNG / GIF / WebP |
 | nickname / bio | string | 否 | 昵称 ≤50 字符；简介 ≤500 字符 |
 | birthday / gender | string | 否 | 生日 `YYYY-MM-DD`；性别 `""` / `M` / `F` / `O` |
-| real_name | string | 否 | 真实姓名（≤100 字符）。空值可补录；已有值时**每个自然年**只能自助改一次（按 `Asia/Shanghai` 划年；注册时填的不占当年机会）。锁定期间提交新值 → 400 |
-| card_no | string | 否 | **校牌号**（≤20 字符）。仅在校生 / 毕业生、且当前为空时可从空补录一次；已绑定名册时以名册为准（`card_no_locked_reason=member`），要更正联系管理员 |
+| real_name | string | 否 | 真实姓名（≤100 字符）。空值可补录；已有值时**每个自然年**只能自助改一次（按 `Asia/Shanghai` 划年；注册时填的不占当年机会）。锁定期间提交新值 → 400。**已通过实名认证后拒绝修改** |
+| card_no | string | 否 | **校牌号**（≤20 字符）。仅在校生 / 毕业生、且当前为空时可从空补录一次；已绑定名册时以名册为准（`card_no_locked_reason=member`），要更正联系管理员。**已通过实名认证后拒绝修改** |
 
-姓名或校牌号有变化时只更新本人资料（校牌号存待绑暂存），**不会**按「姓名 + 校牌号」自动绑定名册（2026-12 起，issue #378）；绑定走自助认领或管理员手动。**错误**：400 `{"error": "真实姓名不能为空"}` / `{"error": "真实姓名每个自然年只能修改一次，YYYY-MM-DD 后可再次修改"}` / `{"error": "校牌号已登记，如需更正请联系管理员"}` / `{"error": "校牌号以社员名册为准，如需更正请联系管理员"}` / `{"error": "当前身份无需登记校牌号"}`。
+姓名或校牌号有变化时只更新本人资料（校牌号存待绑暂存），**不会**按「姓名 + 校牌号」自动绑定名册（2026-12 起，issue #378）；绑定走自助认领或管理员手动。**错误**：400 `{"error": "真实姓名不能为空"}` / `{"error": "真实姓名每个自然年只能修改一次，YYYY-MM-DD 后可再次修改"}` / `{"error": "已通过实名认证，实名资料不可自行修改；如需更正请联系管理员"}` / `{"error": "校牌号已登记，如需更正请联系管理员"}` / `{"error": "校牌号以社员名册为准，如需更正请联系管理员"}` / `{"error": "当前身份无需登记校牌号"}`。
 
 通知订阅（站内 / 邮件等通道开关）已迁至通知框架：见 `/messaging/notification-preferences/`（详见 messaging.md）。**错误**：400 `{"error": "头像文件不能超过 2MB"}`、`{"error": "仅支持 JPG、PNG、GIF、WebP 格式"}` 或表单校验消息。
 
@@ -461,7 +461,7 @@
 
 `GET /auth/verification/`
 
-**认证**：登录；**权限**：—。总认证态 + 各通道当前状态（数据驱动面板铺卡），每通道一卡、按 `CHANNELS` 序（`appointment` → `email` → `manual` → `authcode`），无记录行的通道 `status="none"`。
+**认证**：登录；**权限**：—。总认证态 + 各通道当前状态（数据驱动面板铺卡），每通道一卡、按 `CHANNELS` 序（`appointment` 后台委任 → `email` 邮箱 → `manual` 实名认证 → `authcode` 认证码），无记录行的通道 `status="none"`。
 
 **响应 `200 OK`**
 
@@ -520,19 +520,22 @@
 
 **响应 `200 OK`**：`{"message": "认证邮件已发送，请查收。"}`；**错误**：400 邮箱缺失 / 格式非法 / 后缀不在白名单（`{"error": "该邮箱后缀暂不可用，请换用其他邮箱。详询社长或服务器管理员", "reason": "email_domain_not_allowed", "domain": "gmail.com"}`）/ 已被占用（`{"error": "该邮箱已被占用"}`，含他人 `pending`）/ JSON 非法；403 `verification_closed`；429 每 IP 每小时重发次数超限。
 
-### 人工通道：提交身份证明
+### 实名认证通道：提交身份证明
 
 `POST /auth/verification/manual/submit/`
 
-**认证**：登录；**权限**：—。请求体 `multipart/form-data`；把 `manual` 通道置 `pending`，并把证明照片累加进 `IdentityProof`（**永久留底**，审核通过后也不删）。仅当前 `none` / `rejected` 可提交（`pending` 审核中、已通过不可重复）。
+**认证**：登录；**权限**：—。请求体 `multipart/form-data`；把 `manual` 通道置 `pending`，并把证明照片累加进 `IdentityProof`（**永久留底**，审核通过后也不删）。仅当前 `none` / `rejected` 可提交（`pending` 审核中、已通过不可重复；已通过过且已过期可重新提交证明）。
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | real_name | string | 是 | 写入 `AccountIdentity.real_name` |
 | identity | string | 是 | `student` / `external` / `graduate` / `parent` / `teacher` |
+| card_no | string | 条件 | 校牌号：**在校生 / 毕业生必填**（≤20 字符）；其余身份不读（传了忽略）。写入 `AccountIdentity.pending_card_no`（已绑定名册时以名册为准，不动暂存） |
 | proof_files | file[] | 是 | 1–3 张；单张 ≤5MB；仅 `image/jpeg` / `image/png` / `image/webp` |
 
-**响应 `200 OK`**：`{"message": "身份证明已提交，等待管理员审核。"}`；**错误**：403 `verification_closed`；400 校验消息（可数组）或 `{"error": "当前不可提交（审核中或已通过）"}`。
+**通过后实名资料锁定**：`manual` 通道已有 `approved` 记录（含已过期）时，重新提交不得修改 `real_name` / `identity` / `card_no`（任一不一致返回 400 `{"error": "已通过实名认证，实名资料不可修改；如需更正请联系管理员"}`）；三项一致时可重交证明。管理员后台更正入口不受此限。
+
+**响应 `200 OK`**：`{"message": "身份证明已提交，等待管理员审核。"}`；**错误**：403 `verification_closed`；400 校验消息（可数组，如 `请填写校牌号`）或 `{"error": "当前不可提交（审核中或已通过）"}`。
 
 ### 认证码通道：兑换
 
@@ -544,7 +547,7 @@
 
 码的生成与吊销**只在 Django 后台**（`账户 → 认证码`），前端无生成入口；过期 / 吊销只停后续兑换，不回溯已通过者。
 
-### 人工身份审核（证明下载 / 队列 / 动作）
+### 实名认证审核（证明下载 / 队列 / 动作）
 
 `GET /auth/identity-proof/{pk}/`
 
@@ -552,7 +555,7 @@
 
 `GET /auth/identity-reviews/`、`GET /auth/identity-reviews/{pk}/`
 
-**认证**：登录；**权限**：`accounts.can_review_identity`。`pk` 是人工通道 `Verification` 行的 id（非 `user.id`）。DRF `ReadOnlyModelViewSet`，列表分页（默认页大小 20）；查询参数（仅列表）：`status`（否，`pending` 默认 / `approved` / `rejected`；传空串返回全部）、`page`（否）。
+**认证**：登录；**权限**：`accounts.can_review_identity`。`pk` 是实名认证通道（`manual`）`Verification` 行的 id（非 `user.id`）。DRF `ReadOnlyModelViewSet`，列表分页（默认页大小 20）；查询参数（仅列表）：`status`（否，`pending` 默认 / `approved` / `rejected`；传空串返回全部）、`page`（否）。
 
 **响应 `200 OK`**
 
@@ -575,7 +578,7 @@
 
 | 动作 | 效果 |
 |---|---|
-| approve | `manual` 通道置 `approved`（记 `verified_at` / `verified_by`），向用户邮箱发通过邮件 |
+| approve | `manual` 通道置 `approved`（记 `verified_at` / `verified_by`），向用户邮箱发通过邮件；通过后本人侧实名资料锁定只读（含之后过期） |
 | reject | `manual` 通道置 `rejected`，清 `verified_at`，向用户邮箱发驳回邮件（可在面板重交） |
 | disable | 停用账号：`is_active = False` + 立即吊销既有会话（删 Django `Session` 行 + 写 `UserSession.revoked_at` / `revoked_reason=security`），发通知邮件 |
 
