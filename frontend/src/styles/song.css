@@ -378,6 +378,40 @@
 .song-ai-health li.bad { color: var(--danger); font-weight: 600; }
 .song-ai-health li.optional { color: var(--muted); }
 .song-inline-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.song-rereview { margin-top: var(--s-5); }
+.song-rereview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+  margin: var(--s-3) 0;
+  font-size: 13px;
+}
+.song-rereview-hint { margin-top: var(--s-3); }
+.song-rereview-result {
+  margin: var(--s-3) 0;
+  padding: var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-soft);
+}
+.song-rereview-result p { margin: 0 0 6px; }
+.song-rereview-result p:last-child { margin-bottom: 0; }
+.song-progress {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  margin: var(--s-2) 0 var(--s-4);
+}
+.song-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--brand-action);
+  border-radius: 999px;
+  transition: width .25s ease;
+}
 
 .song-filter-bar {
   display: grid;

@@ -282,6 +282,34 @@ export interface SongAISearchTestResult {
   error?: string;
 }
 
+export interface SongAIRereviewTask {
+  job_id: string;
+  season_id: number;
+  season_name: string;
+  status: "running" | "done" | "stopped" | "failed";
+  total: number;
+  done: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  rejected: number;
+  started_at: string;
+  updated_at: string;
+  finished_at: string | null;
+  actor_id: number | null;
+  actor_name: string;
+  last_error: string;
+  stopping: boolean;
+}
+
+export interface SongAIRereviewStatus {
+  season_id: number | null;
+  eligible_count: number;
+  excluded_statuses: string[];
+  task: SongAIRereviewTask | null;
+  busy_other_season: boolean;
+}
+
 export interface SongAuditLog {
   id: number;
   action: string;
@@ -467,6 +495,12 @@ export const songApi = {
     request("/admin/ai/search-test/", { method: "POST", body: JSON.stringify(data) }),
   aiModels: (data: SongAIConfigInput): Promise<{ ok: boolean; models?: string[]; error?: string }> =>
     request("/admin/ai/models/", { method: "POST", body: JSON.stringify(data) }),
+  aiRereviewStatus: (seasonId?: number | null): Promise<SongAIRereviewStatus> =>
+    request(withQuery("/admin/ai/rereview/", { season: seasonId })),
+  startAIRereview: (seasonId: number): Promise<SongAIRereviewStatus> =>
+    request(withQuery("/admin/ai/rereview/", { season: seasonId }), { method: "POST" }),
+  stopAIRereview: (seasonId: number): Promise<SongAIRereviewStatus> =>
+    request(withQuery("/admin/ai/rereview/stop/", { season: seasonId }), { method: "POST" }),
   reviewQueue: (seasonId?: number | null): Promise<{
     season: SongSeasonInfo | null;
     writable: boolean;

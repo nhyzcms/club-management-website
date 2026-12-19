@@ -37,6 +37,12 @@ urlpatterns = [
     path("admin/ai/test/", views.AdminAITestView.as_view(), name="song-admin-ai-test"),
     path("admin/ai/search-test/", views.AdminAISearchTestView.as_view(), name="song-admin-ai-search-test"),
     path("admin/ai/models/", views.AdminAIModelsView.as_view(), name="song-admin-ai-models"),
+    path("admin/ai/rereview/", views.AdminAIRereviewView.as_view(), name="song-admin-ai-rereview"),
+    path(
+        "admin/ai/rereview/stop/",
+        views.AdminAIRereviewStopView.as_view(),
+        name="song-admin-ai-rereview-stop",
+    ),
     path("admin/submissions/", views.AdminSubmissionListView.as_view(), name="song-admin-submissions"),
     path(
         "admin/submissions/<int:pk>/ai-retry/",
