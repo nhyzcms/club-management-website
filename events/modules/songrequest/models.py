@@ -329,8 +329,10 @@ class SongSubmission(models.Model):
         (STATUS_WITHDRAWN, "已撤回"),
         (STATUS_INVALID, "链接失效"),
     ]
-    #: 「同一时间只能有一首」的活跃状态。
-    ACTIVE_STATUSES = (STATUS_AI_PENDING, STATUS_MANUAL_PENDING, STATUS_APPROVED, STATUS_SCHEDULED)
+    #: 「同一时间只能有一首」的待播 / 已排期状态（待审阶段可同时多首）。
+    POOL_STATUSES = (STATUS_APPROVED, STATUS_SCHEDULED)
+    #: 仍在流程中（未结束）的状态；去重与「已撤回恢复」等按它判定。
+    ACTIVE_STATUSES = (STATUS_AI_PENDING, STATUS_MANUAL_PENDING) + POOL_STATUSES
 
     PLATFORM_NETEASE = "netease"
     PLATFORM_QQ = "qq"
@@ -388,11 +390,11 @@ class SongSubmission(models.Model):
         verbose_name_plural = "跑操点歌投稿"
         ordering = ["-created_at", "-id"]
         constraints = [
-            # 同一学生同一时间最多一首活跃投稿（DB 兜底，不靠视图自觉）。
+            # 待审阶段可同时多首；待播池 / 已排期仍每人同时最多一首（DB 兜底，不靠视图自觉）。
             models.UniqueConstraint(
                 fields=["student"],
-                condition=Q(status__in=["ai_pending", "manual_pending", "approved", "scheduled"]),
-                name="songrequest_one_active_submission",
+                condition=Q(status__in=["approved", "scheduled"]),
+                name="songrequest_one_pooled_submission",
             ),
         ]
         indexes = [

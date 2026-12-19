@@ -207,11 +207,37 @@ class UndoReviewTests(SongFixture):
         self.sub.refresh_from_db()
         self.assertEqual(self.sub.status, SongSubmission.STATUS_MANUAL_PENDING)
 
-    def test_undo_reject_blocked_when_student_has_new_active(self):
+    def test_undo_reject_allowed_with_new_pending(self):
         lifecycle.apply_review(self.sub.pk, "reject", "理由", self.teacher)
         self.make_submission(self.student, title="B", artist="B", status=SongSubmission.STATUS_MANUAL_PENDING)
         resp = self.client.post(f"/events/song/admin/review/{self.sub.pk}/undo/")
+        self.assertEqual(resp.status_code, 200)
+        self.sub.refresh_from_db()
+        self.assertEqual(self.sub.status, SongSubmission.STATUS_MANUAL_PENDING)
+
+    def test_approve_second_blocked_while_first_in_pool(self):
+        second = self.make_submission(
+            self.student, title="B", artist="B", status=SongSubmission.STATUS_MANUAL_PENDING,
+        )
+        lifecycle.apply_review(self.sub.pk, "approve", "", self.teacher)
+        resp = self.client.post(
+            f"/events/song/admin/review/{second.pk}/", {"action": "approve"}, format="json",
+        )
         self.assertEqual(resp.status_code, 400)
+        self.assertIn("待播池", resp.data["detail"])
+        second.refresh_from_db()
+        self.assertEqual(second.status, SongSubmission.STATUS_MANUAL_PENDING)
+
+    def test_approve_blocked_after_already_played(self):
+        self.student.success_count = 1
+        self.student.save(update_fields=["success_count"])
+        resp = self.client.post(
+            f"/events/song/admin/review/{self.sub.pk}/", {"action": "approve"}, format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("已有一首歌被播放", resp.data["detail"])
+        self.sub.refresh_from_db()
+        self.assertEqual(self.sub.status, SongSubmission.STATUS_MANUAL_PENDING)
 
     def test_undo_review_blocked_for_archived_season(self):
         lifecycle.apply_review(self.sub.pk, "approve", "", self.teacher)
