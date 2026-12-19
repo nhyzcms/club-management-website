@@ -110,6 +110,61 @@ class DayStopTests(SongFixture):
         self.assertEqual(len(resp.data["draws"]), 1)
 
 
+class BroadcastNextDayTests(SongFixture):
+    def setUp(self):
+        super().setUp()
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.broadcaster)
+
+    def test_next_day_reports_tomorrow_without_persisted_draws(self):
+        resp = self.client.get("/events/song/broadcast/today/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(
+            resp.data["next_day"],
+            {"date": (self.today + timedelta(days=1)).isoformat(), "draws": []},
+        )
+
+    def test_next_day_includes_persisted_schedule(self):
+        tomorrow = self.today + timedelta(days=1)
+        grade = self.grades[0]
+        klass = grade.classes.order_by("sort").first()
+        student = self.make_student("乙", grade, klass)
+        self.make_submission(student, title="下一首", artist="歌手")
+        rows = draw.ensure_day(self.season, tomorrow)
+        self.assertEqual(len(rows), 1)
+        resp = self.client.get("/events/song/broadcast/today/")
+        self.assertEqual(resp.status_code, 200)
+        payload = resp.data["next_day"]
+        self.assertEqual(payload["date"], tomorrow.isoformat())
+        self.assertEqual(len(payload["draws"]), 1)
+        self.assertEqual(payload["draws"][0]["song"]["title"], "下一首")
+        self.assertEqual(payload["draws"][0]["scheduled_date"], tomorrow.isoformat())
+
+    def test_next_day_skips_non_running_weekday(self):
+        self.season.run_weekdays = [self.today.isoweekday()]
+        self.season.save(update_fields=["run_weekdays"])
+        resp = self.client.get("/events/song/broadcast/today/")
+        self.assertEqual(
+            resp.data["next_day"]["date"], (self.today + timedelta(days=7)).isoformat(),
+        )
+
+    def test_next_day_skips_stopped_day(self):
+        self.season.run_weekdays = [self.today.isoweekday()]
+        self.season.save(update_fields=["run_weekdays"])
+        stopped = self.today + timedelta(days=7)
+        SongDayStop.objects.create(season=self.season, date=stopped)
+        resp = self.client.get("/events/song/broadcast/today/")
+        self.assertEqual(
+            resp.data["next_day"]["date"], (self.today + timedelta(days=14)).isoformat(),
+        )
+
+    def test_no_next_day_after_season_ends(self):
+        self.season.end_date = self.today
+        self.season.save(update_fields=["end_date"])
+        resp = self.client.get("/events/song/broadcast/today/")
+        self.assertIsNone(resp.data["next_day"])
+
+
 class AdminWeekGuardTests(SongFixture):
     def test_no_new_week_after_end_date(self):
         draw.ensure_week(self.season, self.today)

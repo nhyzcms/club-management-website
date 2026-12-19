@@ -376,7 +376,42 @@
 }
 .song-ai-health li.ok { color: var(--success); }
 .song-ai-health li.bad { color: var(--danger); font-weight: 600; }
+.song-ai-health li.optional { color: var(--muted); }
 .song-inline-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.song-rereview { margin-top: var(--s-5); }
+.song-rereview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+  margin: var(--s-3) 0;
+  font-size: 13px;
+}
+.song-rereview-hint { margin-top: var(--s-3); }
+.song-rereview-result {
+  margin: var(--s-3) 0;
+  padding: var(--s-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--bg-soft);
+}
+.song-rereview-result p { margin: 0 0 6px; }
+.song-rereview-result p:last-child { margin-bottom: 0; }
+.song-progress {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  margin: var(--s-2) 0 var(--s-4);
+}
+.song-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--brand-action);
+  border-radius: 999px;
+  transition: width .25s ease;
+}
 
 .song-filter-bar {
   display: grid;
@@ -548,3 +583,52 @@
 .song-class-check { font-size: 14px; }
 .song-class-check input:disabled + * { opacity: .6; }
 .song-class-check:has(input:disabled) { color: var(--muted); cursor: not-allowed; }
+
+/* 广播台：下一跑操日待播放曲目（深浅色都走设计令牌，无硬编码色）。 */
+.song-upcoming {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  margin-top: var(--s-8);
+}
+.song-upcoming-heading {
+  margin: 0;
+  font-size: clamp(20px, 2.2vw, 26px);
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+.song-upcoming-heading::before {
+  content: "";
+  width: 4px;
+  height: 1.1em;
+  border-radius: var(--r-pill);
+  background: linear-gradient(180deg, var(--brand-400), var(--brand-700));
+}
+.song-upcoming-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+.song-upcoming-sub {
+  margin: 0;
+  font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+  color: var(--ink-700);
+}
+.song-upcoming-date {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.song-upcoming-card .song-broadcast-buttons {
+  min-width: 0;
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+@media (max-width: 640px) {
+  .song-upcoming-card .song-broadcast-buttons { width: 100%; }
+}

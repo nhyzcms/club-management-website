@@ -122,6 +122,18 @@ class SongAIModelsThrottle(SimpleRateThrottle):
         return self.cache_format % {"scope": self.scope, "ident": request.user.pk}
 
 
+class SongAISearchTestThrottle(SimpleRateThrottle):
+    """联网搜索测试：一次请求 = 一次真实搜索调用，按账号限流。"""
+
+    scope = "song_ai_search_test"
+    rate = "30/hour"
+
+    def get_cache_key(self, request, view):
+        if not request.user or not request.user.is_authenticated:
+            return None
+        return self.cache_format % {"scope": self.scope, "ident": request.user.pk}
+
+
 def _season():
     return SongSeason.objects.filter(status=SongSeason.STATUS_ACTIVE).first()
 
@@ -1878,6 +1890,28 @@ class AdminAIModelsView(APIView):
         return Response({"ok": True, "models": models})
 
 
+class AdminAISearchTestView(APIView):
+    """测试联网搜索：已保存配置 + 本次草稿参数，发一次固定词真实搜索。"""
+
+    permission_classes = [CanManageSong]
+    throttle_classes = [SongAISearchTestThrottle]
+
+    def post(self, request):
+        cfg, dry_run = _ai_probe_config(request)
+        result = ai_search.test_connection(cfg)
+        if not dry_run:
+            lifecycle.audit(
+                _season(), request.user, "ai_search_test", target_type="ai_config",
+                detail={
+                    "ok": bool(result.get("ok")),
+                    "latency_ms": result.get("latency_ms"),
+                    "count": result.get("count"),
+                    "provider": str(getattr(cfg, "search_provider", "") or ""),
+                },
+            )
+        return Response(result)
+
+
 class AdminAISubmissionRetryView(APIView):
     """AI 修好后，把「AI 不可用 / 超时」转人工的投稿重新送 AI 初审。"""
 
@@ -1931,6 +1965,49 @@ class AdminAISubmissionRetryView(APIView):
         return Response({"submission": _submission_payload(locked, teacher=True)})
 
 
+class AdminAIRereviewView(APIView):
+    """AI 重审所有歌曲：GET 进度 / 可重审数量，POST 发起（异步）。"""
+
+    permission_classes = [CanManageSong]
+
+    def get(self, request):
+        season, error = _selected_season(request)
+        if error:
+            return error
+        return Response(ai_mod.rereview_status_payload(season))
+
+    def post(self, request):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        blocked = _archived_guard(season)
+        if blocked:
+            return blocked
+        try:
+            payload = ai_mod.start_rereview(season, request.user)
+        except ai_mod.RereviewConflict as exc:
+            return Response({"detail": str(exc)}, status=http_status.HTTP_409_CONFLICT)
+        except ai_mod.RereviewUnavailable as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response(payload)
+
+
+class AdminAIRereviewStopView(APIView):
+    """停止正在进行的 AI 重审（当前歌曲跑完后停）。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        try:
+            payload = ai_mod.stop_rereview(season, request.user)
+        except ai_mod.RereviewUnavailable as exc:
+            return Response({"detail": str(exc)}, status=400)
+        return Response(payload)
+
+
 def _admin_submission_queryset(request, season):
     """管理端投稿检索：状态 / 年级键 / 班级名 / 关键词（歌名、歌手、学生）。"""
     qs = SongSubmission.objects.filter(season=season).select_related(
@@ -1968,6 +2045,65 @@ def _page_params(request, *, default_size=30):
     except (TypeError, ValueError):
         size = default_size
     return page, min(100, max(10, size))
+
+
+def _admin_student_queryset(request, season):
+    """管理端学生名单检索：学期内全部已登记学生（含未投稿）；年级 / 班级 / 关键词。"""
+    qs = (
+        SongStudent.objects.filter(season=season)
+        .select_related("grade", "klass", "user", "user__identity_record")
+        .annotate(submission_count=Count("submissions"))
+    )
+    grade = (request.query_params.get("grade") or "").strip()
+    if grade:
+        qs = qs.filter(grade__key=grade)
+    klass = (request.query_params.get("klass") or "").strip()
+    if klass:
+        qs = qs.filter(klass__name=klass)
+    keyword = (request.query_params.get("q") or "").strip()
+    if keyword:
+        qs = qs.filter(
+            Q(real_name__icontains=keyword)
+            | Q(user__identity_record__real_name__icontains=keyword)
+            | Q(user__username__icontains=keyword)
+        )
+    return qs.order_by("grade__sort", "grade_id", "klass__sort", "klass_id", "id")
+
+
+def _student_row_payload(student) -> dict:
+    return {
+        "id": student.pk,
+        "real_name": services.student_real_name(student),
+        "grade": student.grade.label if student.grade_id else "",
+        "grade_key": student.grade.key if student.grade_id else "",
+        "class_name": student.klass.name if student.klass_id else "",
+        "class_locked": student.class_locked_at is not None,
+        "submit_count": student.submit_count,
+        "success_count": student.success_count,
+        "submission_count": getattr(student, "submission_count", 0),
+    }
+
+
+class AdminStudentListView(APIView):
+    """管理端学生名单：列出本学期所有已登记学生（未投稿也可在此更正资料）。"""
+
+    permission_classes = [CanManageSong]
+
+    def get(self, request):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        rows = _admin_student_queryset(request, season)
+        total = rows.count()
+        page, size = _page_params(request)
+        start = (page - 1) * size
+        return Response({
+            "season": _season_payload(season),
+            "total": total,
+            "page": page,
+            "page_size": size,
+            "results": [_student_row_payload(row) for row in rows[start:start + size]],
+        })
 
 
 class AdminStudentProfileView(APIView):
@@ -2097,6 +2233,10 @@ _AUDIT_ACTION_LABELS = {
     "ai_review": "AI 初审",
     "ai_fallback": "AI 转人工",
     "ai_retry": "重试 AI 初审",
+    "ai_rereview": "AI 重审",
+    "ai_rereview_start": "开始 AI 重审",
+    "ai_rereview_stop": "停止 AI 重审",
+    "ai_rereview_finish": "AI 重审完成",
     "approve": "人工通过",
     "reject": "人工驳回",
     "appeal": "申请复核",
@@ -2123,6 +2263,7 @@ _AUDIT_ACTION_LABELS = {
     "announcement_upload": "上传点歌公告",
     "ai_config_update": "保存 AI 配置",
     "ai_test": "测试 AI 连接",
+    "ai_search_test": "测试联网搜索",
     "export_submissions": "导出投稿 Excel",
     "export_schedule": "导出排期 Excel",
 }
@@ -2443,13 +2584,27 @@ class AdminNextWeekExportView(APIView):
         )
 
 
+def _next_running_day(season, today):
+    """today 之后的下一个跑操日：跳过非跑操日与停跑日；学期内没有则 None。"""
+    day = today + timedelta(days=1)
+    while day <= season.end_date:
+        if season.is_running_on(day) and not SongDayStop.objects.filter(
+            season=season, date=day,
+        ).exists():
+            return day
+        day += timedelta(days=1)
+    return None
+
+
 class BroadcastTodayView(APIView):
     permission_classes = [CanBroadcastSong]
 
     def get(self, request):
         season = _season()
         if season is None:
-            return Response({"season": None, "draws": [], "stopped": False})
+            return Response({
+                "season": None, "draws": [], "stopped": False, "next_day": None,
+            })
         today = song_today()
         rows = draw_mod.ensure_day(season, today)
         stopped = SongDayStop.objects.filter(season=season, date=today).exists()
@@ -2461,6 +2616,13 @@ class BroadcastTodayView(APIView):
             next_week_changed = draw_mod.next_week_export_changed(season, today)
         except Exception:  # noqa: BLE001 —— 提示失败不影响广播台
             next_week_changed = False
+        next_day = _next_running_day(season, today)
+        next_rows = (
+            SongDraw.objects.filter(week__season=season, scheduled_date=next_day)
+            .select_related("grade", "klass", "submission")
+            .order_by("slot_index")
+            if next_day else []
+        )
         return Response({
             "season": _season_payload(season),
             "date": today.isoformat(),
@@ -2469,6 +2631,11 @@ class BroadcastTodayView(APIView):
             "draws": [_draw_payload(row) for row in rows],
             "no_candidate": no_candidate,
             "next_week_changed": next_week_changed,
+            # 下一跑操日只回已落库排期的记录；通常为空（当天首次访问才惰性抽取）。
+            "next_day": {
+                "date": next_day.isoformat(),
+                "draws": [_draw_payload(row) for row in next_rows],
+            } if next_day else None,
         })
 
 

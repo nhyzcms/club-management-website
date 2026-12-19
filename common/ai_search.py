@@ -7,6 +7,10 @@
 
 - ``bocha``   博查 Web Search API —— ``POST https://api.bochaai.com/v1/web-search``，
   ``Authorization: Bearer <key>``，响应读 ``data.webPages.value[]``；
+- ``deepseek`` DeepSeek Search API（自研搜索引擎）—— ``POST https://api.deepseek.com/v1/tools/search``，
+  ``Authorization: Bearer <DeepSeek API Key>``，响应读 ``results[]``（优先取长摘要 ``summary``）；
+  按成功请求计费（5 元/千次），与对话内 ``deepseek_web_search`` 服务端工具不是一回事：
+  独立接口不限模型，结果能进本地 trace 与「不可信外部内容」包装；
 - ``tavily``  Tavily Search API —— ``POST https://api.tavily.com/search``，
   ``Authorization: Bearer <key>``，响应读 ``results[]``；
 - ``serper``  Serper（Google SERP）—— ``POST https://google.serper.dev/search``，
@@ -30,6 +34,8 @@ import urllib.request
 
 #: 单次搜索最多返回条数上限（防模型一次要 50 条把上下文打爆）。
 MAX_RESULTS_CAP = 10
+#: 管理端「测试搜索」固定查询词（走真实搜索路径，不写死结果）。
+TEST_QUERY = "上海天气"
 #: 摘要长度上限（面向模型的证据片段，够判断即可）。
 SNIPPET_MAX = 500
 TITLE_MAX = 200
@@ -45,6 +51,12 @@ SEARCH_PRESETS: dict[str, dict] = {
     "bocha": {
         "label": "博查 Bocha",
         "base_url": "https://api.bochaai.com/v1/web-search",
+        "needs_key": True,
+        "needs_base_url": False,
+    },
+    "deepseek": {
+        "label": "DeepSeek（联网搜索）",
+        "base_url": "https://api.deepseek.com/v1/tools/search",
         "needs_key": True,
         "needs_base_url": False,
     },
@@ -120,6 +132,8 @@ def _clean_results(items: list) -> list[dict]:
 def _http_error_text(code: int, provider: str) -> str:
     if code in (401, 403):
         return f"{provider} 鉴权失败：API Key 无效或额度不足"
+    if code == 402:
+        return f"{provider} 账户余额不足，请充值后重试"
     if code == 404:
         return f"{provider} 接口不存在：请检查搜索 Base URL"
     if code == 429:
@@ -166,6 +180,26 @@ def _search_bocha(query: str, api_key: str, base_url: str, timeout: float, count
     return _clean_results(value if isinstance(value, list) else [])
 
 
+def _search_deepseek(query: str, api_key: str, base_url: str, timeout: float, count: int) -> list[dict]:
+    url = base_url or SEARCH_PRESETS["deepseek"]["base_url"]
+    payload = _request_json(
+        url,
+        data={"query": query, "count": count},
+        headers={"Authorization": f"Bearer {api_key}"},
+        timeout=timeout,
+    )
+    results = payload.get("results")
+    if not isinstance(results, list):
+        return []
+    # DeepSeek 的 summary 是给模型读的长摘要（约 600–800 字），snippet 只有 100–200 字；
+    # 统一结果格式只有 snippet 字段，优先用 summary（_clean_results 再截到 SNIPPET_MAX）。
+    items = [
+        {**item, "snippet": item.get("summary") or item.get("snippet") or item.get("content")}
+        for item in results if isinstance(item, dict)
+    ]
+    return _clean_results(items)
+
+
 def _search_tavily(query: str, api_key: str, base_url: str, timeout: float, count: int) -> list[dict]:
     url = base_url or SEARCH_PRESETS["tavily"]["base_url"]
     payload = _request_json(
@@ -203,6 +237,7 @@ def _search_searxng(query: str, api_key: str, base_url: str, timeout: float, cou
 
 _ADAPTERS = {
     "bocha": _search_bocha,
+    "deepseek": _search_deepseek,
     "tavily": _search_tavily,
     "serper": _search_serper,
     "searxng": _search_searxng,
@@ -246,3 +281,53 @@ def search(
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise SearchError(f"{preset['label']} 网络不可达或超时（{type(exc).__name__}）") from exc
     return results[:count]
+
+
+def test_connection(cfg) -> dict:
+    """用配置里的搜索参数发一次真实查询，验证联通（管理端「测试搜索」）。
+
+    返回 ``{ok, latency_ms, count, sample_title}`` 或 ``{ok: False, error}``；
+    错误是可直接展示的中文结论，**绝不回显 API Key**。
+    """
+    import time
+
+    provider = normalize_provider(getattr(cfg, "search_provider", ""))
+    api_key = str(getattr(cfg, "search_api_key", "") or "").strip()
+    base_url = str(getattr(cfg, "search_base_url", "") or "").strip()
+    if not provider:
+        return {"ok": False, "error": "未启用联网搜索：请先选择搜索服务预设"}
+    preset = SEARCH_PRESETS[provider]
+    if preset["needs_key"] and not api_key:
+        return {"ok": False, "error": f"{preset['label']} 需要填写搜索 API Key"}
+    if preset["needs_base_url"] and not base_url:
+        return {"ok": False, "error": f"{preset['label']} 需要填写实例 Base URL"}
+    try:
+        count = max(1, min(int(getattr(cfg, "search_max_results", 5) or 5), MAX_RESULTS_CAP))
+    except (TypeError, ValueError):
+        count = 5
+    try:
+        timeout = float(getattr(cfg, "timeout_seconds", 20) or 20)
+    except (TypeError, ValueError):
+        timeout = 20.0
+    timeout = max(5.0, min(timeout, 15.0))
+    started = time.monotonic()
+    try:
+        results = search(
+            TEST_QUERY, provider=provider, api_key=api_key, base_url=base_url,
+            timeout=timeout, max_results=count,
+        )
+    except SearchError as exc:
+        return {"ok": False, "error": str(exc)}
+    latency_ms = int((time.monotonic() - started) * 1000)
+    if not results:
+        return {
+            "ok": False,
+            "latency_ms": latency_ms,
+            "error": f"{preset['label']} 已联通但没有返回任何结果（可能实例引擎不可用或额度异常）",
+        }
+    return {
+        "ok": True,
+        "latency_ms": latency_ms,
+        "count": len(results),
+        "sample_title": _clip(results[0].get("title"), 120),
+    }

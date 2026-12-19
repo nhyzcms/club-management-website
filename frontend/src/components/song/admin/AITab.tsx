@@ -3,12 +3,14 @@ import {
   songApi,
   type SongAIConfig,
   type SongAIConfigInput,
+  type SongAIRereviewStatus,
 } from "../../../api/song";
 import { errMessage } from "./pure";
 
 const SEARCH_PROVIDERS = [
   { key: "", label: "不启用联网搜索" },
   { key: "bocha", label: "博查 Bocha" },
+  { key: "deepseek", label: "DeepSeek（联网搜索）" },
   { key: "tavily", label: "Tavily" },
   { key: "serper", label: "Serper (Google)" },
   { key: "searxng", label: "SearXNG（自建）" },
@@ -144,14 +146,19 @@ function toInput(draft: Draft): SongAIConfigInput {
 }
 
 export default function AITab({
+  seasonId = null,
+  writable = true,
   onError,
   onNotice,
 }: {
+  seasonId?: number | null;
+  writable?: boolean;
   onError: (message: string) => void;
   onNotice: (message: string) => void;
 }) {
   const [cfg, setCfg] = useState<SongAIConfig | null>(null);
   const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  const [dirty, setDirty] = useState(false);
   const [models, setModels] = useState<string[]>([]);
   /**
    * 模型列表状态决定模型输入形态：拉到列表后只允许下拉选；拉取失败才退回手填。
@@ -163,11 +170,16 @@ export default function AITab({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [testingSearch, setTestingSearch] = useState(false);
   const [loadingModels, setLoadingModels] = useState(false);
+  const [reReview, setReReview] = useState<SongAIRereviewStatus | null>(null);
+  const [reReviewStarting, setReReviewStarting] = useState(false);
+  const [reReviewStopping, setReReviewStopping] = useState(false);
 
   const apply = useCallback((data: SongAIConfig) => {
     setCfg(data);
     setDraft(toDraft(data));
+    setDirty(false);
   }, []);
 
   useEffect(() => {
@@ -194,7 +206,48 @@ export default function AITab({
 
   function patch(part: Partial<Draft>) {
     setDraft((prev) => ({ ...prev, ...part }));
+    setDirty(true);
   }
+
+  const loadRereview = useCallback(
+    async (quiet = true) => {
+      if (!seasonId) {
+        setReReview(null);
+        return;
+      }
+      try {
+        setReReview(await songApi.aiRereviewStatus(seasonId));
+      } catch (err) {
+        if (!quiet) onError(errMessage(err));
+      }
+    },
+    [seasonId, onError],
+  );
+
+  useEffect(() => {
+    void loadRereview(false);
+  }, [loadRereview]);
+
+  const rereviewRunning = reReview?.task?.status === "running";
+
+  useEffect(() => {
+    if (!seasonId || !rereviewRunning) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      songApi
+        .aiRereviewStatus(seasonId)
+        .then((data) => {
+          if (!cancelled) setReReview(data);
+        })
+        .catch(() => {
+          /* 轮询失败不打断页面，下一轮继续 */
+        });
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [seasonId, rereviewRunning]);
 
   function applyPreset(key: string) {
     const preset = PRESETS.find((item) => item.key === key);
@@ -283,6 +336,27 @@ export default function AITab({
     }
   }
 
+  async function testSearch() {
+    setTestingSearch(true);
+    onError("");
+    onNotice("");
+    try {
+      const result = await songApi.testAISearch(toInput(draft));
+      if (result.ok) {
+        const latency = result.latency_ms != null ? `，耗时 ${result.latency_ms} ms` : "";
+        const count = result.count != null ? `，返回 ${result.count} 条` : "";
+        const sample = result.sample_title ? `，首条「${result.sample_title}」` : "";
+        onNotice(`联网搜索联通正常${latency}${count}${sample}。`);
+      } else {
+        onError(result.error || "测试联网搜索失败");
+      }
+    } catch (err) {
+      onError(errMessage(err));
+    } finally {
+      setTestingSearch(false);
+    }
+  }
+
   async function fetchModels(input: SongAIConfigInput, quiet = false) {
     setLoadingModels(true);
     setModelsState("loading");
@@ -342,7 +416,20 @@ export default function AITab({
     ? opencodeRequired.filter((key) => !Object.keys(parsedHeaders)
       .some((item) => item.trim().toLowerCase() === key))
     : [];
-  const healthChecks = [
+  const searchProviderKey = draft.search_provider.trim().toLowerCase();
+  const searchProviderLabel = SEARCH_PROVIDERS.find(
+    (item) => item.key === searchProviderKey,
+  )?.label || searchProviderKey;
+  const searchKeyReady = Boolean(draft.search_api_key.trim() || cfg?.search_api_key_set);
+  const searchBaseReady = Boolean(draft.search_base_url.trim());
+  const searchCheck: { ok: boolean | null; label: string } = !searchProviderKey
+    ? { ok: null, label: "联网搜索（未启用，可选）" }
+    : searchProviderKey === "searxng" && !searchBaseReady
+      ? { ok: false, label: "联网搜索：缺 SearXNG 实例 Base URL" }
+      : searchProviderKey !== "searxng" && !searchKeyReady
+        ? { ok: false, label: `联网搜索（${searchProviderLabel}）：缺搜索 API Key` }
+        : { ok: true, label: `联网搜索已启用（${searchProviderLabel}）` };
+  const healthChecks: { ok: boolean | null; label: string }[] = [
     { ok: draft.enabled, label: "启用 AI 初审" },
     { ok: Boolean(draft.base_url.trim()), label: "Base URL" },
     { ok: Boolean(draft.model.trim()), label: "模型 ID" },
@@ -350,7 +437,9 @@ export default function AITab({
     ...(opencodeBase
       ? [{ ok: missingOpencode.length === 0 && !headersError, label: "OpenCode 请求头（UA / client / session）" }]
       : []),
+    searchCheck,
   ];
+  const healthDefect = healthChecks.some((item) => item.ok === false);
   const modelMissing = Boolean(
     models.length > 0 && draft.model.trim() && !models.includes(draft.model.trim()),
   );
@@ -374,9 +463,66 @@ export default function AITab({
     patch({ extra_headers_text: JSON.stringify(merged, null, 2) });
   }
 
-  const busy = loading || saving || testing || loadingModels;
+  async function startRereview() {
+    if (!seasonId || rereviewBlocked || rereviewRunning) return;
+    const count = reReview?.eligible_count ?? 0;
+    if (
+      !window.confirm(
+        `将使用已保存的 AI 配置重审当前学期 ${count} 首歌曲，覆盖原 AI 审查意见，并可能产生 AI 调用费用；不会改变投稿状态与排期。确定开始？`,
+      )
+    ) {
+      return;
+    }
+    setReReviewStarting(true);
+    onError("");
+    onNotice("");
+    try {
+      const data = await songApi.startAIRereview(seasonId);
+      setReReview(data);
+      onNotice(`已开始 AI 重审：共 ${data.task?.total ?? count} 首，可在下方查看进度或停止。`);
+    } catch (err) {
+      onError(errMessage(err));
+      void loadRereview(true);
+    } finally {
+      setReReviewStarting(false);
+    }
+  }
+
+  async function stopRereview() {
+    if (!seasonId) return;
+    if (!window.confirm("停止 AI 重审？当前正在处理的歌曲会完成，其余歌曲不再重审。")) return;
+    setReReviewStopping(true);
+    onError("");
+    onNotice("");
+    try {
+      const data = await songApi.stopAIRereview(seasonId);
+      setReReview(data);
+      onNotice("已请求停止：当前歌曲处理完后停止重审。");
+    } catch (err) {
+      onError(errMessage(err));
+    } finally {
+      setReReviewStopping(false);
+    }
+  }
+
+  const rereviewTask = reReview?.task || null;
+  const rereviewPercent =
+    rereviewTask && rereviewTask.total > 0
+      ? Math.min(100, Math.round((rereviewTask.done / rereviewTask.total) * 100))
+      : 0;
+  let rereviewBlocked = "";
+  if (!seasonId) rereviewBlocked = "请先在页面顶部选择或新建学期并保存。";
+  else if (!writable) rereviewBlocked = "当前学期已归档，只能查看，不能重审。";
+  else if (!cfg?.ready) rereviewBlocked = "请先保存并启用 AI 配置（Base URL 与模型 ID 齐全）后再重审。";
+  else if (dirty) rereviewBlocked = "上方 AI 配置有未保存修改；重审只使用已保存配置，请先保存。";
+  else if (reReview?.busy_other_season) rereviewBlocked = "其他学期正在重审，同一时间只能运行一个重审任务。";
+  else if (!reReview) rereviewBlocked = "正在读取重审状态…";
+  else if (reReview.eligible_count === 0) rereviewBlocked = "当前学期没有可重审的歌曲。";
+
+  const busy = loading || saving || testing || testingSearch || loadingModels;
 
   return (
+    <>
     <div className="card card-pad song-form">
       <div className="song-form-foot">
         <h3>AI 审核配置</h3>
@@ -400,14 +546,17 @@ export default function AITab({
       <div className="song-ai-health">
         <div className="song-ai-health-head">
           <b>配置体检</b>
-          <span className={`badge ${healthChecks.every((item) => item.ok) ? "badge-success" : "badge-warning"}`}>
-            {healthChecks.every((item) => item.ok) ? "全部就绪" : "有缺项"}
+          <span className={`badge ${healthDefect ? "badge-warning" : "badge-success"}`}>
+            {healthDefect ? "有缺项" : "全部就绪"}
           </span>
         </div>
         <ul>
           {healthChecks.map((item) => (
-            <li key={item.label} className={item.ok ? "ok" : "bad"}>
-              <span>{item.ok ? "✓" : "!"}</span> {item.label}
+            <li
+              key={item.label}
+              className={item.ok === false ? "bad" : item.ok ? "ok" : "optional"}
+            >
+              <span>{item.ok === false ? "!" : item.ok ? "✓" : "–"}</span> {item.label}
             </li>
           ))}
         </ul>
@@ -561,6 +710,11 @@ export default function AITab({
               placeholder={cfg?.search_api_key_set ? "已保存，留空表示不修改" : "未配置"}
               onChange={(e) => patch({ search_api_key: e.target.value })}
             />
+            {draft.search_provider === "deepseek" && (
+              <small className="muted">
+                填 DeepSeek 开放平台的 API Key（可与上面 AI 用的 Key 相同）；走 DeepSeek 自研搜索引擎，按成功请求计费。
+              </small>
+            )}
           </label>
         </div>
         {draft.search_provider === "searxng" && (
@@ -597,6 +751,20 @@ export default function AITab({
               onChange={(e) => patch({ agent_max_steps: Number(e.target.value) })}
             />
           </label>
+        </div>
+
+        <div className="song-ai-actions">
+          <span className="muted">搜索检查</span>
+          <div className="song-inline-buttons">
+            <button
+              className="btn btn-secondary btn-sm"
+              type="button"
+              onClick={testSearch}
+            >
+              {testingSearch ? "测试中…" : "测试搜索"}
+            </button>
+            <span className="muted">用当前搜索参数发一次「上海天气」查询，不落库。</span>
+          </div>
         </div>
 
         <button
@@ -670,5 +838,124 @@ export default function AITab({
         </button>
       </div>
     </div>
+
+    <div className="card card-pad song-rereview">
+      <div className="song-form-foot">
+        <h3>AI 重审所有歌曲</h3>
+        <div className="song-badges">
+          <span className="badge badge-neutral">排除初审未通过 / 审核未通过</span>
+          {rereviewTask && (
+            <span
+              className={`badge ${
+                rereviewTask.status === "running"
+                  ? "badge-brand"
+                  : rereviewTask.status === "done"
+                    ? "badge-success"
+                    : rereviewTask.status === "failed"
+                      ? "badge-danger"
+                      : "badge-warning"
+              }`}
+            >
+              {rereviewTask.status === "running"
+                ? rereviewTask.stopping
+                  ? "正在停止…"
+                  : "重审中"
+                : rereviewTask.status === "done"
+                  ? "已完成"
+                  : rereviewTask.status === "stopped"
+                    ? "已停止"
+                    : "失败"}
+            </span>
+          )}
+        </div>
+      </div>
+      <p className="muted">
+        使用已保存的 AI 配置和当前学期准入规则，对当前学期除「初审未通过」「审核未通过」外的全部投稿
+        重新执行 AI 审核，并覆盖原 AI 审查意见（判定、理由、置信度、审核时间）。
+        不会改变投稿状态或排期，也不会通知学生；后台逐首执行，可随时停止。
+      </p>
+
+      {rereviewBlocked && !rereviewRunning && (
+        <div className="song-alert song-alert-warn song-rereview-hint">{rereviewBlocked}</div>
+      )}
+
+      <div className="song-rereview-meta">
+        <span>
+          当前学期可重审：<b>{reReview ? reReview.eligible_count : "…"}</b> 首
+        </span>
+        {rereviewTask && rereviewTask.status === "running" && (
+          <span className="muted">
+            已处理 {rereviewTask.done}/{rereviewTask.total} · 已更新意见 {rereviewTask.succeeded}
+            （其中新判不通过 {rereviewTask.rejected}）· 失败 {rereviewTask.failed} · 跳过{" "}
+            {rereviewTask.skipped}
+          </span>
+        )}
+      </div>
+
+      {rereviewTask && rereviewTask.status === "running" && (
+        <div
+          className="song-progress"
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={rereviewTask.total}
+          aria-valuenow={rereviewTask.done}
+          aria-label="AI 重审进度"
+        >
+          <span style={{ width: `${rereviewPercent}%` }} />
+        </div>
+      )}
+
+      {rereviewTask && rereviewTask.status !== "running" && (
+        <div className="song-rereview-result">
+          <p>
+            <b>
+              {rereviewTask.status === "done"
+                ? "上次重审完成"
+                : rereviewTask.status === "stopped"
+                  ? "上次重审已停止"
+                  : "上次重审失败"}
+            </b>
+            ：共 {rereviewTask.total} 首，已处理 {rereviewTask.done} 首，更新意见{" "}
+            {rereviewTask.succeeded} 首（其中新判不通过 {rereviewTask.rejected} 首），失败{" "}
+            {rereviewTask.failed} 首，跳过 {rereviewTask.skipped} 首。
+          </p>
+          {rereviewTask.last_error && (
+            <p className="song-hint-error">最近错误：{rereviewTask.last_error}</p>
+          )}
+          <p className="muted">
+            重审仅更新 AI 审查意见，未改变投稿状态与排期；结果可在「投稿检索」「审核队列」查看。
+          </p>
+        </div>
+      )}
+
+      <div className="song-form-foot">
+        <span className="muted">
+          {dirty && cfg?.ready ? "上方 AI 配置有未保存修改，请先保存再重审。" : ""}
+        </span>
+        {rereviewRunning && (
+          <button
+            className="btn btn-secondary"
+            type="button"
+            onClick={() => void stopRereview()}
+            disabled={reReviewStopping || Boolean(rereviewTask?.stopping)}
+          >
+            {reReviewStopping || rereviewTask?.stopping ? "正在停止…" : "停止重审"}
+          </button>
+        )}
+        <button
+          className="btn btn-primary"
+          type="button"
+          onClick={() => void startRereview()}
+          disabled={Boolean(rereviewBlocked) || rereviewRunning || reReviewStarting || reReviewStopping}
+        >
+          {reReviewStarting
+            ? "正在发起…"
+            : rereviewRunning
+              ? "AI 重审中…"
+              : "AI 重审所有歌曲"}
+        </button>
+      </div>
+    </div>
+    </>
   );
 }

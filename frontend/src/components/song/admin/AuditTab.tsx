@@ -7,6 +7,10 @@ const ACTIONS = [
   ["ai_review", "AI 初审"],
   ["ai_fallback", "AI 转人工"],
   ["ai_retry", "重试 AI 初审"],
+  ["ai_rereview", "AI 重审"],
+  ["ai_rereview_start", "开始 AI 重审"],
+  ["ai_rereview_stop", "停止 AI 重审"],
+  ["ai_rereview_finish", "AI 重审完成"],
   ["approve", "人工通过"],
   ["reject", "人工驳回"],
   ["appeal", "申请复核"],
@@ -30,6 +34,7 @@ const ACTIONS = [
   ["season_config_update", "保存学期配置"],
   ["ai_config_update", "保存 AI 配置"],
   ["ai_test", "测试 AI 连接"],
+  ["ai_search_test", "测试联网搜索"],
   ["export_submissions", "导出投稿"],
   ["export_schedule", "导出排期"],
 ] as const;

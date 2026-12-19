@@ -10,6 +10,7 @@ import { errMessage, isForbidden } from "./pure";
 const SEARCH_PROVIDERS = [
   { key: "", label: "不启用联网搜索" },
   { key: "bocha", label: "博查 Bocha" },
+  { key: "deepseek", label: "DeepSeek（联网搜索）" },
   { key: "tavily", label: "Tavily" },
   { key: "serper", label: "Serper (Google)" },
   { key: "searxng", label: "SearXNG（自建）" },
@@ -79,6 +80,10 @@ export default function AITab() {
   const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [searchTesting, setSearchTesting] = useState(false);
+  const [searchTestResult, setSearchTestResult] = useState<
+    { ok: boolean; text: string } | null
+  >(null);
   const [testResult, setTestResult] = useState<
     { ok: boolean; text: string } | null
   >(null);
@@ -351,6 +356,34 @@ export default function AITab() {
     }
   };
 
+  /** 测试联网搜索：用当前页面填写的搜索参数真发一次固定词查询，后端不落库。 */
+  const runSearchTest = async () => {
+    const headers = parseHeaders();
+    if (!headers) return;
+    setSearchTesting(true);
+    setSearchTestResult(null);
+    setError("");
+    setNotice("");
+    try {
+      const d = await postcardAdminApi.testAISearch(draftProbe(headers));
+      if (d.ok) {
+        const parts = [
+          "搜索联通正常",
+          d.latency_ms != null ? `${d.latency_ms}ms` : "",
+          d.count != null ? `返回 ${d.count} 条` : "",
+          d.sample_title ? `首条「${d.sample_title}」` : "",
+        ].filter(Boolean);
+        setSearchTestResult({ ok: true, text: parts.join(" · ") });
+      } else {
+        setSearchTestResult({ ok: false, text: d.error || "测试联网搜索失败" });
+      }
+    } catch (e) {
+      setSearchTestResult({ ok: false, text: errMessage(e) });
+    } finally {
+      setSearchTesting(false);
+    }
+  };
+
   const uploadSample = async () => {
     if (!sampleFile) return setError("请选择一张样例照片。");
     setError("");
@@ -398,6 +431,27 @@ export default function AITab() {
     }
   };
 
+  const searchProviderKey = searchProvider.trim().toLowerCase();
+  const searchProviderLabel = SEARCH_PROVIDERS.find(
+    (item) => item.key === searchProviderKey,
+  )?.label || searchProviderKey;
+  const searchKeyReady = Boolean(searchApiKey.trim() || config?.search_api_key_set);
+  const searchBaseReady = Boolean(searchBaseUrl.trim());
+  const searchCheck: { ok: boolean | null; label: string } = !searchProviderKey
+    ? { ok: null, label: "联网搜索（未启用，可选）" }
+    : searchProviderKey === "searxng" && !searchBaseReady
+      ? { ok: false, label: "联网搜索：缺 SearXNG 实例 Base URL" }
+      : searchProviderKey !== "searxng" && !searchKeyReady
+        ? { ok: false, label: `联网搜索（${searchProviderLabel}）：缺搜索 API Key` }
+        : { ok: true, label: `联网搜索已启用（${searchProviderLabel}）` };
+  const healthChecks: { ok: boolean | null; label: string }[] = [
+    { ok: enabled, label: "启用 AI 审核" },
+    { ok: Boolean(baseUrl.trim()), label: "Base URL" },
+    { ok: Boolean(model.trim()), label: "模型 ID" },
+    searchCheck,
+  ];
+  const healthDefect = healthChecks.some((item) => item.ok === false);
+
   if (loading) return <p className="pa-muted">加载中…</p>;
 
   return (
@@ -407,6 +461,25 @@ export default function AITab() {
       <p className="pa-hint">
         状态：{config?.ready ? "配置完整，AI 审核可用" : "配置不完整（启用开关 / Base URL / 模型 ID 缺一不可；API Key 视服务商可选），登记会转人工复核"}
       </p>
+
+      <section className="pa-card pa-health" aria-label="配置体检">
+        <div className="pa-card-head">
+          <h3 className="pa-card-title">配置体检</h3>
+          <span className={`badge ${healthDefect ? "badge-warning" : "badge-success"}`}>
+            {healthDefect ? "有缺项" : "全部就绪"}
+          </span>
+        </div>
+        <ul>
+          {healthChecks.map((item) => (
+            <li
+              key={item.label}
+              className={item.ok === false ? "bad" : item.ok ? "ok" : "optional"}
+            >
+              <span>{item.ok === false ? "!" : item.ok ? "✓" : "–"}</span> {item.label}
+            </li>
+          ))}
+        </ul>
+      </section>
 
       <section className="pa-card">
         <h3 className="pa-card-title">接口配置</h3>
@@ -577,6 +650,11 @@ export default function AITab() {
             placeholder={config?.search_api_key_set ? "••••••••" : "未配置"}
           />
         </label>
+        {searchProvider === "deepseek" && (
+          <p className="pa-hint">
+            填 DeepSeek 开放平台的 API Key（可与上面 AI 用的 Key 相同）；走 DeepSeek 自研搜索引擎，按成功请求计费。
+          </p>
+        )}
         {searchProvider === "searxng" && (
           <label className="pa-field">
             <span>SearXNG 实例 Base URL</span>
@@ -607,6 +685,23 @@ export default function AITab() {
             onChange={(e) => setAgentMaxSteps(Number(e.target.value))}
           />
         </label>
+        <div className="pa-inline">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={searchTesting}
+            onClick={() => void runSearchTest()}
+          >
+            {searchTesting ? "测试中…" : "测试搜索"}
+          </button>
+          <span className="pa-hint">用当前搜索参数发一次「上海天气」查询，不落库。</span>
+        </div>
+        {searchTestResult && (
+          <p className={searchTestResult.ok ? "pa-ok" : "pa-error"} role="status">
+            {searchTestResult.ok ? "✅ " : "❌ "}
+            {searchTestResult.text}
+          </p>
+        )}
         <label className="pa-field">
           <span>前置提示词（每次 AI 请求都会作为系统提示词附在最前）</span>
           <textarea

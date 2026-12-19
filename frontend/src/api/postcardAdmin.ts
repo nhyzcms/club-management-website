@@ -111,6 +111,14 @@ export interface AIModelsResult {
   error?: string;
 }
 
+export interface AISearchTestResult {
+  ok: boolean;
+  latency_ms?: number;
+  count?: number;
+  sample_title?: string;
+  error?: string;
+}
+
 /** 临时覆盖的 AI 连接参数（未保存草稿试连用，后端不落库）。 */
 export interface AIProbeInput {
   base_url?: string;
@@ -359,6 +367,13 @@ const realPostcardAdminApi = {
       "/admin/ai/test/",
       { method: "POST", body: JSON.stringify(input) },
     ),
+
+  /** 测试联网搜索：用传入的草稿参数发一次固定词真实搜索（不落库、不回显 api_key）。 */
+  testAISearch: (input: AIProbeInput = {}) =>
+    request<AISearchTestResult>("/admin/ai/search-test/", {
+      method: "POST",
+      body: JSON.stringify(input),
+    }),
 
   /** 拉取服务商模型列表（{base_url}/models），供「模型选择」下拉；不内置清单。 */
   aiModels: (input: AIProbeInput = {}) =>

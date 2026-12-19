@@ -274,6 +274,42 @@ export interface SongAITestResult {
   error?: string;
 }
 
+export interface SongAISearchTestResult {
+  ok: boolean;
+  latency_ms?: number;
+  count?: number;
+  sample_title?: string;
+  error?: string;
+}
+
+export interface SongAIRereviewTask {
+  job_id: string;
+  season_id: number;
+  season_name: string;
+  status: "running" | "done" | "stopped" | "failed";
+  total: number;
+  done: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  rejected: number;
+  started_at: string;
+  updated_at: string;
+  finished_at: string | null;
+  actor_id: number | null;
+  actor_name: string;
+  last_error: string;
+  stopping: boolean;
+}
+
+export interface SongAIRereviewStatus {
+  season_id: number | null;
+  eligible_count: number;
+  excluded_statuses: string[];
+  task: SongAIRereviewTask | null;
+  busy_other_season: boolean;
+}
+
 export interface SongAuditLog {
   id: number;
   action: string;
@@ -291,6 +327,27 @@ export interface SongSubmissionPage {
   page: number;
   page_size: number;
   results: SongSubmission[];
+}
+
+/** 管理端学生名单行（含未投稿学生）。 */
+export interface SongStudentRow {
+  id: number;
+  real_name: string;
+  grade: string;
+  grade_key: string;
+  class_name: string;
+  class_locked: boolean;
+  submit_count: number;
+  success_count: number;
+  submission_count: number;
+}
+
+export interface SongStudentPage {
+  season: SongSeasonInfo | null;
+  total: number;
+  page: number;
+  page_size: number;
+  results: SongStudentRow[];
 }
 
 export interface SongAuditPage {
@@ -455,8 +512,16 @@ export const songApi = {
     request("/admin/ai/", { method: "PUT", body: JSON.stringify(data) }),
   testAIConfig: (data: SongAIConfigInput & { dry_run?: boolean }): Promise<SongAITestResult> =>
     request("/admin/ai/test/", { method: "POST", body: JSON.stringify(data) }),
+  testAISearch: (data: SongAIConfigInput): Promise<SongAISearchTestResult> =>
+    request("/admin/ai/search-test/", { method: "POST", body: JSON.stringify(data) }),
   aiModels: (data: SongAIConfigInput): Promise<{ ok: boolean; models?: string[]; error?: string }> =>
     request("/admin/ai/models/", { method: "POST", body: JSON.stringify(data) }),
+  aiRereviewStatus: (seasonId?: number | null): Promise<SongAIRereviewStatus> =>
+    request(withQuery("/admin/ai/rereview/", { season: seasonId })),
+  startAIRereview: (seasonId: number): Promise<SongAIRereviewStatus> =>
+    request(withQuery("/admin/ai/rereview/", { season: seasonId }), { method: "POST" }),
+  stopAIRereview: (seasonId: number): Promise<SongAIRereviewStatus> =>
+    request(withQuery("/admin/ai/rereview/stop/", { season: seasonId }), { method: "POST" }),
   reviewQueue: (seasonId?: number | null): Promise<{
     season: SongSeasonInfo | null;
     writable: boolean;
@@ -490,6 +555,14 @@ export const songApi = {
     page?: number;
     page_size?: number;
   }): Promise<SongSubmissionPage> => request(withQuery("/admin/submissions/", params)),
+  students: (params: {
+    season?: number | null;
+    grade?: string;
+    klass?: string;
+    q?: string;
+    page?: number;
+    page_size?: number;
+  }): Promise<SongStudentPage> => request(withQuery("/admin/students/", params)),
   audit: (params: { season?: number | null; action?: string; page?: number; page_size?: number }): Promise<SongAuditPage> =>
     request(withQuery("/admin/audit/", params)),
   weekReport: (
@@ -533,6 +606,8 @@ export const songApi = {
     draws: SongDraw[];
     no_candidate?: boolean;
     next_week_changed?: boolean;
+    /** 下一跑操日已落库排期（通常为空，当天首次访问才惰性抽取）。 */
+    next_day: { date: string; draws: SongDraw[] } | null;
   }> => request("/broadcast/today/"),
   broadcastAction: (drawId: number, action: "played" | "invalid", note = "") =>
     request(`/broadcast/draws/${drawId}/`, { method: "POST", body: JSON.stringify({ action, note }) }),

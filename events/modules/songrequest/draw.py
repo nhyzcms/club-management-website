@@ -472,9 +472,14 @@ def undo_redraw(draw_id: int, actor) -> SongDraw:
             raise lifecycle.SongStateError("新歌曲已经播放，不能撤销重抽")
         if SongSubmission.objects.filter(
             student_id=old.student_id,
-            status__in=SongSubmission.ACTIVE_STATUSES,
+            status__in=SongSubmission.POOL_STATUSES,
         ).exclude(pk=old.pk).exists():
-            raise lifecycle.SongStateError("该同学已有新的活跃投稿，不能恢复这首")
+            raise lifecycle.SongStateError("该同学已有其他待播 / 已排期歌曲，不能恢复这首")
+        from .models import SongStudent
+
+        student = SongStudent.objects.select_for_update().get(pk=old.student_id)
+        if student.success_count >= lifecycle._success_limit():
+            raise lifecycle.SongStateError("该同学本学期已有一首歌被播放，不能恢复这首")
         now = timezone.now()
         if refill is not None and refill.pk != old.pk and refill.status == SongSubmission.STATUS_SCHEDULED:
             refill.status = SongSubmission.STATUS_APPROVED

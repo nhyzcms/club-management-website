@@ -399,4 +399,57 @@ describe("AI 配置预设", () => {
       timeout_seconds: 60,
     });
   });
+
+  it("配置体检展示联网搜索缺项，测试搜索使用草稿参数并展示结果", async () => {
+    const { postcardAdminApi } = await import("../api/postcardAdmin");
+    vi.spyOn(postcardAdminApi, "aiConfig").mockResolvedValue({
+      configured: true,
+      enabled: true,
+      ready: true,
+      base_url: "https://api.deepseek.com/v1",
+      model: "deepseek-flash",
+      extra_headers: {},
+      timeout_seconds: 20,
+      temperature: 0,
+      ip_blacklist: [],
+      prompt_prefix: "",
+      api_key_set: true,
+      search_provider: "tavily",
+      search_api_key_set: false,
+      search_base_url: "",
+      search_max_results: 5,
+      agent_max_steps: 6,
+    });
+    vi.spyOn(postcardAdminApi, "aiSamples").mockResolvedValue({
+      results: [],
+      sample_ready: true,
+    });
+    vi.spyOn(postcardAdminApi, "aiModels").mockResolvedValue({
+      ok: true,
+      models: ["deepseek-flash"],
+    });
+    const search = vi.spyOn(postcardAdminApi, "testAISearch").mockResolvedValue({
+      ok: true,
+      latency_ms: 18,
+      count: 3,
+      sample_title: "上海天气",
+    });
+
+    const { default: AITab } = await import("../components/postcard/admin/AITab");
+    render(<AITab />);
+
+    expect(await screen.findByText(/联网搜索（Tavily）：缺搜索 API Key/)).toBeTruthy();
+    expect(screen.getByText("有缺项")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText(/搜索 API Key/), { target: { value: "tv-key" } });
+    expect(screen.getByText("全部就绪")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "测试搜索" }));
+    await waitFor(() => expect(search).toHaveBeenCalledTimes(1));
+    expect(search.mock.calls[0][0]).toMatchObject({
+      search_provider: "tavily",
+      search_api_key: "tv-key",
+    });
+    expect(await screen.findByText(/搜索联通正常/)).toBeTruthy();
+  });
 });

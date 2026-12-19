@@ -130,6 +130,52 @@ describe("点歌 AI 配置", () => {
     });
   });
 
+  it("联网搜索未启用时体检显示可选且不影响就绪，测试搜索用草稿参数", async () => {
+    vi.spyOn(songApi, "aiConfig").mockResolvedValue(
+      aiConfig({ base_url: "https://api.deepseek.com/v1", model: "deepseek-flash", extra_headers: {} }),
+    );
+    vi.spyOn(songApi, "aiModels").mockResolvedValue({ ok: true, models: ["deepseek-flash"] });
+    const search = vi.spyOn(songApi, "testAISearch").mockResolvedValue({
+      ok: true,
+      latency_ms: 18,
+      count: 3,
+      sample_title: "上海天气",
+    });
+    const onNotice = vi.fn();
+    const onError = vi.fn();
+    render(<AITab onError={onError} onNotice={onNotice} />);
+    await waitFor(() => expect(screen.getByText("全部就绪")).toBeTruthy());
+    expect(screen.getByText(/联网搜索（未启用，可选）/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText(/搜索服务预设/), { target: { value: "tavily" } });
+    fireEvent.change(screen.getByLabelText(/搜索 API Key/), { target: { value: "tv-key" } });
+    fireEvent.click(screen.getByRole("button", { name: "测试搜索" }));
+    await waitFor(() => expect(search).toHaveBeenCalled());
+    expect(search.mock.calls[0][0]).toMatchObject({
+      search_provider: "tavily",
+      search_api_key: "tv-key",
+    });
+    await waitFor(() =>
+      expect(onNotice).toHaveBeenCalledWith(expect.stringContaining("联网搜索联通正常")),
+    );
+  });
+
+  it("联网搜索启用但缺 Key 时体检报缺项", async () => {
+    vi.spyOn(songApi, "aiConfig").mockResolvedValue(
+      aiConfig({
+        base_url: "https://api.deepseek.com/v1",
+        model: "deepseek-flash",
+        extra_headers: {},
+        search_provider: "tavily",
+        search_api_key_set: false,
+      }),
+    );
+    vi.spyOn(songApi, "aiModels").mockResolvedValue({ ok: true, models: ["deepseek-flash"] });
+    render(<AITab onError={vi.fn()} onNotice={vi.fn()} />);
+    expect(await screen.findByText(/联网搜索（Tavily）：缺搜索 API Key/)).toBeTruthy();
+    expect(screen.getByText("有缺项")).toBeTruthy();
+  });
+
   it("已存 OpenCode 配置缺请求头时，体检可一键补全", async () => {
     vi.spyOn(songApi, "aiConfig").mockResolvedValue(aiConfig());
     vi.spyOn(songApi, "aiModels").mockResolvedValue({ ok: true, models: ["deepseek-v4.1-flash"] });
@@ -178,6 +224,85 @@ describe("审核不通过弹窗", () => {
     );
     expect(screen.getByText(/教师审核：不适合校园播放/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "申请人工复核" })).toBeNull();
+  });
+});
+
+describe("点歌 AI 重审所有歌曲", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("未选择学期时禁用重审按钮", async () => {
+    vi.spyOn(songApi, "aiConfig").mockResolvedValue(aiConfig());
+    vi.spyOn(songApi, "aiModels").mockResolvedValue({ ok: true, models: ["deepseek-v4.1-flash"] });
+    render(<AITab onError={vi.fn()} onNotice={vi.fn()} />);
+    expect(await screen.findByText(/请先在页面顶部选择或新建学期并保存/)).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "AI 重审所有歌曲" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it("发起后显示进度并可停止", async () => {
+    vi.spyOn(songApi, "aiConfig").mockResolvedValue(aiConfig());
+    vi.spyOn(songApi, "aiModels").mockResolvedValue({ ok: true, models: ["deepseek-v4.1-flash"] });
+    vi.spyOn(songApi, "aiRereviewStatus").mockResolvedValue({
+      season_id: 1,
+      eligible_count: 3,
+      excluded_statuses: ["ai_rejected", "rejected"],
+      task: null,
+      busy_other_season: false,
+    });
+    const task = {
+      job_id: "job-1",
+      season_id: 1,
+      season_name: "测试学期",
+      status: "running" as const,
+      total: 3,
+      done: 1,
+      succeeded: 1,
+      failed: 0,
+      skipped: 0,
+      rejected: 0,
+      started_at: "2026-12-19T00:00:00+08:00",
+      updated_at: "2026-12-19T00:00:01+08:00",
+      finished_at: null,
+      actor_id: 1,
+      actor_name: "teacher",
+      last_error: "",
+      stopping: false,
+    };
+    const start = vi.spyOn(songApi, "startAIRereview").mockResolvedValue({
+      season_id: 1,
+      eligible_count: 3,
+      excluded_statuses: ["ai_rejected", "rejected"],
+      task,
+      busy_other_season: false,
+    });
+    const stop = vi.spyOn(songApi, "stopAIRereview").mockResolvedValue({
+      season_id: 1,
+      eligible_count: 3,
+      excluded_statuses: ["ai_rejected", "rejected"],
+      task: { ...task, stopping: true },
+      busy_other_season: false,
+    });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const onNotice = vi.fn();
+    render(<AITab seasonId={1} writable onError={vi.fn()} onNotice={onNotice} />);
+    const startBtn = (await screen.findByRole("button", {
+      name: "AI 重审所有歌曲",
+    })) as HTMLButtonElement;
+    await waitFor(() => expect(startBtn.disabled).toBe(false));
+    fireEvent.click(startBtn);
+    await waitFor(() => expect(start).toHaveBeenCalledWith(1));
+    await waitFor(() =>
+      expect(document.querySelector(".song-rereview-meta")?.textContent).toContain("3 首"),
+    );
+    expect(await screen.findByText(/已处理 1\/3/)).toBeTruthy();
+    expect(onNotice).toHaveBeenCalledWith(expect.stringContaining("已开始 AI 重审"));
+    fireEvent.click(screen.getByRole("button", { name: "停止重审" }));
+    await waitFor(() => expect(stop).toHaveBeenCalledWith(1));
+    const stoppingBtn = (await screen.findByRole("button", {
+      name: "正在停止…",
+    })) as HTMLButtonElement;
+    expect(stoppingBtn.disabled).toBe(true);
   });
 });
 

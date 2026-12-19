@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { PDFJS_CMAP_URL as CMAP_URL, loadPdfjs } from "./pdfjsLoader";
 
 /**
  * PDF 原件预览（保真排版）：用 pdf.js 把每一页画到 canvas 上。
@@ -16,56 +17,10 @@ import { useEffect, useRef, useState } from "react";
  * （IntersectionObserver + 预取 600px），且总页数封顶 ``MAX_PAGES``。一次性把 40 页
  * A4 画成 canvas 会吃掉几百 MB 显存/内存，长文档直接让低端机崩标签页。
  */
-declare global {
-  interface Window {
-    pdfjsLib?: any;
-  }
-}
-
-const BASE = "/static/pdfjs";
-const SCRIPT_URL = `${BASE}/pdf.min.js`;
-const WORKER_URL = `${BASE}/pdf.worker.min.js`;
-const CMAP_URL = `${BASE}/cmaps/`;
 const MAX_PAGES = 24;
 const MAX_CANVAS_WIDTH = 900;
 /** canvas 背衬分辨率上限（dpr 取 2 就能看清小字；再高只是白烧内存）。 */
 const MAX_DPR = 2;
-
-let pdfjsPromise: Promise<any> | null = null;
-
-function loadPdfjs(): Promise<any> {
-  if (window.pdfjsLib) {
-    pdfjsPromise = Promise.resolve(window.pdfjsLib);
-    return pdfjsPromise;
-  }
-  if (pdfjsPromise) return pdfjsPromise;
-
-  pdfjsPromise = new Promise((resolve, reject) => {
-    const fail = () => {
-      pdfjsPromise = null; // 允许下次重试（网络抖动）
-      reject(new Error("pdf.js 加载失败"));
-    };
-    const existing = document.querySelector<HTMLScriptElement>("script[data-pdfjs]");
-    const script = existing ?? document.createElement("script");
-    script.addEventListener("load", () => {
-      const lib = window.pdfjsLib;
-      if (!lib) {
-        fail();
-        return;
-      }
-      lib.GlobalWorkerOptions.workerSrc = WORKER_URL;
-      resolve(lib);
-    }, { once: true });
-    script.addEventListener("error", fail, { once: true });
-    if (!existing) {
-      script.src = SCRIPT_URL;
-      script.async = true;
-      script.dataset.pdfjs = "1";
-      document.head.appendChild(script);
-    }
-  });
-  return pdfjsPromise;
-}
 
 export default function PdfPreview({ url }: { url: string }) {
   const hostRef = useRef<HTMLDivElement>(null);

@@ -209,7 +209,7 @@ class ProfileQuotaTests(SongFixture):
         self.assertIn("真实姓名", str(ctx.exception))
 
     @mock.patch("events.modules.songrequest.ai.queue_review", return_value="")
-    def test_submission_quota_and_active(self, _queue):
+    def test_multiple_pending_allowed(self, _queue):
         services.set_profile(
             self.season, self.student_user,
             grade_key="g6", class_name="1班",
@@ -220,12 +220,23 @@ class ProfileQuotaTests(SongFixture):
             url="https://music.163.com/song?id=1",
         )
         self.assertEqual(first.status, SongSubmission.STATUS_AI_PENDING)
-        with self.assertRaises(services.SubmissionError):
+        second = services.create_submission(
+            self.season, self.student_user,
+            title="七里香", artist="周杰伦", platform="netease",
+            url="https://music.163.com/song?id=2",
+        )
+        self.assertEqual(second.status, SongSubmission.STATUS_AI_PENDING)
+        quotas = services.quotas(self.season, self.student_user)
+        self.assertTrue(quotas["active"])
+        self.assertEqual(quotas["daily_used"], 2)
+        # 每日上限仍生效（而非「已有一首活跃投稿」）。
+        with self.assertRaises(services.SubmissionError) as ctx:
             services.create_submission(
                 self.season, self.student_user,
-                title="七里香", artist="周杰伦", platform="netease",
-                url="https://music.163.com/song?id=2",
+                title="稻香", artist="周杰伦", platform="netease",
+                url="https://music.163.com/song?id=3",
             )
+        self.assertIn("每天最多提交", str(ctx.exception))
 
     @mock.patch("events.modules.songrequest.ai.queue_review", return_value="")
     def test_daily_limit_after_rejects(self, _queue):
@@ -838,10 +849,34 @@ class AdminConsoleTests(SongFixture):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["models"], ["m1", "m2"])
 
+    def test_ai_search_test_uses_draft_parameters(self):
+        with mock.patch(
+            "events.modules.songrequest.views.ai_search.test_connection",
+            return_value={"ok": True, "latency_ms": 20, "count": 2, "sample_title": "上海天气"},
+        ) as probe:
+            resp = self.client.post(
+                "/events/song/admin/ai/search-test/",
+                {
+                    "search_provider": "tavily",
+                    "search_api_key": "sk-search-draft",
+                    "search_max_results": 3,
+                },
+                format="json",
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(resp.data["ok"])
+        cfg = probe.call_args[0][0]
+        self.assertEqual(cfg.search_provider, "tavily")
+        self.assertEqual(cfg.search_api_key, "sk-search-draft")
+        self.assertEqual(cfg.search_max_results, 3)
+        # 草稿只用于试跑，不落库。
+        self.assertFalse(SongAIConfig.objects.exists())
+
     def test_ai_config_requires_manage_permission(self):
         self.client.force_authenticate(user=self.student_user)
         self.assertEqual(self.client.get("/events/song/admin/ai/").status_code, 403)
         self.assertEqual(self.client.post("/events/song/admin/ai/models/").status_code, 403)
+        self.assertEqual(self.client.post("/events/song/admin/ai/search-test/").status_code, 403)
 
     def test_seasons_list_and_historical_read(self):
         old = SongSeason.objects.create(
@@ -998,7 +1033,7 @@ class AdminConsoleTests(SongFixture):
         row = next(item for item in resp.data["results"] if item["id"] == self.submission.pk)
         self.assertFalse(row["can_undo_review"])
 
-    def test_rejected_submission_cannot_undo_with_new_active(self):
+    def test_rejected_submission_can_undo_with_new_pending(self):
         self.submission.status = SongSubmission.STATUS_REJECTED
         self.submission.save(update_fields=["status"])
         second = self.make_submission(
@@ -1008,7 +1043,7 @@ class AdminConsoleTests(SongFixture):
         resp = self.client.get("/events/song/admin/submissions/")
         first_row = next(item for item in resp.data["results"] if item["id"] == self.submission.pk)
         second_row = next(item for item in resp.data["results"] if item["id"] == second.pk)
-        self.assertFalse(first_row["can_undo_review"])
+        self.assertTrue(first_row["can_undo_review"])
         self.assertFalse(second_row["can_undo_review"])
 
     def test_export_schedule_xlsx(self):

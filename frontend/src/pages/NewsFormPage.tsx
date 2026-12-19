@@ -544,7 +544,8 @@ export default function NewsFormPage({ mobile = false }: Props = {}) {
               videoUpload={uploadNewsVideo}
               iframeEmbed
               wordImport
-              placeholder="开始撰写正文，或从 Word 导入…"
+              pdfImport
+              placeholder="开始撰写正文，或从 Word / PDF 导入…"
             />
           </div>
 
