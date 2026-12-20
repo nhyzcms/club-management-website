@@ -19,6 +19,7 @@ import DeliberationPanel from "./DeliberationPanel";
 import ExhibitionPanel from "./ExhibitionPanel";
 import SurveyPanel from "./SurveyPanel";
 import type { ActivityViewer } from "./types";
+import "../../styles/list.css";
 
 export default function ActivityDetailShell({
   a,

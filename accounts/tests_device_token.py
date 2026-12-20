@@ -7,7 +7,7 @@ import re
 from unittest import mock
 
 from django.core.cache import cache
-from django.test import TestCase, override_settings
+from django.test import RequestFactory, TestCase, override_settings
 
 from . import device_token
 from .device_token import (
@@ -225,3 +225,41 @@ class AnonymousWriteNeedsStableTokenTest(TestCase):
         # 没有文件 → 400「请选择文件」，而不是「请刷新页面」
         self.assertEqual(resp.status_code, 400)
         self.assertIn("选择文件", resp.json()["detail"])
+
+class UaFamilyFlagTest(TestCase):
+    """R6：UA 家族不符（同令牌换了浏览器/设备）→ ua_mismatch 标记。"""
+
+    UA_CHROME = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
+    )
+    UA_CHROME_NEXT = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+    )
+    UA_FIREFOX = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) "
+        "Gecko/20100101 Firefox/134.0"
+    )
+
+    def setUp(self):
+        cache.clear()
+
+    def _req(self, ua):
+        return RequestFactory().get("/", HTTP_USER_AGENT=ua, REMOTE_ADDR="203.0.113.9")
+
+    def test_same_browser_version_bump_is_not_a_mismatch(self):
+        token_id = "a" * 32
+        device_token.record_issue(token_id, self._req(self.UA_CHROME))
+        flags = device_token.assess_request(self._req(self.UA_CHROME_NEXT), token_id)
+        self.assertNotIn("ua_mismatch", flags)
+
+    def test_different_browser_family_is_flagged(self):
+        token_id = "b" * 32
+        device_token.record_issue(token_id, self._req(self.UA_CHROME))
+        flags = device_token.assess_request(self._req(self.UA_FIREFOX), token_id)
+        self.assertIn("ua_mismatch", flags)
+
+    def test_unknown_token_is_not_flagged(self):
+        flags = device_token.assess_request(self._req(self.UA_FIREFOX), "c" * 32)
+        self.assertNotIn("ua_mismatch", flags)
