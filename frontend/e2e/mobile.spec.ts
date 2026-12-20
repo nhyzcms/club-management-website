@@ -232,6 +232,13 @@ test.describe("移动版（登录）", () => {
     await expect(other).toHaveClass(/is-open/);
   });
 
+  test("校园全景：手机外壳（空态）", async ({ page }) => {
+    await page.goto("/#/panorama");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("校园全景");
+    await expect(page.locator(".m-pano .mw-hint")).toContainText("拖动或滑动即可环视校园。");
+  });
+
   test("教程与加入：列表 → 详情 / 公告确认 → 问卷", async ({ page }) => {
     await page.goto("/#/m/tutorials");
     await page.getByText("E2E 教程：投稿指南").first().click();

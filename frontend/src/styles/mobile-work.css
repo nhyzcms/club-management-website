@@ -514,3 +514,10 @@
 .m-about .about-block-inner { padding: 0 14px 14px; }
 .m-about .about-pdf { min-height: 420px; }
 .m-about .docx-host { max-height: 60vh; }
+
+/* ---------- 手机版校园全景（/panorama 内联手机外壳） ---------- */
+.m-pano .pano-stage-wrap { margin: 0 0 12px; border-radius: 14px; }
+.m-pano .pano-stage { height: 52vh; min-height: 260px; }
+.m-pano .pano-strip { margin: 0 -16px; padding: 4px 16px 10px; }
+.m-pano .pano-desc { font-size: 13.5px; margin: 0 0 12px; }
+.m-pano .pano-note { margin: 0 0 12px; }
