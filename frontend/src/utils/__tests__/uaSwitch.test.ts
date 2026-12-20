@@ -94,6 +94,13 @@ describe("decideUaSwitch", () => {
     expect(decideUaSwitch("mobile", "desktop", "#/m/tasks/12")).toBe("/tasks/12");
   });
 
+  it("共用路由（内联按 UA 切版式）跨类别也不跳，保住深链接", () => {
+    expect(decideUaSwitch("desktop", "mobile", "#/feedback/5")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/feedback")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/v/abcd1234")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/announcements/3")).toBeNull();
+  });
+
   it("已经在目标侧就不跳（避免多此一举）", () => {
     expect(decideUaSwitch("desktop", "mobile", "#/m/news/42")).toBeNull();
     expect(decideUaSwitch("mobile", "desktop", "#/news/42")).toBeNull();
