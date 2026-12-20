@@ -494,3 +494,23 @@
 /* StepUp 安全验证（复用 .m-auth 外壳） */
 .m-auth .stepup-methods { flex-wrap: wrap; }
 .m-auth .stepup-row .btn { flex: none; }
+
+/* ---------- 手机版关于我们（/about 内联手机外壳） ---------- */
+.m-about .page-head { padding: 12px 14px; border-radius: 14px; overflow: hidden; }
+.m-about .page-head .detail-container { padding-top: 0; }
+.m-about .detail-title { font-size: 21px; }
+.m-about .about-layout { display: flex; flex-direction: column; align-items: stretch; gap: 12px; padding: 12px 0 0; }
+.m-about .about-toc {
+  position: static; flex-direction: row; flex-wrap: wrap; gap: 6px;
+  padding: 0; border: 0; background: transparent;
+}
+.m-about .about-toc a {
+  padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--r-pill);
+  background: var(--bg); font-size: 12.5px; color: var(--ink-700);
+}
+.m-about .about-blocks { gap: 12px; }
+.m-about .about-block { border-radius: 14px; }
+.m-about .about-block-head { padding: 12px 14px; }
+.m-about .about-block-inner { padding: 0 14px 14px; }
+.m-about .about-pdf { min-height: 420px; }
+.m-about .docx-host { max-height: 60vh; }

@@ -221,6 +221,17 @@ test.describe("移动版（登录）", () => {
     await expect(page.locator(".m-auth")).toContainText("安全验证");
   });
 
+  test("关于我们：手机外壳 + 目录 chips + 区块点开", async ({ page }) => {
+    await page.goto("/#/about");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("关于我们");
+    await expect(page.locator(".m-about .about-toc a").first()).toBeVisible();
+    await expect(page.locator("section.about-block#block-intro")).toContainText("社团简介");
+    const other = page.locator("section.about-block").last();
+    await other.locator(".about-block-toggle").click();
+    await expect(other).toHaveClass(/is-open/);
+  });
+
   test("教程与加入：列表 → 详情 / 公告确认 → 问卷", async ({ page }) => {
     await page.goto("/#/m/tutorials");
     await page.getByText("E2E 教程：投稿指南").first().click();
