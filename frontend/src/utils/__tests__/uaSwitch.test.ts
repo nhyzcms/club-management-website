@@ -110,6 +110,8 @@ describe("decideUaSwitch", () => {
     expect(decideUaSwitch("desktop", "mobile", "#/security")).toBeNull();
     expect(decideUaSwitch("desktop", "mobile", "#/u/3")).toBeNull();
     expect(decideUaSwitch("desktop", "mobile", "#/u/3?tab=verification")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/schedule")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/verify?action=change_password&next=/security")).toBeNull();
   });
 
   it("已经在目标侧就不跳（避免多此一举）", () => {
