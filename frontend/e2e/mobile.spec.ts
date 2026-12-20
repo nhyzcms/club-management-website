@@ -184,6 +184,31 @@ test.describe("移动版（登录）", () => {
     await expect(page.locator(".m-sec .sec-method-body")).toBeVisible();
   });
 
+  test("用户主页：/u/:id 手机版（自己的资料 + 分区切换）", async ({ page }) => {
+    const me = await (await page.request.get("/auth/me/")).json();
+    await page.goto(`/#/u/${me.user.id}`);
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-prof-head")).toBeVisible();
+    await page.locator(".m-prof-tabs .mw-chip", { hasText: "账号认证" }).click();
+    await expect(page).toHaveURL(/tab=verification/);
+    await expect(page.locator('.m-prof-tabs .mw-chip[aria-selected="true"]')).toHaveText("账号认证");
+    await page.locator(".m-prof-tabs .mw-chip", { hasText: "账号与安全" }).click();
+    await expect(page).toHaveURL(/#\/security$/);
+    await expect(page.locator(".m-page-title")).toHaveText("账号与安全");
+
+    const convs = await (await page.request.get("/messaging/conversations/")).json();
+    const list = convs.results ?? convs;
+    const other = list[0]?.participants?.find((p: { id: number }) => p.id !== me.user.id);
+    expect(other).toBeTruthy();
+    await page.goto(`/#/u/${other.id}`);
+    await expect(page.locator(".m-prof-head")).toBeVisible();
+    await expect(page.getByRole("button", { name: "发私信" })).toBeVisible();
+
+    await page.goto("/#/u/999999");
+    await expect(page.locator(".m-page-title")).toHaveText("用户主页");
+    await expect(page.locator(".mw-hint")).toHaveText("用户不存在。");
+  });
+
   test("教程与加入：列表 → 详情 / 公告确认 → 问卷", async ({ page }) => {
     await page.goto("/#/m/tutorials");
     await page.getByText("E2E 教程：投稿指南").first().click();
