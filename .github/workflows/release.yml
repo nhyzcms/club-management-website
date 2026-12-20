@@ -92,7 +92,7 @@ jobs:
           BRANCH="release/v${VERSION}"
 
           git checkout -b "$BRANCH"
-          git add pyproject.toml CHANGELOG.md
+          git add pyproject.toml CHANGELOG.md uv.lock
           if git diff --cached --quiet; then
             echo "::error::版本号没有变化（当前已经是 v${VERSION}？）"
             exit 1
