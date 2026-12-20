@@ -53,7 +53,6 @@
 | 404 | 资源不存在或不可见 |
 | 409 | 状态冲突；登录保护期（`login_protection`，携带 `retry_after`，单位秒） |
 | 429 | 限流：登录失败为 `login_throttled`（携带 `retry_after`，单位秒）；其他接口为 DRF 标准 `{"detail": …}`。**浏览器导航**（`Accept` 含 `text/html`）拿到 429 时返回一张 HTML 说明页（`ThrottleHTMLMiddleware`）；SPA / API 仍是 JSON |
-| 503 | 维护模式（全站，期间不触达业务） |
 
 - **公开读限流**：`/about/`、`/panorama/` 与 `/legacy/`、`/legacy-retro/` 的读方法（`GET` / `HEAD` / `OPTIONS`）共用一份按 IP 的兜底桶（默认 300 次/分）；写方法不占读额度。超出回 `429`（标准 `detail`，不带 `reason`）。
 - **`/legacy/` 与 `/legacy-retro/` 不是 API**：它们是服务端直出的只读 HTML 页面（旧浏览器精简版及其复古前端），同样占上面那份公开读额度，超出时返回 legacy 自己的 429 提示页（带 `Retry-After`）。见 [旧浏览器精简版](../guides/legacy-readonly.md)。

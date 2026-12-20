@@ -102,8 +102,7 @@ news, reviews, tutorials, recruitment, attachments, rest_framework_tus
 
 | 中间件 | 说明 |
 |---|---|
-| `common.middleware.BasicAuthGateMiddleware` | test 环境整站 HTTP Basic 闸门；只在 `TEST_BASIC_AUTH_USER` / `TEST_BASIC_AUTH_PASSWORD` 都配置时启用，生产 no-op；`/healthz/` 豁免。放在最前，连维护页 / 静态 / 媒体一起挡 |
-| `common.middleware.MaintenanceModeMiddleware` | 维护旗标 `run/MAINTENANCE` 存在时返回 503 HTML；不碰 DB / session，**必须**先于 Session/CSRF/Tus |
+| `common.middleware.BasicAuthGateMiddleware` | test 环境整站 HTTP Basic 闸门；只在 `TEST_BASIC_AUTH_USER` / `TEST_BASIC_AUTH_PASSWORD` 都配置时启用，生产 no-op；`/healthz/` 豁免。放在最前，连静态 / 媒体一起挡 |
 | `common.middleware.AdminIPAllowlistMiddleware` | `/admin/` 的 IP 白名单（`ADMIN_ALLOWED_IPS`，issue #382）：留空 no-op；配置后非白名单来源一律 404；只拦 `/admin`，SPA / API / 静态不受影响 |
 | `common.middleware.ThrottleHTMLMiddleware` | 浏览器导航（`Accept: text/html`）拿到 429 时换成一张说明页；SPA / API 仍是 JSON 契约 |
 | `legacy.middleware.LegacyOldBrowserRedirectMiddleware` | IE1–4（UA `MSIE 1.`–`MSIE 4.`）访问 `/legacy` 或 `/legacy/**` 时 302 到 `/legacy-retro/` 对应路径（保留子路径与查询串，`Vary: User-Agent`）；放在路由前、安全中间件之前 |
@@ -237,7 +236,6 @@ B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy
 
 字段归属：认证开关 / 有效期 / 注册宽限 / 自助注册与认领 → `AuthPolicy`；各类额度 → `RateLimitPolicy`；上传上限 → `UploadPolicy`；内容审核 / 评论 / 私信 → `ContentPolicy`。部署窗口与保留份数不在策略表里，读 `.env` 的 `CLUB_DEPLOY_*`。
 
-维护拦截是**文件旗标**而非 DB：`run/MAINTENANCE`（由 `manage.py maintenance on|off|status` 写；旧更新器已删除，历史遗留的 `reason=update` 旗标仍可能出现），中间件只读文件、绝不读策略表，避免 `migrate` 时死锁 SQLite。
 
 ## 四、前端构建配置
 
@@ -293,7 +291,6 @@ CI 另外断言 `frontend/dist/surveyjs/survey.core.min.js` 存在（`.github/wo
 | 数据库 / Redis / worker 数 | `.env`（`DB_*` / `REDIS_URL` / `GUNICORN_WORKERS`） | 重建容器；数据迁移与回滚见 deployment.md |
 | 限流额度、上传上限、评论 / 私信开关、认证有效期 | Django admin「认证策略 / 频控策略 / 上传策略 / 内容策略」 | 即时（`save()` 失效缓存） |
 | 部署窗口 / 保留份数 | `.env`（`CLUB_DEPLOY_WINDOW_START/END` / `CLUB_DEPLOY_TZ` / `CLUB_DEPLOY_KEEP_IMAGES` / `CLUB_DEPLOY_KEEP_DUMPS`） | 下一次 `deploy.sh tick` 生效（`.env` 由脚本读取） |
-| 全站维护拦截 | `sudo docker exec club-app python manage.py maintenance on --message "..."` | 即时（文件旗标，无需重启） |
 | CORS 来源、DRF 全局配置、中间件、分页大小 | `config/settings.py` | 改代码 + 重启 |
 | 前端构建行为 | `frontend/webpack.config.js` / `package.json` / `tsconfig.json` | 重新 `npm run build` |
 

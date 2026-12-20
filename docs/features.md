@@ -230,7 +230,6 @@ SurveyJS 问卷本体独立于活动：**发起活动时即可设计**，创建�
 - **容器化部署**：CI 构建镜像（`image.yml`）→ `Deploy` 登记 → 服务器 `club-deploy.timer` 在夜间窗口内重建容器；宿主机只留 nginx / PG / pgbouncer / Redis 与运行时资产。
 - **更新与回滚**：发布走 SemVer（`release.yml` + Milestone），部署走容器 CD（`deploy.sh stage/apply/now/rollback`），apply 前自动 `pg_dump`、健康检查失败自动回滚；旧「GitHub Release + 更新守护进程」已于 2026-11-20 弃用，更新器代码与 `UpdaterPolicy` 表于 2026-11-21 删除。
 - **版本可见**：页脚常驻版本号（发布版 `vX.Y.Z`；开发版 `vX.Y.Z+距 tag 提交数`，如 `v1.1.1+2`，悬停看完整版本、提交与构建时间）；发新版后首次访问弹一次「更新了什么」，按发行说明版本判，只列社员可见改动（`ci` / `test` / `chore` / `build` 不进）；页脚「更新日志」入口展示最近 5 次发版。`GET /version/`、`GET /changelog/`、`GET /changelog/history/` 公开可查。
-- **维护模式**：`manage.py maintenance on / off / status`（写 `run/MAINTENANCE`）。
 - **运行时旋钮**：四张单例策略表（Auth / RateLimit / Upload / Content，[ADR-0046](adr/0046-site-settings-split.md)），后台可改、免重启。
 - **统一数据根**：`media/`、`private_media/`、`data/` 的布局与换根剧本见 [统一数据根](operations/data-root.md)。
 - **风控封禁**（`accounts/risk.py`）：按 R1 扫描敏感路径 / R2 404 洪水 / R3 登录撞库三个规则自动封 IP 网段（IPv4 `/32`、IPv6 `/64`），默认即拦、`RISK_BAN=0` 可整体停用；登录用户与 `/auth/` `/admin/` 等入口永不被封。后台「账户 → 风控封禁」可解封 / 把候选转正式，服务器侧可用 `manage.py lift_ban` 应急；「账号设备」支持封禁单台设备（登录 403）。
@@ -269,7 +268,7 @@ events/       活动壳 + 形态模块 modules/postcard（通用 CRUD 已下线�
 about/        关于页五块内容
 announcements/全站弹窗公告与已读台账
 attachments/  统一附件与 tus 可续传上传
-common/       站点策略、维护模式、富文本清洗、公开策略视图
+common/       站点策略、富文本清洗、公开策略视图
 exam_board/   考试看板（批次课表 + 误刊广播）
 legacy/       旧浏览器只读版（`/legacy/` 与复古前端 `/legacy-retro/`，服务端直出 HTML，GET / HEAD）
 messaging/    评论区 / 私信 / 通知 / 横幅

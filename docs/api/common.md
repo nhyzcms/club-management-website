@@ -1,6 +1,6 @@
 # 公共 API（站点策略与站点级行为）
 
-`common` app 提供的站点级公共能力：运行时策略的**公开子集**（`GET /site-policy/`）、运行版本与发行说明（`GET /version/`、`GET /changelog/`、`GET /changelog/history/`）、维护模式 503 拦截、`media/file/` 固定目录的公开服务，以及旋钮的 admin 编辑路径。`common` 自身没有 `urls.py`——这几个路径均由 `config/urls.py` 直接挂载。
+`common` app 提供的站点级公共能力：运行时策略的**公开子集**（`GET /site-policy/`）、运行版本与发行说明（`GET /version/`、`GET /changelog/`、`GET /changelog/history/`）、`media/file/` 固定目录的公开服务，以及旋钮的 admin 编辑路径。`common` 自身没有 `urls.py`——这几个路径均由 `config/urls.py` 直接挂载。
 
 > 全局约定（认证 / 错误 / 分页 / CSRF）见 [API 总览](README.md)。相关设计记录：[ADR-0010](../adr/0010-runtime-site-policy.md)
 
@@ -11,7 +11,7 @@
 - **版本与发行说明（`common/version.py` / `common/changelog.py`）**：`build_info.json` / `changelog.json` / `changelog_history.json` 由 CI 在 `docker build` 前生成、随镜像分发（都不进仓库）；本地开发没有构建产物时，版本回落到已安装包元数据（`source="pyproject"`），发行说明回落到仓库里的 `CHANGELOG.md`。三个端点都 `AllowAny`、`Cache-Control: no-store`。
 - **认证**：`/site-policy/`、`/version/`、`/changelog/`、`/changelog/history/` 均为 `AllowAny` 且 `authentication_classes = []`——匿名 GET，不碰 session / CSRF；`/file/{path}` 亦无鉴权。
 - **密钥与基础设施**（`SECRET_KEY`、SMTP、Turnstile secret、`FRONTEND_URL`、MEDIA 路径）仍在 `config/settings.py` + `.env`，改完需重启；**secret 永不下发**。
-- **写入路径**：旋钮只走 Django admin（`is_staff` + 对应领域表的 `change_*` 权限，四张单例、禁增删、changelist 直接跳表单）；无产品侧写接口。维护旗标走 `manage.py maintenance on|off`。
+- **写入路径**：旋钮只走 Django admin（`is_staff` + 对应领域表的 `change_*` 权限，四张单例、禁增删、changelist 直接跳表单）；无产品侧写接口。
 
 ## 端点一览
 
@@ -167,17 +167,6 @@ curl -I http://localhost:8000/file/ClassIsland快速使用指南.pdf
 
 ## 站点级行为（非 `common` 端点，但由本模块承载）
 
-### 维护模式 503
-
-`common.middleware.MaintenanceModeMiddleware` 位于中间件链最前（先于 Session / CSRF / 认证）：只要旗标文件 `run/MAINTENANCE` 存在，**任何请求**都直接返回 503 HTML 维护页，跳过其余中间件与视图。
-
-- 渲染不传 request（不碰 DB / session / CSRF / context processor），只用内联 CSS，不依赖 `frontend/dist`；响应带 `Cache-Control: no-store`。
-- `Retry-After`：更新进行中（`reason=update`）为 `5`，运维拦截（`reason=ops`）为 `120`。
-- 旗标文件即事实源（JSON，含 `reason` / `message` / `step` / `step_index` / `step_total` / `sha` / `resume_ops` / `ops_message`），中间件只读文件、不读策略表——避免 migrate 期间 SQLite 死锁。
-- 更新时页面按 8 步展示进度（`drain` 拦截访问 → `backup` 备份数据库 → `unpack` 解包 → `sync` 替换文件 → `deps` 同步依赖 → `migrate` 迁移 → `collectstatic` 收集静态 → `reload` 重载服务；回滚另显示「正在回滚到上一版本」，进度百分比按 `step_index / step_total` 计算）。**这套进度页只属于旧更新器**；容器部署的 `deploy.sh` 不写维护旗标，切换时的不可用窗口仅几秒。
-- 运维入口：`manage.py maintenance on|off|status`。`on` 可带 `--message`（显示在维护页）；更新进行中执行 `on` 会记下 `resume_ops`，更新结束后自动恢复运维拦截；`off` 不会中止进行中的更新（只取消「结束后的运维拦截」）。
-- 影响面：维护页对**全站**（含 `/admin/`）生效，API 客户端同样收到 503 HTML（非 JSON）。
-
 ### 升级与发布（容器 CD）
 
 生产升级不再由应用进程完成。`common/updater.py` / `scripts/updater.py` 与 `UpdaterPolicy` 表已于 2026-11-21 彻底删除（迁移 `common/0023`），应用内没有任何自动更新路径。
@@ -209,7 +198,6 @@ curl -I http://localhost:8000/file/ClassIsland快速使用指南.pdf
 | 快照读取与默认值 | `common/policy.py`（`get_policy` / `SitePolicy` / `invalidate_policy_cache` / `format_byte_cap`） |
 | 四张单例策略表与 admin 编辑 | `common/models.py`（`AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy`）、`common/admin.py` |
 | 公开视图 | `common/views.py`（`SitePolicyView` / `VersionView` / `ChangelogView` / `healthz`） |
-| 维护拦截与旗标 | `common/middleware.py`、`common/maintenance.py`、`common/management/commands/maintenance.py` |
 | 版本快照 | `common/version.py`、`common/management/commands/version.py`、`scripts/gen-build-info.sh` |
 | 发行说明 | `common/changelog.py` / `common/changelog_parse.py`、`scripts/gen_changelog.py` |
 | 升级与发布 | `.github/workflows/ci.yml`（`release` job）/ `image.yml` / `deploy.yml` / `release.yml`、`scripts/deploy.sh` |

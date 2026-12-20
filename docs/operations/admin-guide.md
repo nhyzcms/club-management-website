@@ -307,7 +307,7 @@ B5 起原来的单例「站点策略」拆成四张单页（`通用` 下并列�
 | 上传策略 | 同步上传单文件上限（默认 50MB）、tus 图 / 视频上限（默认 500MB）、问卷附件每日总字节配额（默认 200MB / 24h） |
 | 内容策略 | 开启内容审核（关闭后新建新闻 / 互动 / 教程直接通过；已有待审不批量通过）、启用评论区、评论最大嵌套深度（1 = 仅根评论）、启用私信（关闭后前端不再显示入口，发信 403） |
 
-生产部署窗口与保留份数在 `.env` 的 `CLUB_DEPLOY_WINDOW_START/END` / `CLUB_DEPLOY_TZ` / `CLUB_DEPLOY_KEEP_IMAGES` / `CLUB_DEPLOY_KEEP_DUMPS`（改完由 `deploy.sh` 在下次 tick 读取）；旧更新器与「更新策略」页已删除，`UPDATE_GITHUB_*` 只被裸机安装脚本沿用。全站维护拦截不在这些页面——它是文件旗标 `run/MAINTENANCE`，由 `sudo docker exec club-app python manage.py maintenance on|off|status` 控制。
+生产部署窗口与保留份数在 `.env` 的 `CLUB_DEPLOY_WINDOW_START/END` / `CLUB_DEPLOY_TZ` / `CLUB_DEPLOY_KEEP_IMAGES` / `CLUB_DEPLOY_KEEP_DUMPS`（改完由 `deploy.sh` 在下次 tick 读取）；旧更新器与「更新策略」页已删除，`UPDATE_GITHUB_*` 只被裸机安装脚本沿用。
 
 > 「同步上传单文件上限」同时是**全景图导入的上限**（全景图走同步通路，见 15）；改小它可能让已上线的全景导入上限也跟着变小。
 

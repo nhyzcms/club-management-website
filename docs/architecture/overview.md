@@ -29,18 +29,17 @@
 ### 中间件链（顺序即行为）
 
 1. `BasicAuthGateMiddleware`（仅 test 环境；`TEST_BASIC_AUTH_USER` / `TEST_BASIC_AUTH_PASSWORD` 都配置才启用，生产 no-op；`/healthz/` 豁免）
-2. `MaintenanceModeMiddleware` —— 维护旗标；开启时全站 503，不触达数据库与会话
-3. `AdminIPAllowlistMiddleware` —— `/admin/` 来源 IP 白名单（`ADMIN_ALLOWED_IPS` 为空时 no-op；配置后非白名单 404）
-4. `ThrottleHTMLMiddleware` —— 浏览器导航的 429 换成 HTML 说明页；SPA / API 仍是 JSON
-5. `LegacyOldBrowserRedirectMiddleware` —— IE1–4 访问 `/legacy` / `/legacy/**` 时 302 到 `/legacy-retro/` 对应路径（保留子路径与查询串，`Vary: User-Agent`）
-6. Django 标准件：安全 → 会话 → CORS → Locale → Common → CSRF → 认证 → Messages → X-Frame-Options
-7. `PasswordChangeRequiredMiddleware` —— 管理员重置密码后的强制改密闸门（只放行改密 / 自身状态 / 登出 / 静态资源）
-8. `DeviceTokenMiddleware` —— 统一设备令牌：请求阶段挂 `request.device_token`，响应阶段种 HttpOnly Cookie（[ADR-0047](../adr/0047-unified-device-token.md)）
-9. `RiskGuardMiddleware` —— 风控封禁（R1 扫描路径 / R2 404 洪水 / R3 登录撞库）；须在设备令牌之后、多端会话之前
-10. `MultiDeviceSessionMiddleware` —— 多端登录：最多 3 台设备同时在线，第 4 台顶掉最久未活动的那台（[ADR-0028](../adr/0028-multi-device-login.md)）
-11. `LoginThrottleMiddleware` —— 登录保护与节流
-12. `ApiLoginRedirectMiddleware` —— 未登录 XHR 的 302 改写为 401 JSON（[issue #416](https://github.com/nhyzcms/club-management-website/issues/416)）
-13. `TusMiddleware` —— TUS 可续传上传的请求头解析
+2. `AdminIPAllowlistMiddleware` —— `/admin/` 来源 IP 白名单（`ADMIN_ALLOWED_IPS` 为空时 no-op；配置后非白名单 404）
+3. `ThrottleHTMLMiddleware` —— 浏览器导航的 429 换成 HTML 说明页；SPA / API 仍是 JSON
+4. `LegacyOldBrowserRedirectMiddleware` —— IE1–4 访问 `/legacy` / `/legacy/**` 时 302 到 `/legacy-retro/` 对应路径（保留子路径与查询串，`Vary: User-Agent`）
+5. Django 标准件：安全 → 会话 → CORS → Locale → Common → CSRF → 认证 → Messages → X-Frame-Options
+6. `PasswordChangeRequiredMiddleware` —— 管理员重置密码后的强制改密闸门（只放行改密 / 自身状态 / 登出 / 静态资源）
+7. `DeviceTokenMiddleware` —— 统一设备令牌：请求阶段挂 `request.device_token`，响应阶段种 HttpOnly Cookie（[ADR-0047](../adr/0047-unified-device-token.md)）
+8. `RiskGuardMiddleware` —— 风控封禁（R1 扫描路径 / R2 404 洪水 / R3 登录撞库）；须在设备令牌之后、多端会话之前
+9. `MultiDeviceSessionMiddleware` —— 多端登录：最多 3 台设备同时在线，第 4 台顶掉最久未活动的那台（[ADR-0028](../adr/0028-multi-device-login.md)）
+10. `LoginThrottleMiddleware` —— 登录保护与节流
+11. `ApiLoginRedirectMiddleware` —— 未登录 XHR 的 302 改写为 401 JSON（[issue #416](https://github.com/nhyzcms/club-management-website/issues/416)）
+12. `TusMiddleware` —— TUS 可续传上传的请求头解析
 
 `/legacy`、`/legacy-retro`、`/legacy-new` 及其子路径（`accounts/middleware.py:is_legacy_readonly_path()`，含无尾斜杠 301 的那一跳）整段跳过 `MultiDeviceSessionMiddleware`、`PasswordChangeRequiredMiddleware`、`ValidityEnforcementMiddleware`：旧浏览器只读版承诺「不读 Cookie、不写 Cookie、不碰 session」，响应不带 `Set-Cookie`，共享缓存才可能命中（见 [旧浏览器精简版](../guides/legacy-readonly.md)）。响应带 `Vary: User-Agent`（按 UA 分 IE3/IE4/其他三套字节），不带 `Vary: Cookie`。
 
@@ -68,7 +67,7 @@
 | App | 职责 | 关键概念 | 参考 |
 |---|---|---|---|
 | `accounts` | 账号、登录 / 会话、身份认证、社员身份编号、安全验证、账号安全中心、资料与头像 | 多端登录（3 台）、登录保护、陌生设备挑战、滚动密钥、登录事件、能力投影 `can_*` | [API](../api/accounts.md) · [访问控制](../guides/access-control.md) · [账号与安全](../guides/account-security.md) |
-| `common` | 站点策略、版本信息、维护模式、跨模块公共模型 | 四张领域策略表（认证 / 频控 / 上传 / 内容）、`/version/`、`/changelog/` 与 `/changelog/history/`；`Tag`（表名沿用 `tasks_tag`）；`ContentTarget` 内容锚点（评论 / 审核 / 举报 / 附件的宿主定位） | [API](../api/common.md) |
+| `common` | 站点策略、版本信息、跨模块公共模型 | 四张领域策略表（认证 / 频控 / 上传 / 内容）、`/version/`、`/changelog/` 与 `/changelog/history/`；`Tag`（表名沿用 `tasks_tag`）；`ContentTarget` 内容锚点（评论 / 审核 / 举报 / 附件的宿主定位） | [API](../api/common.md) |
 | `news` | 社团新闻 | 发布审核门控 | [API](../api/news.md) |
 | `activities` | 活动（众议 / 征集 / 展示 / 调研） | 生命周期（`state.calc_state` 判定）、复审、问卷绑定 | [API](../api/activities.md) · [问卷指南](../guides/surveys.md) |
 | `events` | 活动壳 / 重大活动宿主（明信片互寄、跑操点歌） | 惰性流转（`lifecycle.touch`）、到点自动关闭、形态模块 `module_key`；通用活动 CRUD 已下线 | [明信片 API](../api/postcard.md) · [点歌 API](../api/songrequest.md) |

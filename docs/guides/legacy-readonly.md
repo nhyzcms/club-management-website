@@ -12,7 +12,6 @@
 - 不是第二套前端：不复制数据、不建缓存表、不写库、不碰账号。每个请求直接查主站同一个数据库，内容永远是活的。
 - `/legacy` 少尾斜杠会 **301** 到 `/legacy/`（少了这条会掉进 SPA 兜底变成白屏）；`/legacy/` 下未匹配的路径回 legacy 自己的中文 404 页。`/legacy-retro/` 同理有自己的 404 页。
 - 只接受 `GET` / `HEAD`，其余方法 405；浏览器直接 POST 还会先被 CSRF 中间件挡成 403。`HEAD` 与 `GET` 返回同样的响应头（200 时同样带 `Content-Length`，供缓存 / 下载器判断资源长度）；兜底图端点也遵守这条。
-- 站点维护模式（`run/MAINTENANCE`）期间与其他路径一样回 503。
 - **环境标识**：`SITE_ENV=test` 时页面最顶部挂 TEST 横幅（含「返回生产」链），404 页也挂；生产页脚给「测试环境」入口，test 不显示。页脚每个环境都有版本 chip 与「更新日志」入口（数据源与主站同一个 `common.changelog.changelog_entry()`；无内容时给空状态，不是 404）。HTTP 页面会按 `request.is_secure()` 改用 `LEGACY_HTTP_*` 地址，避免从 HTTP 点「返回生产」又跳回 HTTPS。
 
 ## 页面

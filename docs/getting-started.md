@@ -177,7 +177,6 @@ cd frontend && npx playwright test                        # e2e job（需已装�
 | `uv run python manage.py createsuperuser` | 创建超级管理员 |
 | `uv run python manage.py startapp <name>` | 新建 Django app（之后要注册进 `INSTALLED_APPS`） |
 | `uv run python manage.py collectstatic --noinput` | 收集静态文件（生产） |
-| `uv run python manage.py maintenance on / off / status` | 全站维护拦截旗标（写 `run/MAINTENANCE`，`on` 可加 `--message`） |
 | `cd frontend && npm ci` | 按 lockfile 安装前端依赖 |
 | `cd frontend && npm run dev` | 前端开发服务器（:3000，HMR） |
 | `cd frontend && npm run build` | 生产构建 → `frontend/dist/` |
@@ -197,7 +196,7 @@ club-management-website/
 ├── activities/        # 活动（众议 / 征集 / 展示 / 调研）与问卷
 ├── events/            # 活动壳 + 形态模块（明信片互寄）
 ├── attachments/       # 统一附件与 tus 可续传上传
-├── common/            # 站点策略、维护模式、富文本清洗、公开策略视图
+├── common/            # 站点策略、富文本清洗、公开策略视图
 ├── exam_board/        # 考试看板（批次课表 + 题目误刊广播）
 ├── legacy/            # 旧浏览器只读版（服务端直出 HTML，`/legacy/` 与复古前端 `/legacy-retro/`，不依赖前端产物）
 ├── messaging/         # 评论区 / 私信 / 通知 / 横幅公告

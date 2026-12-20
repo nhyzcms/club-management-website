@@ -29,7 +29,6 @@ Nginx
 - 前端 `frontend/dist/` 由 Django 的 `TEMPLATES["DIRS"]` 直接渲染，`STATICFILES_DIRS` 收集其静态资源；**没有独立的前端服务**。
 - **没有更新守护进程**。旧的 `scripts/updater.py` / `common/updater.py` 与 `UpdaterPolicy` 表已于 2026-11-21 删除，生产升级只有容器一条路径：「CI 推镜像 → 窗口内重建容器」。容器带 `restart: unless-stopped` 且 Docker 已 `enable`，重启机器后站点自动恢复。
 - 明信片照片清理由独立的 **`club-postcard-gc.timer`**（hourly，`Persistent=true`）驱动 `manage.py postcard_photo_gc`；它与 web 服务生命周期解耦，安装脚本自动创建并启用。
-- 维护拦截是**文件旗标** `run/MAINTENANCE`，中间件只读文件、不读数据库——保证 `migrate` 期间不会死锁 SQLite。
 
 ### Nginx 两段协议
 
@@ -303,16 +302,6 @@ sudo docker exec club-app python manage.py shell
 ```
 
 > 旧的 `systemctl status|restart|stop club` 已失效：`club.service` 于 2026-11-20 删除。
-
-维护拦截（写 `run/MAINTENANCE`，全站 503，含 `/admin/`）：
-
-```bash
-sudo docker exec club-app python manage.py maintenance on --message "机房维护，预计 30 分钟"
-sudo docker exec club-app python manage.py maintenance status
-sudo docker exec club-app python manage.py maintenance off
-```
-
-更新进行中执行 `on` 会记下 `resume_ops`，更新结束后自动恢复运维拦截；`off` 不会中止进行中的更新。
 
 身份有效期兜底（撤销过期管理员、停用超期未认证账号；登录 / 请求时的惰性执行只覆盖来访问的账号，建议用 cron / systemd timer 定期兜底），并同时发**到期前提醒**（身份还剩两个月 / 一个月，站内通知；台账保证只发一次，见[身份认证](../guides/certification.md#到期前提醒降权预警)）：
 
@@ -679,7 +668,7 @@ sudo docker exec club-app python manage.py collectstatic --noinput
 SQLite 在并发写入时的典型问题：
 
 - SQLite 部署的契约是 **`--workers 1`**；要加 worker 先上 Redis 频道层（[ADR-0021](../adr/0021-postgresql-redis-and-multiworker.md)），并建议同时切 PostgreSQL（SQLite 多写者）。
-- 更新流程里 `migrate` 与 web 请求可能短暂并存，维护页正是为此先把访问拦下来（`drain` 步骤）——不要绕过维护旗标手工 `migrate`。
+- `deploy.sh apply` 在旧容器仍提供服务时跑 `migrate`：迁移必须向后兼容（expand / contract），破坏性变更要分两次发；没有维护页兜底，别指望先拦访问再迁移。
 - 避免大量热点写操作同时发生；必要时错峰批量操作。
 
 ### 8.5 WebSocket 连不上 / 约一分钟断一次
@@ -701,15 +690,9 @@ SQLite 在并发写入时的典型问题：
 - 健康检查失败会自动回滚到上一 tag，日志里能看到 `回滚`；此时站点应仍可用，但版本没变。
 - 想确认当前版本：`deploy.sh status` 的第一行，或 `cat /opt/club/run/applied-release`。
 
-### 8.7 站点一直 503（维护页不撤）
+### 8.7 站点返回 503 / 502
 
-```bash
-cd /opt/club
-set -a; . ./.env; set +a
-sudo docker exec club-app python manage.py maintenance status
-```
-
-`reason=update` 说明有更新 / 回滚卡住（旧更新器时代遗留的旗标；容器部署不写它）：看 `sudo docker logs club-app --tail 200` 与 `sudo tail -100 /var/log/club-deploy.log`，确认后用 `deploy.sh now <tag>` 或 `deploy.sh rollback` 收尾；必要时 `maintenance off` 强制撤下（注意：若更新仍在进行，`off` 只取消「结束后的运维拦截」，不中止更新）。
+维护模式中间件已删除（2026-12-20）——`run/MAINTENANCE` 不再被读取，站点不会再有 503 维护页。整站不可用多半是容器没起来或反代异常：看 `deploy.sh status`、`sudo docker logs club-app --tail 200` 与 `/var/log/nginx/error.log`，用 `deploy.sh rollback` 或 `deploy.sh now <tag>` 恢复。
 
 ## 9. 监控与巡检
 
