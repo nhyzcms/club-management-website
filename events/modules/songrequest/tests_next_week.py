@@ -4,11 +4,14 @@ from __future__ import annotations
 from datetime import timedelta
 from unittest import mock
 
+from django.db import connection
+from django.test import TransactionTestCase
 from rest_framework.test import APIClient
 
 from . import draw, lifecycle
-from .models import SongDraw, SongNextWeekExport, SongWeek
+from .models import SongClass, SongDraw, SongGrade, SongNextWeekExport, SongSeason, SongWeek
 from .tests import SongFixture
+from .timeutils import song_today
 
 
 class NextWeekBase(SongFixture):
@@ -109,3 +112,39 @@ class NextWeekExportViewTests(NextWeekBase):
             )
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["count"], 2)
+
+
+class NextWeekGenerateTransactionTests(TransactionTestCase):
+    """回归：线上 PostgreSQL 下事务外 ``select_for_update`` 直接 500。
+
+    普通 TestCase 整条用例被事务包住，SQLite 又不支持 FOR UPDATE，所以这个坑
+    只有在 autocommit 下才暴露。这里用 TransactionTestCase 让连接处于 autocommit，
+    断言顺延调用确实发生在事务内。
+    """
+
+    def test_defer_stale_draws_runs_inside_transaction(self):
+        today = song_today()
+        season = SongSeason.objects.create(
+            name="2026-2027 第一学期",
+            start_date=today - timedelta(days=30),
+            end_date=today + timedelta(days=120),
+            run_weekdays=[1, 2, 3, 4, 5],
+            status=SongSeason.STATUS_ACTIVE,
+        )
+        grade = SongGrade.objects.create(season=season, key="g1", label="高一", sort=1)
+        SongClass.objects.create(grade=grade, name="1班", sort=1)
+        saturday = today - timedelta(days=today.isoweekday() - 1) + timedelta(days=5)
+        self.assertTrue(connection.get_autocommit())
+        seen = {}
+        real = draw.defer_stale_draws
+
+        def spy(season_arg, day_arg):
+            seen["in_atomic_block"] = connection.in_atomic_block
+            return real(season_arg, day_arg)
+
+        with mock.patch.object(draw, "defer_stale_draws", side_effect=spy):
+            draw.generate_next_week(season, today=saturday)
+        self.assertTrue(
+            seen.get("in_atomic_block"),
+            "defer_stale_draws 必须在事务内执行（select_for_update 需要）",
+        )
