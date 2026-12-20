@@ -100,6 +100,7 @@ export default function MobileMePage() {
     { to: "/m/notifications", label: "通知", badge: "notif" },
     { to: "/m/messages", label: "私信", badge: "dm" },
     { to: "/profile", label: "个人资料", hint: "资料 / 认证 / 登录设备 / 注销账号" },
+    { to: "/security", label: "账号与安全", hint: "密码 / 二次验证 / 登录设备" },
     { to: "/feedback", label: "意见反馈" },
   ];
 

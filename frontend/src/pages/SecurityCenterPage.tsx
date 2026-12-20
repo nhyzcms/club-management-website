@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
+import { isMobileDevice } from "../utils/device";
 import DeviceListPanel from "../components/security/DeviceListPanel";
 import LoginEventsPanel from "../components/security/LoginEventsPanel";
 import TotpPanel from "../components/security/TotpPanel";
@@ -93,8 +95,7 @@ export default function SecurityCenterPage() {
 
   const toggle = (key: RowKey) => setOpen((prev) => (prev === key ? null : key));
 
-  return (
-    <AppShell>
+  const content = (
       <div className="sec-page">
         <header className="sec-hero">
           <h1>账号与安全</h1>
@@ -180,6 +181,15 @@ export default function SecurityCenterPage() {
           <LoginEventsPanel />
         </section>
       </div>
-    </AppShell>
   );
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage title="账号与安全" back="/m/me">
+        <div className="m-sec">{content}</div>
+      </MobilePage>
+    );
+  }
+
+  return <AppShell>{content}</AppShell>;
 }

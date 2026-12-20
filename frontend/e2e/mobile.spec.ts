@@ -175,6 +175,15 @@ test.describe("移动版（登录）", () => {
     await expect(page.locator(".m-auth #force-pw")).toBeVisible();
   });
 
+  test("账号与安全：手机外壳 + 面板可展开", async ({ page }) => {
+    await page.goto("/#/security");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("账号与安全");
+    await expect(page.locator(".m-sec .sec-hero")).toBeVisible();
+    await page.locator(".m-sec .sec-method").first().click();
+    await expect(page.locator(".m-sec .sec-method-body")).toBeVisible();
+  });
+
   test("教程与加入：列表 → 详情 / 公告确认 → 问卷", async ({ page }) => {
     await page.goto("/#/m/tutorials");
     await page.getByText("E2E 教程：投稿指南").first().click();
