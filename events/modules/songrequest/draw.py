@@ -552,23 +552,32 @@ def generate_next_week(season, today=None) -> dict:
 
     只允许在本周跑操日全部结束之后调用：否则会把本周还没播（可能今天
     下午就播）的排期提前当顺延带走。
+
+    整段必须在一个事务里：``defer_stale_draws`` 用 ``select_for_update``，
+    PostgreSQL 下在事务外调用会直接抛 ``TransactionManagementError``（500）；
+    顺带保证多天排期要么全成、要么全不动。
     """
     today = today or song_today()
-    monday_this = today - timedelta(days=today.isoweekday() - 1)
-    if any(season.is_running_on(monday_this + timedelta(days=i)) and
-           monday_this + timedelta(days=i) >= today for i in range(7)):
-        raise lifecycle.SongStateError("本周还有跑操日没结束：结束后再提前生成下周排期")
+    with transaction.atomic():
+        monday_this = today - timedelta(days=today.isoweekday() - 1)
+        if any(season.is_running_on(monday_this + timedelta(days=i)) and
+               monday_this + timedelta(days=i) >= today for i in range(7)):
+            raise lifecycle.SongStateError("本周还有跑操日没结束：结束后再提前生成下周排期")
 
-    monday, _sunday = next_week_bounds(today)
-    days = [monday + timedelta(days=i) for i in range(7) if season.is_running_on(monday + timedelta(days=i))]
-    if not days:
-        raise lifecycle.SongStateError("下一周没有跑操日（已超出学期或都是非跑操日）")
+        monday, _sunday = next_week_bounds(today)
+        days = [
+            monday + timedelta(days=i)
+            for i in range(7)
+            if season.is_running_on(monday + timedelta(days=i))
+        ]
+        if not days:
+            raise lifecycle.SongStateError("下一周没有跑操日（已超出学期或都是非跑操日）")
 
-    # 先按今天把本周未处理的排期结算为顺延（它们会排到下周最前面）。
-    defer_stale_draws(season, today)
-    total = 0
-    for day in days:
-        total += len(ensure_day(season, day, defer_stale=False))
+        # 先按今天把本周未处理的排期结算为顺延（它们会排到下周最前面）。
+        defer_stale_draws(season, today)
+        total = 0
+        for day in days:
+            total += len(ensure_day(season, day, defer_stale=False))
     iso = monday.isocalendar()
     return {
         "iso_year": int(iso[0]),
