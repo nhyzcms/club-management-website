@@ -452,3 +452,16 @@
 .m-auth .alert { margin-bottom: 12px; }
 .m-auth .hint.center { text-align: center; }
 .m-auth .hint a { color: var(--brand-600); text-decoration: underline; }
+
+/* ---------- 手机版账号与安全（/security 内联手机外壳） ---------- */
+.m-sec .sec-page { max-width: none; padding: 0; }
+.m-sec .sec-hero { padding: 16px; border-radius: 14px; margin-bottom: 16px; }
+.m-sec .sec-hero h1 { font-size: 19px; margin-bottom: 12px; color: #fff; }
+.m-sec .sec-quick-card { flex: 1 1 100%; padding: 10px 12px; }
+.m-sec .sec-page h2 { font-size: 16px; margin: 18px 0 6px; }
+.m-sec .sec-subhead { margin-top: 14px; }
+.m-sec .sec-method { padding: 12px; }
+.m-sec .sec-method-status { font-size: 12px; }
+.m-sec .sec-method-body { padding: 0 12px 12px; }
+.m-sec .sec-actions .input { flex: 1 1 100%; }
+.m-sec .sec-event { font-size: 12.5px; }

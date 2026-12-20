@@ -72,6 +72,7 @@ const SHARED_PREFIXES = [
   // 同路由内联按 UA 切版式的页面（页面自己有 isMobile 分支）。
   "/feedback",
   "/v",
+  "/security",
 ];
 
 /** 把 location.hash（如 "#/m/news/3?x=1"）归一成路由路径（"/m/news/3"）。 */
