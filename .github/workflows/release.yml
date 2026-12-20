@@ -92,7 +92,7 @@ jobs:
           BRANCH="release/v${VERSION}"
 
           git checkout -b "$BRANCH"
-          git add pyproject.toml CHANGELOG.md
+          git add pyproject.toml CHANGELOG.md uv.lock
           if git diff --cached --quiet; then
             echo "::error::版本号没有变化（当前已经是 v${VERSION}？）"
             exit 1
@@ -107,7 +107,8 @@ jobs:
             echo
             echo "### 本次提交的变更"
             echo
-            sed -n '/^## \[/,$p' CHANGELOG.md | head -120
+            # 不用 head：它读够就关管道，sed 收到 SIGPIPE 退出 4，set -o pipefail 会让整步失败（PR 建不出来）
+            sed -n '/^## \[/,$p' CHANGELOG.md | sed -n '1,120p'
             echo
             echo "---"
             echo

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import AppShell from "../../components/AppShell";
+import MobilePage from "../../components/MobilePage";
+import { isMobileDevice } from "../../utils/device";
 import { api } from "../../api/client";
 import {
   songApi,
@@ -905,8 +907,7 @@ export default function SongManagePage() {
     ? TABS
     : TABS.filter((item) => item.key === "review" || item.key === "pool");
 
-  return (
-    <AppShell>
+  const pageBody = (
       <div className="page">
         <div className="page-head">
           <div className="container">
@@ -1267,7 +1268,7 @@ export default function SongManagePage() {
                   <textarea className="textarea" rows={3} value={rule.custom_prompt}
                     onChange={(e) => setRule({ ...rule, custom_prompt: e.target.value })} />
                 </label>
-                <button className="btn btn-primary" type="submit" disabled={loading}>保存配置</button>
+                <button className="btn btn-primary song-form-submit" type="submit" disabled={loading}>保存配置</button>
               </fieldset>
             </form>
           )}
@@ -1553,6 +1554,10 @@ export default function SongManagePage() {
           )}
         </div>
       </div>
+  );
+
+  const modals = (
+    <>
 
       {activateOpen && canManage && (
         <ConfirmModal
@@ -1691,6 +1696,24 @@ export default function SongManagePage() {
           {suspendError && <p className="song-hint-error">{suspendError}</p>}
         </ConfirmModal>
       )}
+    </>
+  );
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage title="点歌管理" back="/m/me">
+        <div className="m-song-manage">
+          {pageBody}
+          {modals}
+        </div>
+      </MobilePage>
+    );
+  }
+
+  return (
+    <AppShell>
+      {pageBody}
+      {modals}
     </AppShell>
   );
 }

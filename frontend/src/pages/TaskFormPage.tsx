@@ -7,7 +7,9 @@ import {
   Tag, PRIORITY_LABELS,
 } from "../types/tasks";
 import type { ThreadStatus } from "../types/messaging";
+import MobilePage from "../components/MobilePage";
 import RichTextEditor from "../components/RichTextEditor";
+import { isMobileDevice } from "../utils/device";
 import UserSearchSelect, { type SelectUser } from "../components/UserSearchSelect";
 import CommentThreadStatusField from "../components/CommentThreadStatusField";
 import "./TaskFormPage.css";
@@ -120,6 +122,86 @@ export default function TaskFormPage() {
     );
   }
 
+  const form = (
+    <>
+    <h1 className="task-form-title">{isEdit ? "编辑任务" : "新建任务"}</h1>
+
+    {error && <div className="task-error">{error}</div>}
+
+    <form onSubmit={handleSubmit} className="task-form">
+      <div className="form-field">
+        <label>标题 *</label>
+        <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="输入任务标题" maxLength={200} required />
+      </div>
+
+      <div className="form-field">
+        <label>描述</label>
+        <RichTextEditor content={description} onChange={setDescription} placeholder="详细描述任务内容…" />
+      </div>
+
+      <div className="form-row">
+        <div className="form-field">
+          <label>优先级</label>
+          <select value={priority} onChange={(e) => setPriority(e.target.value as TaskPriority)}>
+            {Object.entries(PRIORITY_LABELS).map(([k, v]) => (
+              <option key={k} value={k}>{v}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <div className="form-field">
+        <label>负责人</label>
+        <UserSearchSelect selected={assignee} onChange={setAssignee} single placeholder="搜索并选择负责人（可选）" />
+      </div>
+
+      <div className="form-field">
+        <label>标签</label>
+        <div className="tag-selector">
+          {tags.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={`tag-option${tagIds.includes(t.id) ? " selected" : ""}`}
+              style={tagIds.includes(t.id) ? { backgroundColor: t.color, color: "#fff" } : { borderColor: t.color, color: t.color }}
+              onClick={() => toggleTag(t.id)}
+            >
+              {t.name}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="form-field">
+        <label>协作者</label>
+        <UserSearchSelect selected={collaborators} onChange={setCollaborators} placeholder="搜索并添加协作者（可多选）" />
+      </div>
+
+      <CommentThreadStatusField value={commentThreadStatus} onChange={setCommentThreadStatus} />
+
+      <div className="form-actions">
+        <button type="button" className="task-btn-secondary" onClick={() => navigate(id ? `/tasks/${id}` : "/tasks")}>
+          取消
+        </button>
+        <button type="submit" className="task-btn-primary" disabled={saving}>
+          {saving ? "保存中…" : isEdit ? "保存修改" : "创建任务"}
+        </button>
+      </div>
+    </form>
+    </>
+  );
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage
+        title={isEdit ? "编辑任务" : "新建任务"}
+        back={() => navigate(id ? `/m/tasks/${id}` : "/m/tasks")}
+      >
+        <div className="m-task-form">{form}</div>
+      </MobilePage>
+    );
+  }
+
   return (
     <div className="task-page">
       <div className="task-form-container">
@@ -131,71 +213,7 @@ export default function TaskFormPage() {
             {isEdit ? "任务详情" : "任务列表"}
           </button>
         </div>
-
-        <h1 className="task-form-title">{isEdit ? "编辑任务" : "新建任务"}</h1>
-
-        {error && <div className="task-error">{error}</div>}
-
-        <form onSubmit={handleSubmit} className="task-form">
-          <div className="form-field">
-            <label>标题 *</label>
-            <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="输入任务标题" maxLength={200} required />
-          </div>
-
-          <div className="form-field">
-            <label>描述</label>
-            <RichTextEditor content={description} onChange={setDescription} placeholder="详细描述任务内容…" />
-          </div>
-
-          <div className="form-row">
-            <div className="form-field">
-              <label>优先级</label>
-              <select value={priority} onChange={(e) => setPriority(e.target.value as TaskPriority)}>
-                {Object.entries(PRIORITY_LABELS).map(([k, v]) => (
-                  <option key={k} value={k}>{v}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="form-field">
-            <label>负责人</label>
-            <UserSearchSelect selected={assignee} onChange={setAssignee} single placeholder="搜索并选择负责人（可选）" />
-          </div>
-
-          <div className="form-field">
-            <label>标签</label>
-            <div className="tag-selector">
-              {tags.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  className={`tag-option${tagIds.includes(t.id) ? " selected" : ""}`}
-                  style={tagIds.includes(t.id) ? { backgroundColor: t.color, color: "#fff" } : { borderColor: t.color, color: t.color }}
-                  onClick={() => toggleTag(t.id)}
-                >
-                  {t.name}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="form-field">
-            <label>协作者</label>
-            <UserSearchSelect selected={collaborators} onChange={setCollaborators} placeholder="搜索并添加协作者（可多选）" />
-          </div>
-
-          <CommentThreadStatusField value={commentThreadStatus} onChange={setCommentThreadStatus} />
-
-          <div className="form-actions">
-            <button type="button" className="task-btn-secondary" onClick={() => navigate(id ? `/tasks/${id}` : "/tasks")}>
-              取消
-            </button>
-            <button type="submit" className="task-btn-primary" disabled={saving}>
-              {saving ? "保存中…" : isEdit ? "保存修改" : "创建任务"}
-            </button>
-          </div>
-        </form>
+        {form}
       </div>
     </div>
   );

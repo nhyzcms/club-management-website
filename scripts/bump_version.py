@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bump_version.py — 按 SemVer 递增版本号，同步 pyproject.toml 与 CHANGELOG.md。
+"""bump_version.py — 按 SemVer 递增版本号，同步 pyproject.toml、uv.lock 与 CHANGELOG.md。
 
 用法：
     python3 scripts/bump_version.py --bump minor
@@ -28,6 +28,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PYPROJECT = ROOT / "pyproject.toml"
 CHANGELOG = ROOT / "CHANGELOG.md"
+UVLOCK = ROOT / "uv.lock"
 
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
@@ -92,6 +93,26 @@ def write_pyproject(version: str) -> None:
     PYPROJECT.write_text(new, encoding="utf-8")
 
 
+def write_uvlock(version: str) -> None:
+    """uv.lock 里项目自身的版本（name = "backend" 的 virtual 包）跟着 pyproject 走。
+
+    发布流水线只调本脚本，不会跑 `uv lock`：漏了这步，uv.lock 的版本会一直停在旧号
+    （v1.9.2 发布后仍是 1.8.1，之后任何 `uv run` 都会顺手把它改脏）。
+    """
+    if not UVLOCK.exists():
+        return
+    text = UVLOCK.read_text(encoding="utf-8")
+    new, n = re.subn(
+        r'(name = "backend"\nversion = ")[^"]+(")',
+        rf'\g<1>{version}\g<2>',
+        text,
+        count=1,
+    )
+    if n != 1:
+        raise SystemExit('uv.lock 里没找到 name = "backend" 的项目自身条目')
+    UVLOCK.write_text(new, encoding="utf-8")
+
+
 def notes_for(version: str, since: str | None) -> str:
     cmd = [sys.executable, str(ROOT / "scripts" / "release_notes.py"), "--until", "HEAD", "--version", version, "--format", "changelog-entry"]
     if since:
@@ -145,9 +166,11 @@ def main() -> int:
         return 0
 
     write_pyproject(new)
+    write_uvlock(new)
     entry = notes_for(new, tag)
     write_changelog(new, entry)
     print(f"wrote pyproject.toml -> {new}")
+    print(f"wrote uv.lock -> {new}")
     print(f"wrote CHANGELOG.md")
     return 0
 

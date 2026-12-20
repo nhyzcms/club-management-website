@@ -3,10 +3,8 @@
    复用 detail.css 的 .prio-dot / .tag-mini / .user-with-avatar（不在本文件重定义）。
    迷你投票条与详情页 .votebar 冲突，此处用 .vote 包裹提高特异性覆盖。 */
 
-/* 两页共用：页头标题行（标题区 + 右侧主按钮） */
-.page-head-row { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s-4); flex-wrap: wrap; }
-.page-head-row h1 { font-size: clamp(26px, 3.4vw, 36px); }
-.page-head-row .btn { flex-shrink: 0; }
+/* 页头标题行 .page-head-row 已挪到 cobalt.css（全局）——它被十几个页面使用，放在懒加载的
+   list.css 里会让「没经过列表页」的直接打开缺样式（2026-12-20）。 */
 
 /* 两页共用：状态筛选 chip 行 */
 .filter-bar { display: flex; flex-wrap: wrap; gap: var(--s-2); padding: var(--s-2) 0 var(--s-5); }

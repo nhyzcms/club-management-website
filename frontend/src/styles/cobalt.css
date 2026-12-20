@@ -165,6 +165,11 @@ h1, h2, h3, h4, .display { font-family: var(--font-display); color: var(--fg); l
 .page-head > * { position: relative; z-index: 1; }
 .embed-root .page-head::after { display: none; }
 .page-head h1 { font-size: clamp(26px, 3.4vw, 36px); }
+/* 页头标题行（左标题 + 右操作）。原先只写在 list.css（懒加载 chunk）：直接打开不在列表页
+   链上的路由时这段 CSS 不加载 → 右侧操作掉到标题下面、内容贴边。通用基元放全局。 */
+.page-head-row { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s-4); flex-wrap: wrap; }
+.page-head-row h1 { font-size: clamp(26px, 3.4vw, 36px); }
+.page-head-row .btn { flex-shrink: 0; }
 .breadcrumb { display: flex; gap: var(--s-2); align-items: center; font-size: 13px; color: var(--faint); margin-bottom: var(--s-3); }
 .breadcrumb a { color: var(--muted); }
 .breadcrumb .sep { opacity: .5; }

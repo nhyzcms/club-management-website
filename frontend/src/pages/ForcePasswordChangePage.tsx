@@ -2,6 +2,8 @@ import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
+import { isMobileDevice } from "../utils/device";
 import PasswordInput from "../components/PasswordInput";
 import { useLoginModal } from "../components/LoginModalProvider";
 
@@ -51,12 +53,8 @@ export default function ForcePasswordChangePage() {
     }
   };
 
-  return (
-    <AppShell>
-      <div className="page">
-        <div className="container" style={{ maxWidth: 460 }}>
-          <div style={{ paddingTop: "var(--s-16)", paddingBottom: "var(--s-16)" }}>
-            <div className="card card-pad">
+  const content = (
+    <>
               <h2 style={{ marginBottom: "var(--s-3)" }}>请修改密码</h2>
               <p className="muted" style={{ marginBottom: "var(--s-5)" }}>
                 管理员已为你重置密码（默认 123456）。为了账号安全，首次登录必须设置新密码后才能继续使用。
@@ -80,7 +78,23 @@ export default function ForcePasswordChangePage() {
                   {loading ? "保存中…" : "保存并继续"}
                 </button>
               </form>
-            </div>
+    </>
+  );
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage title="修改密码" back="/m">
+        <div className="mw-section m-auth" style={{ marginTop: 0 }}>{content}</div>
+      </MobilePage>
+    );
+  }
+
+  return (
+    <AppShell>
+      <div className="page">
+        <div className="container" style={{ maxWidth: 460 }}>
+          <div style={{ paddingTop: "var(--s-16)", paddingBottom: "var(--s-16)" }}>
+            <div className="card card-pad">{content}</div>
           </div>
         </div>
       </div>

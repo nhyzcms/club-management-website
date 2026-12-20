@@ -1,7 +1,9 @@
 
 import { useEffect, useState } from "react";
 import { useParams, useSearchParams, useNavigate, Link } from "react-router-dom";
+import { isMobileDevice } from "../utils/device";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
 import { api } from "../api/client";
 import { useLoginModal } from "../components/LoginModalProvider";
 import ProfileHero from "../components/profile/ProfileHero";
@@ -21,7 +23,7 @@ import NotificationPreferencesPanel from "../components/profile/NotificationPref
 import AccountDeletionPanel from "../components/profile/AccountDeletionPanel";
 import ReportButton from "../components/ReportButton";
 import { messagingApi } from "../api/messaging";
-import type { UserProfileData } from "../types/profile";
+import { ROLE_BADGE, type UserProfileData } from "../types/profile";
 import "../styles/profile.css";
 
 const SELF_TABS = [
@@ -54,6 +56,7 @@ export default function UserProfile() {
   const [dmError, setDmError] = useState("");
 
   const uid = Number(id);
+  const isMobile = isMobileDevice();
 
   useEffect(() => {
     setProfile(null);
@@ -84,6 +87,13 @@ export default function UserProfile() {
   }, [search, navigate]);
 
   if (notFound || loadErr) {
+    if (isMobile) {
+      return (
+        <MobilePage title="用户主页" back="/m">
+          <p className="mw-hint">{notFound ? "用户不存在。" : loadErr}</p>
+        </MobilePage>
+      );
+    }
     return (
       <AppShell>
         <div className="container" style={{ paddingTop: "var(--s-12)" }}>
@@ -93,6 +103,13 @@ export default function UserProfile() {
     );
   }
   if (!profile) {
+    if (isMobile) {
+      return (
+        <MobilePage title="用户主页" back="/m">
+          <p className="mw-hint">加载中…</p>
+        </MobilePage>
+      );
+    }
     return (
       <AppShell>
         <div className="container" style={{ paddingTop: "var(--s-12)" }}>
@@ -106,6 +123,17 @@ export default function UserProfile() {
   const isAdmin = profile.viewer.is_admin;
 
   if (profile.deleted) {
+    if (isMobile) {
+      return (
+        <MobilePage title="用户主页" back="/m">
+          <div className="mw-section" style={{ marginTop: 0, textAlign: "center" }}>
+            <h2>该用户已注销</h2>
+            <p className="mw-hint">该账号已由本人主动注销，资料与联系方式不再公开展示；历史私信与评论仍保留。</p>
+            <Link className="mw-btn mw-btn-primary mw-btn-block" to="/m">返回首页</Link>
+          </div>
+        </MobilePage>
+      );
+    }
     return (
       <AppShell>
         <div className="container" style={{ paddingTop: "var(--s-12)", paddingBottom: "var(--s-16)" }}>
@@ -151,7 +179,7 @@ export default function UserProfile() {
     setDmError("");
     try {
       const conv = await messagingApi.startPrivate(uid);
-      navigate(`/messages/${conv.id}`);
+      navigate(isMobile ? `/m/messages/${conv.id}` : `/messages/${conv.id}`);
     } catch (e: any) {
       setDmError(e?.message || "无法发起私信");
     } finally {
@@ -163,6 +191,96 @@ export default function UserProfile() {
     api.getUserProfile(uid).then((d: any) => setProfile(d)).catch((e: any) => console.warn("profile refetch failed", e));
     notifyAuthChange();
   };
+
+  if (isMobile) {
+    const name = profile.profile.nickname || profile.user.username;
+    const joinedDate = new Date(profile.user.date_joined);
+    const joined = isNaN(joinedDate.getTime())
+      ? ""
+      : `${joinedDate.getFullYear()}-${String(joinedDate.getMonth() + 1).padStart(2, "0")}-${String(joinedDate.getDate()).padStart(2, "0")}`;
+    const backFn = () => {
+      const st = window.history.state as { idx?: number } | null;
+      if (st && typeof st.idx === "number" && st.idx > 0) navigate(-1);
+      else navigate("/m/me");
+    };
+    return (
+      <MobilePage title={name} back={backFn}>
+        <div className="mw-section m-prof-head" style={{ marginTop: 0 }}>
+          <div className="m-prof-avatar">
+            {profile.profile.avatar ? (
+              <img src={profile.profile.avatar} alt="" />
+            ) : (
+              <span>{name.charAt(0).toUpperCase()}</span>
+            )}
+          </div>
+          <div className="m-prof-meta">
+            <div className="m-prof-name">
+              {name}
+              <span className={`profile-role-badge ${ROLE_BADGE[profile.role.variant]}`}>{profile.role.label}</span>
+            </div>
+            <div className="m-prof-sub">
+              @{profile.user.username}{joined ? ` · 注册于 ${joined}` : ""}
+            </div>
+            <p className="m-prof-bio">{profile.profile.bio || "这个人很懒，什么都没有写……"}</p>
+          </div>
+        </div>
+
+        <div className="mw-chips m-prof-tabs" role="tablist" aria-label="个人主页分区">
+          {tabs.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={active === t.key}
+              aria-pressed={active === t.key}
+              className="mw-chip"
+              onClick={() => setTab(t.key)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {!isOwner && canDm && (
+          <div className="mw-section m-prof-actions" style={{ marginTop: 0 }}>
+            {dmError && <div className="mw-alert" style={{ marginBottom: 0 }}>{dmError}</div>}
+            <button className="mw-btn mw-btn-primary" type="button" onClick={startDm} disabled={dmBusy}>
+              {dmBusy ? "打开中…" : "发私信"}
+            </button>
+            <ReportButton targetType="user" targetId={uid} isOwn={false} compact />
+          </div>
+        )}
+
+        {isOwner ? (
+          <>
+            {active === "profile" && <ProfileEditPanel onSaved={onProfileSaved} />}
+            {active === "verification" && <VerificationPanel />}
+            {active === "member" && <MemberIdentityPanel />}
+            {active === "equipment" && profile.viewer.is_member && <EquipmentPanel />}
+            {active === "security" && <SecurityPanel />}
+            {active === "notify" && <NotificationPreferencesPanel />}
+            {active === "password" && <PasswordPanel />}
+            {active === "sessions" && <SessionsPanel />}
+            {active === "news" && <ContentListPanel userId={uid} type="news" selfView />}
+            {active === "activities" && <ContentListPanel userId={uid} type="activities" selfView />}
+            {active === "tutorials" && <ContentListPanel userId={uid} type="tutorials" selfView />}
+            {active === "feedback" && <ContentListPanel userId={uid} type="feedback" selfView />}
+            {active === "tasks" && <ContentListPanel userId={uid} type="tasks" selfView />}
+            {active === "permissions" && <PermissionsPanel profile={profile} />}
+            {active === "delete" && <AccountDeletionPanel />}
+          </>
+        ) : (
+          <>
+            {canMute && <MuteUserPanel userId={uid} />}
+            {active === "news" && <ContentListPanel userId={uid} type="news" selfView={false} />}
+            {active === "activities" && <ContentListPanel userId={uid} type="activities" selfView={false} />}
+            {active === "tutorials" && <ContentListPanel userId={uid} type="tutorials" selfView={false} />}
+            {active === "permissions" && <PermissionsPanel profile={profile} />}
+          </>
+        )}
+      </MobilePage>
+    );
+  }
 
   return (
     <AppShell>

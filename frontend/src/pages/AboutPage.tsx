@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
+import { isMobileDevice } from "../utils/device";
 import RichTextEditor from "../components/RichTextEditor";
 import DocxPreview from "../components/DocxPreview";
 import ArticleToc from "../components/ArticleToc";
@@ -197,16 +199,22 @@ export default function AboutPage() {
   };
 
   if (loading) {
+    if (isMobileDevice()) {
+      return <MobilePage title="关于我们" back="/m/me"><p className="mw-hint">加载中…</p></MobilePage>;
+    }
     return <AppShell><div className="container detail-container"><p className="empty-text">加载中…</p></div></AppShell>;
   }
   if (error && !page) {
+    if (isMobileDevice()) {
+      return <MobilePage title="关于我们" back="/m/me"><div className="mw-alert">{error}</div></MobilePage>;
+    }
     return <AppShell><div className="container detail-container"><div className="alert alert-danger">{error}</div></div></AppShell>;
   }
 
   const blocks = page?.blocks || [];
 
-  return (
-    <AppShell>
+  const body = (
+    <>
       <div className="page-head about-head">
         <div className="container detail-container">
           <nav className="breadcrumb">
@@ -330,6 +338,16 @@ export default function AboutPage() {
           })}
         </div>
       </div>
-    </AppShell>
+    </>
   );
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage title="关于我们" back="/m/me">
+        <div className="m-about">{body}</div>
+      </MobilePage>
+    );
+  }
+
+  return <AppShell>{body}</AppShell>;
 }

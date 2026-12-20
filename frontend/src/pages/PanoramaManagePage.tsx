@@ -8,6 +8,8 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Link } from "react-router-dom";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
+import { isMobileDevice } from "../utils/device";
 import { api } from "../api/client";
 import { panoramaApi } from "../api/panorama";
 import {
@@ -243,28 +245,7 @@ export default function PanoramaManagePage() {
     );
   }
 
-  return (
-    <AppShell>
-      <div className="page-head">
-        <div className="container">
-          <nav className="breadcrumb">
-            <Link to="/panorama">校园全景</Link>
-            <span className="sep">/</span>
-            <span>管理</span>
-          </nav>
-          <div className="page-head-row">
-            <div>
-              <h1>管理校园全景图</h1>
-              <p className="section-sub">
-                支持 DJI Fly / DJI GO 4 合成的 2:1 球面全景图（自动读 XMP 适配初始视角），
-                也支持装着全景图的 zip。导入后服务端会同步切片，大图需等几秒。
-              </p>
-            </div>
-            <Link className="btn btn-ghost" to="/panorama">去看全景图</Link>
-          </div>
-        </div>
-      </div>
-
+  const pageBody = (
       <div className="container">
         {error && <p className="pano-note pano-note-error">{error}</p>}
         {notice && <p className="pano-note pano-note-ok">{notice}</p>}
@@ -498,6 +479,43 @@ export default function PanoramaManagePage() {
           </div>
         )}
       </div>
+  );
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage title="管理校园全景图" back="/m/me">
+        <div className="m-pano-manage">
+          <p className="mw-hint" style={{ marginTop: 0 }}>
+            支持 DJI Fly / DJI GO 4 合成的 2:1 球面全景图，也支持装着全景图的 zip；导入后服务端会自动切片。
+          </p>
+          {pageBody}
+        </div>
+      </MobilePage>
+    );
+  }
+
+  return (
+    <AppShell>
+      <div className="page-head">
+        <div className="container">
+          <nav className="breadcrumb">
+            <Link to="/panorama">校园全景</Link>
+            <span className="sep">/</span>
+            <span>管理</span>
+          </nav>
+          <div className="page-head-row">
+            <div>
+              <h1>管理校园全景图</h1>
+              <p className="section-sub">
+                支持 DJI Fly / DJI GO 4 合成的 2:1 球面全景图（自动读 XMP 适配初始视角），
+                也支持装着全景图的 zip。导入后服务端会同步切片，大图需等几秒。
+              </p>
+            </div>
+            <Link className="btn btn-ghost" to="/panorama">去看全景图</Link>
+          </div>
+        </div>
+      </div>
+      {pageBody}
     </AppShell>
   );
 }

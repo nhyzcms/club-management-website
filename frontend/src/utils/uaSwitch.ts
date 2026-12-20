@@ -37,6 +37,7 @@ const TO_MOBILE: Record<string, string> = {
   "/inbox": "/m/inbox",
   "/notifications": "/m/notifications",
   "/tasks": "/m/tasks",
+  "/messages": "/m/messages",
 };
 
 /** 静态路由：手机版 → 桌面版（TO_MOBILE 的逆映射）。 */
@@ -52,17 +53,35 @@ const TO_DESKTOP: Record<string, string> = {
   "/m/inbox": "/inbox",
   "/m/notifications": "/notifications",
   "/m/tasks": "/tasks",
+  "/m/messages": "/messages",
 };
 
 /** 有移动版详情页的模块：/news/:id ↔ /m/news/:id。 */
-const DETAIL_MODULES = ["news", "activity", "tutorials"];
+const DETAIL_MODULES = ["news", "activity", "tutorials", "messages"];
 
 /** 两边共用同一个路由、页面内部自行适配的模块（UA 变化时不跳，保住深链接）。 */
 const SHARED_PREFIXES = [
   "/announcements",
   // 认证 / 账号流程：两套 UI 共用同一路由，UA 变化时不要把人从表单上带走。
   "/forgot-password",
+  "/reset-password",
+  "/verify-email",
+  "/verify-email-pending",
+  "/register",
   "/change-password-required",
+  // 同路由内联按 UA 切版式的页面（页面自己有 isMobile 分支）。
+  "/feedback",
+  "/v",
+  "/security",
+  "/u",
+  "/schedule",
+  "/verify",
+  "/about",
+  "/panorama",
+  "/tutorials/new",
+  "/join/editor",
+  "/tasks/new",
+  "/song/manage",
 ];
 
 /** 把 location.hash（如 "#/m/news/3?x=1"）归一成路由路径（"/m/news/3"）。 */

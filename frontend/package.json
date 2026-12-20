@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "dev": "node scripts/copy-surveyjs.js && webpack serve",
-    "build": "webpack --mode production && node scripts/copy-surveyjs.js && node scripts/assert-live2d-dist.js && node scripts/assert-surveyjs-dist.js",
+    "build": "webpack --mode production && node scripts/gzip-live2d.js && node scripts/copy-surveyjs.js && node scripts/assert-live2d-dist.js && node scripts/assert-surveyjs-dist.js",
     "copy-surveyjs": "node scripts/copy-surveyjs.js",
     "test": "vitest run",
     "test:watch": "vitest"
