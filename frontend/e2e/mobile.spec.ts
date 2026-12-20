@@ -155,6 +155,26 @@ test.describe("移动版（登录）", () => {
     await expect(page.getByRole("button", { name: "发送" })).toBeDisabled();
   });
 
+  test("认证页：注册 / 找回密码 / 重发认证 / 强制改密走手机外壳", async ({ page }) => {
+    await page.goto("/#/register");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("注册");
+    await expect(page.locator(".m-auth")).toContainText("注册账号");
+    await expect(page.locator(".m-auth #reg-username")).toBeVisible();
+
+    await page.goto("/#/forgot-password");
+    await expect(page.locator(".m-page-title")).toHaveText("忘记密码");
+    await expect(page.locator(".m-auth")).toContainText("邮箱找回");
+
+    await page.goto("/#/verify-email-pending");
+    await expect(page.locator(".m-page-title")).toHaveText("重发认证邮件");
+    await expect(page.locator(".m-auth #ve-email")).toBeVisible();
+
+    await page.goto("/#/change-password-required");
+    await expect(page.locator(".m-page-title")).toHaveText("修改密码");
+    await expect(page.locator(".m-auth #force-pw")).toBeVisible();
+  });
+
   test("教程与加入：列表 → 详情 / 公告确认 → 问卷", async ({ page }) => {
     await page.goto("/#/m/tutorials");
     await page.getByText("E2E 教程：投稿指南").first().click();

@@ -436,3 +436,19 @@
 .m-msg-chat .msg-deleted-banner { margin: 8px 12px 0; border: 1px solid var(--line); border-radius: 10px; }
 .m-msg-chat .mw-hint { margin: 12px 16px; }
 .m-msg-chat .mw-alert { margin: 12px 16px 0; }
+
+/* ---------- 手机版认证页（注册 / 找回密码 / 邮箱认证 / 强制改密） ---------- */
+.m-auth h2 { margin: 0 0 12px; font-size: 17px; }
+.m-auth .muted { font-size: 13.5px; line-height: 1.6; color: var(--muted); }
+.m-auth .hint { font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+.m-auth .field { margin-top: 12px; }
+.m-auth .label { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 600; color: var(--ink-700); }
+.m-auth .input { font-size: 16px; min-height: 44px; }
+.m-auth .input-affix { min-height: 44px; }
+.m-auth .textarea { width: 100%; min-height: 88px; padding: 10px 12px; font-size: 16px; }
+.m-auth .btn-block { width: 100%; min-height: 44px; margin-top: 14px; }
+.m-auth .seg { display: flex; width: 100%; }
+.m-auth .seg .seg-btn { flex: 1 1 0; }
+.m-auth .alert { margin-bottom: 12px; }
+.m-auth .hint.center { text-align: center; }
+.m-auth .hint a { color: var(--brand-600); text-decoration: underline; }

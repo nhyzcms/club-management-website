@@ -2,6 +2,8 @@ import { useState, type FormEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
+import { isMobileDevice } from "../utils/device";
 import { useLoginModal } from "../components/LoginModalProvider";
 import { useTurnstile } from "../turnstile";
 
@@ -44,12 +46,8 @@ export default function VerifyEmailPendingPage() {
     }
   };
 
-  return (
-    <AppShell>
-      <div className="page">
-        <div className="container" style={{ maxWidth: 440 }}>
-          <div style={{ paddingTop: "var(--s-16)", paddingBottom: "var(--s-16)" }}>
-            <div className="card card-pad">
+  const content = (
+    <>
               <h2 style={{ marginBottom: "var(--s-5)" }}>重发认证邮件</h2>
               <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: "var(--s-4)" }}>
                 {error && (
@@ -87,7 +85,23 @@ export default function VerifyEmailPendingPage() {
               <div className="hint center" style={{ marginTop: "var(--s-4)" }}>
                 <a href="#" onClick={(e) => { e.preventDefault(); navigate("/"); openLogin(); }}>返回登录</a>
               </div>
-            </div>
+    </>
+  );
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage title="重发认证邮件" back="/m">
+        <div className="mw-section m-auth" style={{ marginTop: 0 }}>{content}</div>
+      </MobilePage>
+    );
+  }
+
+  return (
+    <AppShell>
+      <div className="page">
+        <div className="container" style={{ maxWidth: 440 }}>
+          <div style={{ paddingTop: "var(--s-16)", paddingBottom: "var(--s-16)" }}>
+            <div className="card card-pad">{content}</div>
           </div>
         </div>
       </div>
