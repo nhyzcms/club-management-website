@@ -6,7 +6,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('accounts', '0049_alter_verification_channel'),
+        ('accounts', '0050_verification_moderated_at'),
     ]
 
     operations = [
