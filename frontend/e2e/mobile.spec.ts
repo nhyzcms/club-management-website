@@ -272,6 +272,13 @@ test.describe("移动版（登录）", () => {
     await expect(page.getByPlaceholder("输入任务标题")).toBeVisible();
   });
 
+  test("全景图管理：手机外壳", async ({ page }) => {
+    await page.goto("/#/panorama/manage");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("管理校园全景图");
+    await expect(page.locator(".m-pano-manage")).toContainText("导入全景图");
+  });
+
   test("教程与加入：列表 → 详情 / 公告确认 → 问卷", async ({ page }) => {
     await page.goto("/#/m/tutorials");
     await page.getByText("E2E 教程：投稿指南").first().click();

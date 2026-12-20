@@ -553,3 +553,11 @@
 .m-task-form .task-btn-primary { background: var(--brand-600); color: #fff; }
 .m-task-form .task-btn-primary:disabled { opacity: .55; }
 .m-task-form .task-btn-secondary { background: var(--bg); border-color: var(--line); color: var(--ink-700); }
+
+/* ---------- 手机版全景图管理（/panorama/manage） ---------- */
+.m-pano-manage .pano-field .input,
+.m-pano-manage .pano-field input[type="file"] { font-size: 16px; }
+.m-pano-manage .pano-field .input { min-height: 40px; }
+.m-pano-manage .pano-form-actions { flex-direction: column; align-items: stretch; gap: 8px; }
+.m-pano-manage .pano-card-actions .btn { flex: 1 1 auto; min-height: 40px; }
+.m-pano-manage .pano-card-art img { width: 100%; height: auto; }
