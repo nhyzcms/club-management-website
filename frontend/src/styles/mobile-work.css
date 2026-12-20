@@ -561,3 +561,12 @@
 .m-pano-manage .pano-form-actions { flex-direction: column; align-items: stretch; gap: 8px; }
 .m-pano-manage .pano-card-actions .btn { flex: 1 1 auto; min-height: 40px; }
 .m-pano-manage .pano-card-art img { width: 100%; height: auto; }
+
+/* ---------- 手机版点歌管理端（/song/manage） ---------- */
+.m-song-manage .page-head { display: none; }
+.m-song-manage .page { min-height: 0; background: none; }
+.m-song-manage .song-container { padding-top: 0; gap: 12px; }
+.m-song-manage .song-tabs { flex-wrap: nowrap; overflow-x: auto; margin: 0 -16px; padding: 2px 16px; }
+.m-song-manage .song-tab { flex: none; }
+.m-song-manage .field .input,
+.m-song-manage .field .select { font-size: 16px; min-height: 40px; }
