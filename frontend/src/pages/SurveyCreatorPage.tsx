@@ -4,6 +4,8 @@ import "survey-core/survey-core.css";
 import "survey-creator-core/survey-creator-core.css";
 import { SURVEY_LOCALE } from "../utils/surveyCreatorLocale";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
+import { isMobileDevice } from "../utils/device";
 import "../styles/detail.css";
 import "../styles/form.css";
 
@@ -81,6 +83,32 @@ export default function SurveyCreatorPage({
       setError(e instanceof Error ? e.message : "保存失败");
     }
   };
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage
+        title={title}
+        actions={
+          canSave && creator ? (
+            <button type="button" className="mw-link" onClick={() => void onSave()}>保存</button>
+          ) : undefined
+        }
+      >
+        <p className="mw-hint" style={{ marginTop: 0 }}>
+          问卷编辑器在手机上比较挤，建议在电脑上编辑；这里的改动同样可以保存。
+          {msg ? ` 状态：${msg}` : ""}
+        </p>
+        {error && <div className="mw-alert">{error}</div>}
+        {!canSave && creator && <div className="mw-alert">问卷已锁定，无法保存。</div>}
+        {creator && (
+          <div className="m-survey-creator">
+            <SurveyCreatorComponent creator={creator} />
+          </div>
+        )}
+        {!creator && !error && <p className="mw-hint">加载中…</p>}
+      </MobilePage>
+    );
+  }
 
   return (
     <AppShell>

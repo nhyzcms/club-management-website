@@ -114,6 +114,10 @@ describe("decideUaSwitch", () => {
     expect(decideUaSwitch("desktop", "mobile", "#/verify?action=change_password&next=/security")).toBeNull();
     expect(decideUaSwitch("desktop", "mobile", "#/about")).toBeNull();
     expect(decideUaSwitch("desktop", "mobile", "#/panorama?id=2")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/tutorials/new")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/join/editor")).toBeNull();
+    // /activity 仍是「桌面 → 手机版列表」的静态映射，不能被共享前缀吞掉
+    expect(decideUaSwitch("desktop", "mobile", "#/activity")).toBe("/m/activity");
   });
 
   it("已经在目标侧就不跳（避免多此一举）", () => {

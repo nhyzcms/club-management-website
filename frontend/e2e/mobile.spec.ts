@@ -239,6 +239,23 @@ test.describe("移动版（登录）", () => {
     await expect(page.locator(".m-pano .mw-hint")).toContainText("拖动或滑动即可环视校园。");
   });
 
+  test("上传教程表单 + 问卷编辑器：手机外壳", async ({ page }) => {
+    await page.goto("/#/tutorials/new");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("上传教程");
+    await expect(page.locator(".m-auth")).toContainText("视频或文档");
+
+    const resp = await page.request.get("/activities/activities/");
+    const body = await resp.json();
+    const list = body.results ?? body;
+    const survey = list.find((a: { title?: string }) => a.title === "E2E 调研活动");
+    expect(survey).toBeTruthy();
+    await page.goto(`/#/activity/${survey.id}/survey-edit`);
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("编辑问卷");
+    await expect(page.locator(".m-survey-creator")).toBeVisible({ timeout: 20_000 });
+  });
+
   test("教程与加入：列表 → 详情 / 公告确认 → 问卷", async ({ page }) => {
     await page.goto("/#/m/tutorials");
     await page.getByText("E2E 教程：投稿指南").first().click();
