@@ -279,6 +279,13 @@ test.describe("移动版（登录）", () => {
     await expect(page.locator(".m-pano-manage")).toContainText("导入全景图");
   });
 
+  test("点歌管理端：手机外壳", async ({ page }) => {
+    await page.goto("/#/song/manage");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("点歌管理");
+    await expect(page.locator(".m-song-manage .song-tabs")).toBeVisible({ timeout: 10_000 });
+  });
+
   test("教程与加入：列表 → 详情 / 公告确认 → 问卷", async ({ page }) => {
     await page.goto("/#/m/tutorials");
     await page.getByText("E2E 教程：投稿指南").first().click();
