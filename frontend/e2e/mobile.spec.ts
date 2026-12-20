@@ -124,6 +124,25 @@ test.describe("移动版（登录）", () => {
     await expect(page.getByRole("heading", { name: "通知" })).toBeVisible();
   });
 
+  test("反馈详情与社员校验：手机外壳 + 内容可读", async ({ page }) => {
+    const resp = await page.request.get("/reviews/feedbacks/");
+    const body = await resp.json();
+    const list = body.results ?? body;
+    const item = list.find((x: { title: string }) => x.title === "E2E 反馈条目");
+    expect(item).toBeTruthy();
+    await page.goto(`/#/feedback/${item.id}`);
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("反馈详情");
+    await expect(page.locator(".mw-detail-title")).toHaveText("E2E 反馈条目");
+    await expect(page.getByText("E2E 反馈描述：建议增加暗色模式。")).toBeVisible();
+    await expect(page.locator(".m-tabbar")).toBeVisible();
+
+    await page.goto("/#/v/no-such-code?s=bad");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("社员身份校验");
+    await expect(page.getByText("未找到匹配的社员身份——二维码无效、已失效或不属于本站。")).toBeVisible();
+  });
+
   test("教程与加入：列表 → 详情 / 公告确认 → 问卷", async ({ page }) => {
     await page.goto("/#/m/tutorials");
     await page.getByText("E2E 教程：投稿指南").first().click();

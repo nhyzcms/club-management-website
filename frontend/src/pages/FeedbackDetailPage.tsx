@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { useNavigate, useParams, Link } from "react-router-dom";
 import { feedbackApi } from "../api/feedback";
 import { attachmentApi } from "../api/attachments";
@@ -11,11 +11,19 @@ import {
 } from "../types/feedback";
 import Avatar from "../components/Avatar";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
+import { isMobileDevice } from "../utils/device";
 import "../styles/detail.css";
 
 export default function FeedbackDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const isMobile = isMobileDevice();
+  const goBack = () => {
+    const st = window.history.state as { idx?: number } | null;
+    if (st && typeof st.idx === "number" && st.idx > 0) navigate(-1);
+    else navigate("/m");
+  };
   const [item, setItem] = useState<FeedbackDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -78,11 +86,136 @@ export default function FeedbackDetailPage() {
     return (bytes / 1024 / 1024).toFixed(1) + " MB";
   };
 
-  if (loading) return <AppShell><div className="container detail-container detail-body"><p className="empty-text">加载中…</p></div></AppShell>;
-  if (error && !item) return <AppShell><div className="container detail-container detail-body"><p className="empty-text">{error}</p></div></AppShell>;
-  if (!item) return <AppShell><div className="container detail-container detail-body"><p className="empty-text">反馈不存在或无权查看</p></div></AppShell>;
+  if (loading) {
+    return isMobile ? (
+      <MobilePage title="反馈详情" back={goBack}><p className="mw-hint">加载中…</p></MobilePage>
+    ) : (
+      <AppShell><div className="container detail-container detail-body"><p className="empty-text">加载中…</p></div></AppShell>
+    );
+  }
+  if (error && !item) {
+    return isMobile ? (
+      <MobilePage title="反馈详情" back={goBack}><p className="mw-alert">{error}</p></MobilePage>
+    ) : (
+      <AppShell><div className="container detail-container detail-body"><p className="empty-text">{error}</p></div></AppShell>
+    );
+  }
+  if (!item) {
+    return isMobile ? (
+      <MobilePage title="反馈详情" back={goBack}><p className="mw-hint">反馈不存在或无权查看</p></MobilePage>
+    ) : (
+      <AppShell><div className="container detail-container detail-body"><p className="empty-text">反馈不存在或无权查看</p></div></AppShell>
+    );
+  }
 
   const p = item;
+  const metaRow = (k: string, v: ReactNode) => (
+    <div style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "5px 0", fontSize: 13.5 }}>
+      <span style={{ color: "var(--muted, #6b7280)", flex: "none" }}>{k}</span>
+      <span style={{ textAlign: "right", wordBreak: "break-word" }}>{v}</span>
+    </div>
+  );
+
+  if (isMobile) {
+    return (
+      <MobilePage title="反馈详情" back={goBack}>
+        {error && <div className="mw-alert">{error}</div>}
+        {p.status === "closed" && p.close_note && (
+          <div className="mw-alert">了结说明：{p.close_note}</div>
+        )}
+
+        <div className="mw-detail-head">
+          <div className="mw-card-meta" style={{ marginTop: 0 }}>
+            <span className={"badge " + FEEDBACK_STATUS_BADGE[p.status]}>
+              {FEEDBACK_STATUS_LABELS[p.status]}
+            </span>
+            <span className="mw-detail-sub" style={{ marginTop: 0 }}>
+              {FEEDBACK_CATEGORY_LABELS[p.category] || "反馈"} · {new Date(p.created_at).toLocaleDateString("zh-CN")}
+            </span>
+          </div>
+          <h2 className="mw-detail-title">{p.title}</h2>
+          <p className="mw-detail-sub">
+            提交人 {p.creator ? (p.creator.nickname || p.creator.username) : "匿名"}
+          </p>
+        </div>
+
+        <div className="mw-section">
+          <h2>详细内容</h2>
+          {p.description ? (
+            <div className="plain-text" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{p.description}</div>
+          ) : (
+            <p className="mw-hint" style={{ marginBottom: 0 }}>暂无内容</p>
+          )}
+        </div>
+
+        <div className="mw-section">
+          <h2>基本信息</h2>
+          {metaRow("反馈类别", FEEDBACK_CATEGORY_LABELS[p.category] || "-")}
+          {metaRow("提交人", p.creator ? (p.creator.nickname || p.creator.username) : "匿名")}
+          {p.contact && canViewFeedback && metaRow("联系方式", p.contact)}
+          {metaRow("提交时间", new Date(p.created_at).toLocaleString("zh-CN"))}
+          {p.closed_by && metaRow("了结人", (
+            <span className="user-with-avatar" style={{ justifyContent: "flex-end" }}>
+              <Link to={`/u/${p.closed_by.id}`}><Avatar user={p.closed_by} size="sm" /></Link>
+              {p.closed_by.nickname || p.closed_by.username}
+            </span>
+          ))}
+        </div>
+
+        <div className="mw-section">
+          <div className="mw-toolbar" style={{ marginBottom: 0 }}>
+            <h2 style={{ flex: "1 1 auto", margin: 0, fontFamily: "var(--font-display)", fontSize: 14 }}>
+              附件（{p.attachments.length}）
+            </h2>
+            {canUploadAttachment && (
+              <button
+                type="button"
+                className="mw-btn mw-btn-ghost"
+                style={{ minHeight: 34, padding: "6px 12px", fontSize: 13 }}
+                disabled={attUploading}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                + 上传
+              </button>
+            )}
+            <input ref={fileInputRef} type="file" onChange={handleFileUpload} style={{ display: "none" }} />
+          </div>
+          {attUploading && (
+            <div className="mw-hint" style={{ marginTop: 8, marginBottom: 0 }}>
+              {attProgress != null ? `上传 ${Math.round(attProgress * 100)}%` : "上传中…"}
+              <div className="mw-progress">
+                <i style={{ width: attProgress != null ? `${Math.round(attProgress * 100)}%` : "0%" }} />
+              </div>
+            </div>
+          )}
+          {p.attachments.length === 0 ? (
+            <p className="mw-hint" style={{ marginTop: 8, marginBottom: 0 }}>暂无附件</p>
+          ) : (
+            <div style={{ marginTop: 6 }}>
+              {p.attachments.map((att) => (
+                <div key={att.id} className="mw-att">
+                  <a className="mw-att-name" href={att.file_url} target="_blank" rel="noopener noreferrer">
+                    {att.file_name}
+                  </a>
+                  <span className="mw-att-size">{formatSize(att.file_size)}</span>
+                  {canDeleteAttachment && (
+                    <button
+                      type="button"
+                      className="mw-btn mw-btn-ghost"
+                      style={{ minHeight: 30, padding: "4px 10px", fontSize: 12, flex: "none" }}
+                      onClick={() => handleDeleteAttachment(att.id)}
+                    >
+                      删除
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </MobilePage>
+    );
+  }
 
   return (
     <AppShell>

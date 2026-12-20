@@ -63,6 +63,9 @@ const SHARED_PREFIXES = [
   // 认证 / 账号流程：两套 UI 共用同一路由，UA 变化时不要把人从表单上带走。
   "/forgot-password",
   "/change-password-required",
+  // 同路由内联按 UA 切版式的页面（页面自己有 isMobile 分支）。
+  "/feedback",
+  "/v",
 ];
 
 /** 把 location.hash（如 "#/m/news/3?x=1"）归一成路由路径（"/m/news/3"）。 */
