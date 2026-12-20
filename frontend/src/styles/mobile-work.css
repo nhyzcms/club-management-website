@@ -465,3 +465,18 @@
 .m-sec .sec-method-body { padding: 0 12px 12px; }
 .m-sec .sec-actions .input { flex: 1 1 100%; }
 .m-sec .sec-event { font-size: 12.5px; }
+
+/* ---------- 手机版用户主页（/u/:id 内联手机外壳） ---------- */
+.m-prof-head { display: flex; gap: 12px; align-items: flex-start; }
+.m-prof-avatar {
+  width: 64px; height: 64px; border-radius: 50%; overflow: hidden; flex: none;
+  background: var(--brand-100); color: var(--brand-700);
+  display: grid; place-items: center; font-size: 26px; font-weight: 700;
+}
+.m-prof-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.m-prof-meta { min-width: 0; flex: 1 1 auto; }
+.m-prof-name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 17px; font-weight: 700; }
+.m-prof-sub { margin-top: 2px; font-size: 12.5px; color: var(--muted); }
+.m-prof-bio { margin: 6px 0 0; font-size: 13.5px; line-height: 1.55; color: var(--ink-700); word-break: break-word; }
+.m-prof-tabs { margin: 12px 0; padding-bottom: 2px; }
+.m-prof-actions { display: flex; flex-wrap: wrap; gap: 8px; }

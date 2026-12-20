@@ -108,6 +108,8 @@ describe("decideUaSwitch", () => {
     expect(decideUaSwitch("mobile", "desktop", "#/verify-email-pending?email=a%40b.c")).toBeNull();
     expect(decideUaSwitch("desktop", "mobile", "#/change-password-required")).toBeNull();
     expect(decideUaSwitch("desktop", "mobile", "#/security")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/u/3")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/u/3?tab=verification")).toBeNull();
   });
 
   it("已经在目标侧就不跳（避免多此一举）", () => {
