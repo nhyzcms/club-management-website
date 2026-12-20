@@ -81,6 +81,7 @@ describe("decideUaSwitch", () => {
     expect(decideUaSwitch("desktop", "mobile", "#/tasks/12")).toBe("/m/tasks/12");
     // 新建任务表单现在走「同路由内联手机版式」（SHARED_PREFIXES），跨 UA 不跳
     expect(decideUaSwitch("desktop", "mobile", "#/tasks/new")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/song/manage")).toBeNull();
   });
 
   it("移动 → 桌面：映射回桌面版等价页", () => {
