@@ -37,6 +37,7 @@ const TO_MOBILE: Record<string, string> = {
   "/inbox": "/m/inbox",
   "/notifications": "/m/notifications",
   "/tasks": "/m/tasks",
+  "/messages": "/m/messages",
 };
 
 /** 静态路由：手机版 → 桌面版（TO_MOBILE 的逆映射）。 */
@@ -52,10 +53,11 @@ const TO_DESKTOP: Record<string, string> = {
   "/m/inbox": "/inbox",
   "/m/notifications": "/notifications",
   "/m/tasks": "/tasks",
+  "/m/messages": "/messages",
 };
 
 /** 有移动版详情页的模块：/news/:id ↔ /m/news/:id。 */
-const DETAIL_MODULES = ["news", "activity", "tutorials"];
+const DETAIL_MODULES = ["news", "activity", "tutorials", "messages"];
 
 /** 两边共用同一个路由、页面内部自行适配的模块（UA 变化时不跳，保住深链接）。 */
 const SHARED_PREFIXES = [
