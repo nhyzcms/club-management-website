@@ -521,3 +521,7 @@
 .m-pano .pano-strip { margin: 0 -16px; padding: 4px 16px 10px; }
 .m-pano .pano-desc { font-size: 13.5px; margin: 0 0 12px; }
 .m-pano .pano-note { margin: 0 0 12px; }
+
+/* ---------- 手机版问卷编辑器（/activity/:id/survey-edit、/join/editor） ---------- */
+.m-survey-creator { height: calc(100dvh - 170px); min-height: 420px; border-radius: 12px; overflow: hidden; }
+.m-survey-creator .svc-creator { border: 0; }
