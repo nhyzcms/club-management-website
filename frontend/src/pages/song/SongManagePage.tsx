@@ -1267,7 +1267,7 @@ export default function SongManagePage() {
                   <textarea className="textarea" rows={3} value={rule.custom_prompt}
                     onChange={(e) => setRule({ ...rule, custom_prompt: e.target.value })} />
                 </label>
-                <button className="btn btn-primary" type="submit" disabled={loading}>保存配置</button>
+                <button className="btn btn-primary song-form-submit" type="submit" disabled={loading}>保存配置</button>
               </fieldset>
             </form>
           )}

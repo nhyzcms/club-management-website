@@ -70,7 +70,7 @@ export default function DeliberationPanel({
             );
           })}
           {turnstileEnabled && <div ref={turnstileRef} style={{ margin: "8px 0" }} />}
-          <button className="btn btn-primary btn-sm" onClick={doVote} disabled={busy || selected.length < 1 || needTurnstile}>投票</button>
+          <button className="btn btn-primary btn-sm" style={{ marginTop: "var(--s-3)" }} onClick={doVote} disabled={busy || selected.length < 1 || needTurnstile}>投票</button>
         </>
       ) : (
         <>
