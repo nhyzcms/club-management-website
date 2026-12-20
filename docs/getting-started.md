@@ -73,7 +73,7 @@ cd frontend
 npm run build
 ```
 
-`npm run build` 依次执行 `webpack --mode production`（产物写入 `frontend/dist/`）→ `node scripts/copy-surveyjs.js`（拷 SurveyJS 未哈希 min 文件）→ `node scripts/assert-live2d-dist.js` → `node scripts/assert-surveyjs-dist.js`（两个产物断言，缺文件即失败）。
+`npm run build` 依次执行 `webpack --mode production`（产物写入 `frontend/dist/`）→ `node scripts/gzip-live2d.js`（为 `.moc3` 生成 `.gz` 预压缩文件）→ `node scripts/copy-surveyjs.js`（拷 SurveyJS 未哈希 min 文件）→ `node scripts/assert-live2d-dist.js` → `node scripts/assert-surveyjs-dist.js`（两个产物断言，缺文件即失败）。
 
 ### 端口约定
 

@@ -160,7 +160,7 @@ python manage.py nginx_doctor --nginx-conf /etc/nginx/conf.d/club.conf --json
 `/static/`、`/media/` 由 `install.sh` 模板写入三层缓存策略：
 
 - **哈希构建产物**（webpack `[contenthash]`，文件名含 20 位十六进制，如 `main.461273a96dc7c5b5be62.js`）→ `Cache-Control: public, max-age=31536000, immutable`。文件名与内容一一对应，长缓存安全。
-- **其余 `/static/`**（`admin/`、`surveyjs/`、`live2d/` 等无哈希文件）→ `expires 7d`：换版后最长 7 天陈旧窗口，过期由浏览器带 `If-None-Match` / `If-Modified-Since` 发起协商（304）。
+- **其余 `/static/`**（`admin/`、`surveyjs/`、`live2d/` 等无哈希文件）→ `expires 7d`：换版后最长 7 天陈旧窗口，过期由浏览器带 `If-None-Match` / `If-Modified-Since` 发起协商（304）。该 location 还带 `gzip_static on;`（2026-12-20 起）：前端构建为 `.moc3` 生成的 `.gz` 兄弟文件由其直接下发（2.39 MB → 0.49 MB）；`scripts/nginx-compression.conf` 的末尾有说明。
 - **`/media/` 用户上传**（UUID / `user_<id>` 命名，URL 与内容一一对应）→ `expires 7d`。
 - **`/media/attachments/` 附件** → `internal`（外部直链 404）+ `Cache-Control: private, no-store` + `Referrer-Policy: no-referrer`；只允许 `AttachmentFileView` 判定通过后经 `X-Accel-Redirect` 进入。生产 `.env` 必须 `ATTACHMENT_X_ACCEL=1`，否则 Django 会自己发字节（功能可用但大文件与 Range 会拖住 worker）。`scripts/install.sh` 模板已含该 location。
 
@@ -703,6 +703,8 @@ sudo tail -f /var/log/nginx/error.log      # Nginx 错误
 ```
 
 建议关注：容器健康（`sudo docker ps --filter name=club-app` / `deploy.sh status`）、`/healthz/` 探活、`run/applied-release` 是否与预期版本一致、`backups/db/` 占用与快照新鲜度、登录失败与限流命中、磁盘余量、`/admin/` 操作记录。
+
+Nginx 访问日志（`/etc/nginx/nginx.conf` 的 `log_format main`）末尾带 `rt=$request_time urt=$upstream_response_time`（2026-12-20 起）：排障先看这两个字段定位慢请求；字段位置不变，按 `$status`（第 9 列）解析的脚本不受影响。
 
 ## 10. 发布前 / 定期检查清单
 

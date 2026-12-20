@@ -244,7 +244,7 @@ B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy
 | 脚本 | 内容 |
 |---|---|
 | `dev` | `node scripts/copy-surveyjs.js && webpack serve` |
-| `build` | `webpack --mode production && node scripts/copy-surveyjs.js && node scripts/assert-live2d-dist.js && node scripts/assert-surveyjs-dist.js` |
+| `build` | `webpack --mode production && node scripts/gzip-live2d.js && node scripts/copy-surveyjs.js && node scripts/assert-live2d-dist.js && node scripts/assert-surveyjs-dist.js` |
 | `copy-surveyjs` | `node scripts/copy-surveyjs.js` |
 
 `copy-surveyjs.js` 把 SurveyJS 未哈希 min 文件（survey-core / creator / analytics / chart.js / 中文 i18n 共 11 个）同时拷入仓库根 `static/surveyjs/`（本地 runserver 供 admin 模板 `{% static 'surveyjs/...' %}` 引用）与 `frontend/dist/surveyjs/`（镜像内 collectstatic）。升级 `survey-*` / Chart.js 后必须重跑。
@@ -273,6 +273,8 @@ B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy
 ### 4.3 构建产物与断言
 
 `frontend/dist/`（gitignored，由 Django 的 `TEMPLATES["DIRS"]` 与 `STATICFILES_DIRS` 引用）大致含：`index.html`、入口与懒加载 `*.chunk.js`、`vendor.*.js`、`live2d/`、`surveyjs/`、`favicon.ico`。
+
+`gzip-live2d.js`（紧跟 webpack 之后）给 `dist/live2d/**/*.moc3` 生成 `.gz` 兄弟文件（试做 2.39 MB → 488 KB）；`.moc3` 是 `application/octet-stream`，不在 nginx `gzip_types` 里，靠 `/static/` location 的 `gzip_static on;` 直接发预压缩文件。
 
 `npm run build` 末尾的两个断言脚本是前端唯一的自动质量关口（缺文件即构建失败）：
 
