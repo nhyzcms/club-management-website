@@ -79,8 +79,8 @@ describe("decideUaSwitch", () => {
     expect(decideUaSwitch("desktop", "mobile", "#/notifications")).toBe("/m/notifications");
     expect(decideUaSwitch("desktop", "mobile", "#/tasks")).toBe("/m/tasks");
     expect(decideUaSwitch("desktop", "mobile", "#/tasks/12")).toBe("/m/tasks/12");
-    // 桌面新建任务表单没有手机版，回落首页而不是造一个不存在的 /m/tasks/new
-    expect(decideUaSwitch("desktop", "mobile", "#/tasks/new")).toBe("/m");
+    // 新建任务表单现在走「同路由内联手机版式」（SHARED_PREFIXES），跨 UA 不跳
+    expect(decideUaSwitch("desktop", "mobile", "#/tasks/new")).toBeNull();
   });
 
   it("移动 → 桌面：映射回桌面版等价页", () => {
@@ -115,6 +115,7 @@ describe("decideUaSwitch", () => {
     expect(decideUaSwitch("desktop", "mobile", "#/about")).toBeNull();
     expect(decideUaSwitch("desktop", "mobile", "#/panorama?id=2")).toBeNull();
     expect(decideUaSwitch("desktop", "mobile", "#/tutorials/new")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/tasks/new")).toBeNull();
     expect(decideUaSwitch("desktop", "mobile", "#/join/editor")).toBeNull();
     // /activity 仍是「桌面 → 手机版列表」的静态映射，不能被共享前缀吞掉
     expect(decideUaSwitch("desktop", "mobile", "#/activity")).toBe("/m/activity");

@@ -264,6 +264,14 @@ test.describe("移动版（登录）", () => {
     await expect(page.locator(".m-app")).toContainText("暂无作答，统计图将在有人作答后展示。");
   });
 
+  test("任务表单：/tasks/new 手机外壳", async ({ page }) => {
+    await page.goto("/#/tasks/new");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("新建任务");
+    await expect(page.locator(".m-task-form")).toContainText("标题 *");
+    await expect(page.getByPlaceholder("输入任务标题")).toBeVisible();
+  });
+
   test("教程与加入：列表 → 详情 / 公告确认 → 问卷", async ({ page }) => {
     await page.goto("/#/m/tutorials");
     await page.getByText("E2E 教程：投稿指南").first().click();
