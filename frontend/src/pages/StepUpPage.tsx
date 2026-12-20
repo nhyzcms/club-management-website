@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
+import { isMobileDevice } from "../utils/device";
 import { useLoginModal } from "../components/LoginModalProvider";
 import {
   STEPUP_SCOPE_LABELS,
@@ -131,12 +133,9 @@ export default function StepUpPage() {
     !busy &&
     (needsCode ? code.trim().length > 0 : !!picked && answer.trim().length > 0);
 
-  return (
-    <AppShell>
-      <div className="page">
-        <div className="container" style={{ maxWidth: 460 }}>
-          <div style={{ paddingTop: "var(--s-12)", paddingBottom: "var(--s-12)" }}>
-            <div className="card card-pad">
+
+  const content = (
+    <>
               <h2 style={{ marginBottom: "var(--s-4)" }}>安全验证</h2>
               {scope ? (
                 <p className="muted" style={{ marginBottom: "var(--s-4)" }}>
@@ -319,7 +318,23 @@ export default function StepUpPage() {
                   </p>
                 </>
               )}
-            </div>
+    </>
+  );
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage title="安全验证" back="/m/me">
+        <div className="mw-section m-auth" style={{ marginTop: 0 }}>{content}</div>
+      </MobilePage>
+    );
+  }
+
+  return (
+    <AppShell>
+      <div className="page">
+        <div className="container" style={{ maxWidth: 460 }}>
+          <div style={{ paddingTop: "var(--s-12)", paddingBottom: "var(--s-12)" }}>
+            <div className="card card-pad">{content}</div>
           </div>
         </div>
       </div>

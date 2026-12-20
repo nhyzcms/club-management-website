@@ -209,6 +209,18 @@ test.describe("移动版（登录）", () => {
     await expect(page.locator(".mw-hint")).toHaveText("用户不存在。");
   });
 
+  test("课表下载与安全验证：手机外壳", async ({ page }) => {
+    await page.goto("/#/schedule");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("课表下载");
+    await expect(page.locator(".m-dl-row")).toHaveCount(26);
+    await expect(page.locator('a.m-dl-row[href="/file/高一1.yml"]')).toBeVisible();
+
+    await page.goto("/#/verify");
+    await expect(page.locator(".m-page-title")).toHaveText("安全验证");
+    await expect(page.locator(".m-auth")).toContainText("安全验证");
+  });
+
   test("教程与加入：列表 → 详情 / 公告确认 → 问卷", async ({ page }) => {
     await page.goto("/#/m/tutorials");
     await page.getByText("E2E 教程：投稿指南").first().click();
