@@ -2,6 +2,8 @@ import { useEffect, useState, FormEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
+import { isMobileDevice } from "../utils/device";
 import PasswordInput from "../components/PasswordInput";
 import { useLoginModal } from "../components/LoginModalProvider";
 
@@ -40,12 +42,8 @@ export default function ResetPasswordPage() {
 
   const invalid = !uid || !token;
 
-  return (
-    <AppShell>
-      <div className="page">
-        <div className="container" style={{ maxWidth: 440 }}>
-          <div style={{ paddingTop: "var(--s-16)", paddingBottom: "var(--s-16)" }}>
-            <div className="card card-pad">
+  const content = (
+    <>
               {invalid ? (
                 <>
                   <h2 style={{ marginBottom: "var(--s-4)" }}>链接无效</h2>
@@ -74,7 +72,23 @@ export default function ResetPasswordPage() {
                   </form>
                 </>
               )}
-            </div>
+    </>
+  );
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage title="重置密码" back="/m">
+        <div className="mw-section m-auth" style={{ marginTop: 0 }}>{content}</div>
+      </MobilePage>
+    );
+  }
+
+  return (
+    <AppShell>
+      <div className="page">
+        <div className="container" style={{ maxWidth: 440 }}>
+          <div style={{ paddingTop: "var(--s-16)", paddingBottom: "var(--s-16)" }}>
+            <div className="card card-pad">{content}</div>
           </div>
         </div>
       </div>
