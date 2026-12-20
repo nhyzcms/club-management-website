@@ -140,6 +140,8 @@ frontend/
 | `/m/notifications` | `MobileNotificationsPage` | ✅ | 手机版通知中心（「加载更多」分页） |
 | `/m/tasks` | `MobileTaskListPage` | ✅ | 手机版任务列表（状态 / 优先级 / 搜索） |
 | `/m/tasks/:id` | `MobileTaskDetailPage` | ✅ | 手机版任务详情（认领 / 验收 / 打回 / 附件 / 评论） |
+| `/m/messages` | `MobileMessagesPage` | ✅ | 手机版私信列表（会话卡片 / 写私信 / 加载更多） |
+| `/m/messages/:id` | `MobileMessageThreadPage` | ✅ | 手机版私信会话（复用桌面 MessageThread，输入框贴底） |
 | `/about` | `AboutPage` |  | 关于我们 |
 | `/announcements/:id` | `AnnouncementPage` |  | 全站弹窗公告回看页（站内通知点入；按受众鉴权，无权限 404） |
 | `/panorama` | `PanoramaPage` |  | 校园全景浏览（`?id=N` 选场景；Marzipano 多级层级图 + 首层常驻） |
