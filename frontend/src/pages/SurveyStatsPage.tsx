@@ -6,6 +6,8 @@ import "survey-analytics/survey.analytics.min.css";
 import { activityApi } from "../api/activities";
 import type { ActivityDetail, SurveyResponsesPayload } from "../types/activities";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
+import { isMobileDevice } from "../utils/device";
 import { SURVEY_LOCALE } from "../utils/surveyLocale";
 import "../styles/detail.css";
 import "../styles/survey.css";
@@ -52,6 +54,29 @@ export default function SurveyStatsPage() {
   }
   if (error || !data || !activity) {
     return <AppShell><div className="container detail-container detail-body"><p className="empty-text">{error || "加载失败"}</p></div></AppShell>;
+  }
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage
+        title="问卷统计"
+        back={`/activity/${activityId}`}
+        actions={
+          <button type="button" className="mw-link" onClick={() => navigate(`/activity/${activityId}/survey-responses`)}>
+            结果
+          </button>
+        }
+      >
+        <p className="mw-hint" style={{ marginTop: 0 }}>{`共 ${data.results.length} 份作答。`}</p>
+        {data.results.length === 0 ? (
+          <div className="mw-section" style={{ marginTop: 0 }}>
+            <p className="mw-hint" style={{ margin: 0 }}>暂无作答，统计图将在有人作答后展示。</p>
+          </div>
+        ) : (
+          <div ref={panelRef} className="card card-pad m-survey-stats" />
+        )}
+      </MobilePage>
+    );
   }
 
   return (

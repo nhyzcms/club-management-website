@@ -9,6 +9,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
+import { isMobileDevice } from "../utils/device";
 import { api } from "../api/client";
 import { panoramaApi } from "../api/panorama";
 import {
@@ -183,6 +185,62 @@ export default function PanoramaPage() {
 
   const empty = items !== null && items.length === 0 && !listError;
 
+  const body = (
+    <>
+      {listError && <p className="pano-note">{listError}</p>}
+      {empty && <p className="pano-note">还没有已公开的校园全景图。</p>}
+
+      {current && (
+        <div className="pano-stage-wrap" ref={wrapRef}>
+          <div className="pano-stage" ref={stageRef} />
+          {sceneLoading && !sceneError && <div className="pano-overlay">正在载入全景…</div>}
+          {sceneError && <div className="pano-overlay pano-overlay-error">{sceneError}</div>}
+          {current.status !== "ready" && (
+            <div className="pano-overlay pano-overlay-error">
+              该全景图当前状态：{PANORAMA_STATUS_LABELS[current.status] ?? current.status}
+            </div>
+          )}
+        </div>
+      )}
+
+      {current && current.description && (
+        <p className="pano-desc">{current.description}</p>
+      )}
+
+      {items && items.length > 1 && (
+        <div className="pano-strip" role="tablist" aria-label="全景图场景">
+          {items.map((p) => (
+            <Link
+              key={p.id}
+              to={`/panorama?id=${p.id}`}
+              role="tab"
+              aria-selected={p.id === activeId}
+              className={"pano-chip" + (p.id === activeId ? " active" : "")}
+            >
+              <span className="pano-chip-art">
+                {p.thumb_url ? <img src={p.thumb_url} alt="" width={800} height={400} loading="lazy" /> : <span className="pano-chip-ph" />}
+              </span>
+              <span className="pano-chip-text">{p.title}</span>
+            </Link>
+          ))}
+        </div>
+      )}
+    </>
+  );
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage title={current?.title || "校园全景"} back="/m/me">
+        <div className="m-pano">
+          <p className="mw-hint" style={{ marginTop: 0 }}>
+            {current ? describe(current) : "拖动或滑动即可环视校园。"}
+          </p>
+          {body}
+        </div>
+      </MobilePage>
+    );
+  }
+
   return (
     <AppShell>
       <div className="page-head">
@@ -209,46 +267,7 @@ export default function PanoramaPage() {
         </div>
       </div>
 
-      <div className="container">
-        {listError && <p className="pano-note">{listError}</p>}
-        {empty && <p className="pano-note">还没有已公开的校园全景图。</p>}
-
-        {current && (
-          <div className="pano-stage-wrap" ref={wrapRef}>
-            <div className="pano-stage" ref={stageRef} />
-            {sceneLoading && !sceneError && <div className="pano-overlay">正在载入全景…</div>}
-            {sceneError && <div className="pano-overlay pano-overlay-error">{sceneError}</div>}
-            {current.status !== "ready" && (
-              <div className="pano-overlay pano-overlay-error">
-                该全景图当前状态：{PANORAMA_STATUS_LABELS[current.status] ?? current.status}
-              </div>
-            )}
-          </div>
-        )}
-
-        {current && current.description && (
-          <p className="pano-desc">{current.description}</p>
-        )}
-
-        {items && items.length > 1 && (
-          <div className="pano-strip" role="tablist" aria-label="全景图场景">
-            {items.map((p) => (
-              <Link
-                key={p.id}
-                to={`/panorama?id=${p.id}`}
-                role="tab"
-                aria-selected={p.id === activeId}
-                className={"pano-chip" + (p.id === activeId ? " active" : "")}
-              >
-                <span className="pano-chip-art">
-                  {p.thumb_url ? <img src={p.thumb_url} alt="" width={800} height={400} loading="lazy" /> : <span className="pano-chip-ph" />}
-                </span>
-                <span className="pano-chip-text">{p.title}</span>
-              </Link>
-            ))}
-          </div>
-        )}
-      </div>
+      <div className="container">{body}</div>
     </AppShell>
   );
 }

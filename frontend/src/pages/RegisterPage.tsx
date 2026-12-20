@@ -3,6 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { useSitePolicy } from "../api/sitePolicy";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
+import { isMobileDevice } from "../utils/device";
 import MemberClaimForm from "../components/member/MemberClaimForm";
 import PasswordInput from "../components/PasswordInput";
 import { useLoginModal } from "../components/LoginModalProvider";
@@ -208,12 +210,8 @@ export default function RegisterPage() {
     );
   };
 
-  return (
-    <AppShell>
-      <div className="page">
-        <div className="container" style={{ maxWidth: 460 }}>
-          <div style={{ paddingTop: "var(--s-16)", paddingBottom: "var(--s-16)" }}>
-            <div className="card card-pad">
+  const content = (
+    <>
               {done ? (
                 renderMemberStage()
               ) : !policy.registration_enabled ? (
@@ -380,7 +378,23 @@ export default function RegisterPage() {
                   </div>
                 </>
               )}
-            </div>
+    </>
+  );
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage title="注册" back="/m">
+        <div className="mw-section m-auth" style={{ marginTop: 0 }}>{content}</div>
+      </MobilePage>
+    );
+  }
+
+  return (
+    <AppShell>
+      <div className="page">
+        <div className="container" style={{ maxWidth: 460 }}>
+          <div style={{ paddingTop: "var(--s-16)", paddingBottom: "var(--s-16)" }}>
+            <div className="card card-pad">{content}</div>
           </div>
         </div>
       </div>

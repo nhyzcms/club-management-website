@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
+import { isMobileDevice } from "../utils/device";
 import { useLoginModal } from "../components/LoginModalProvider";
 import { VALIDITY_CHANGED_EVENT } from "../utils/validity";
 
@@ -54,12 +56,8 @@ export default function VerifyEmailPage() {
     openLogin();
   };
 
-  return (
-    <AppShell>
-      <div className="page">
-        <div className="container" style={{ maxWidth: 440 }}>
-          <div style={{ paddingTop: "var(--s-16)", paddingBottom: "var(--s-16)" }}>
-            <div className="card card-pad">
+  const content = (
+    <>
               {status === "loading" && (
                 <>
                   <h2 style={{ marginBottom: "var(--s-4)" }}>正在认证邮箱…</h2>
@@ -95,7 +93,23 @@ export default function VerifyEmailPage() {
                   </div>
                 </>
               )}
-            </div>
+    </>
+  );
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage title="邮箱认证" back="/m">
+        <div className="mw-section m-auth" style={{ marginTop: 0 }}>{content}</div>
+      </MobilePage>
+    );
+  }
+
+  return (
+    <AppShell>
+      <div className="page">
+        <div className="container" style={{ maxWidth: 440 }}>
+          <div style={{ paddingTop: "var(--s-16)", paddingBottom: "var(--s-16)" }}>
+            <div className="card card-pad">{content}</div>
           </div>
         </div>
       </div>

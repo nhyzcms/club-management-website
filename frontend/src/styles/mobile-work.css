@@ -420,3 +420,136 @@
 .mw-rte .rte-readonly .tiptap { min-height: 0; font-size: 15px; line-height: 1.8; }
 .mw-rte img { max-width: 100%; height: auto; border-radius: 10px; }
 .mw-rte table { display: block; max-width: 100%; overflow-x: auto; }
+
+/* ---------- 手机版私信（/m/messages、/m/messages/:id） ---------- */
+.m-msg-row { display: flex; align-items: center; gap: 10px; }
+.m-msg-row-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; text-align: left; }
+.m-msg-preview { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-msg-badge { flex: none; background: var(--danger); color: #fff; font-size: 11px; font-weight: 600; min-width: 18px; height: 18px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; padding: 0 5px; }
+
+/* 会话页：顶栏 + 可滚动气泡区 + 底部输入框（隐藏底部 tab 栏） */
+.m-msg-chat { height: 100vh; height: 100dvh; padding-bottom: 0; display: flex; flex-direction: column; }
+.m-msg-chat .m-page-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; padding: 0; }
+.m-msg-chat .msg-bubbles { flex: 1 1 auto; min-height: 0; padding: 12px; gap: 12px; }
+.m-msg-chat .msg-bubble { max-width: 82%; }
+.m-msg-chat .msg-input { padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); background: var(--bg); }
+.m-msg-chat .msg-deleted-banner { margin: 8px 12px 0; border: 1px solid var(--line); border-radius: 10px; }
+.m-msg-chat .mw-hint { margin: 12px 16px; }
+.m-msg-chat .mw-alert { margin: 12px 16px 0; }
+
+/* ---------- 手机版认证页（注册 / 找回密码 / 邮箱认证 / 强制改密） ---------- */
+.m-auth h2 { margin: 0 0 12px; font-size: 17px; }
+.m-auth .muted { font-size: 13.5px; line-height: 1.6; color: var(--muted); }
+.m-auth .hint { font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+.m-auth .field { margin-top: 12px; }
+.m-auth .label { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 600; color: var(--ink-700); }
+.m-auth .input { font-size: 16px; min-height: 44px; }
+.m-auth .input-affix { min-height: 44px; }
+.m-auth .textarea { width: 100%; min-height: 88px; padding: 10px 12px; font-size: 16px; }
+.m-auth .btn-block { width: 100%; min-height: 44px; margin-top: 14px; }
+.m-auth .seg { display: flex; width: 100%; }
+.m-auth .seg .seg-btn { flex: 1 1 0; }
+.m-auth .alert { margin-bottom: 12px; }
+.m-auth .hint.center { text-align: center; }
+.m-auth .hint a { color: var(--brand-600); text-decoration: underline; }
+
+/* ---------- 手机版账号与安全（/security 内联手机外壳） ---------- */
+.m-sec .sec-page { max-width: none; padding: 0; }
+.m-sec .sec-hero { padding: 16px; border-radius: 14px; margin-bottom: 16px; }
+.m-sec .sec-hero h1 { font-size: 19px; margin-bottom: 12px; color: #fff; }
+.m-sec .sec-quick-card { flex: 1 1 100%; padding: 10px 12px; }
+.m-sec .sec-page h2 { font-size: 16px; margin: 18px 0 6px; }
+.m-sec .sec-subhead { margin-top: 14px; }
+.m-sec .sec-method { padding: 12px; }
+.m-sec .sec-method-status { font-size: 12px; }
+.m-sec .sec-method-body { padding: 0 12px 12px; }
+.m-sec .sec-actions .input { flex: 1 1 100%; }
+.m-sec .sec-event { font-size: 12.5px; }
+
+/* ---------- 手机版用户主页（/u/:id 内联手机外壳） ---------- */
+.m-prof-head { display: flex; gap: 12px; align-items: flex-start; }
+.m-prof-avatar {
+  width: 64px; height: 64px; border-radius: 50%; overflow: hidden; flex: none;
+  background: var(--brand-100); color: var(--brand-700);
+  display: grid; place-items: center; font-size: 26px; font-weight: 700;
+}
+.m-prof-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.m-prof-meta { min-width: 0; flex: 1 1 auto; }
+.m-prof-name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 17px; font-weight: 700; }
+.m-prof-sub { margin-top: 2px; font-size: 12.5px; color: var(--muted); }
+.m-prof-bio { margin: 6px 0 0; font-size: 13.5px; line-height: 1.55; color: var(--ink-700); word-break: break-word; }
+.m-prof-tabs { margin: 12px 0; padding-bottom: 2px; }
+.m-prof-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* ---------- 手机版课表下载（/schedule） ---------- */
+.m-dl-list { display: flex; flex-direction: column; }
+.m-dl-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 11px 0; border-bottom: 1px solid var(--line);
+  color: var(--ink-800); font-size: 14px; text-decoration: none;
+}
+.m-dl-row:last-child { border-bottom: none; }
+.m-dl-arrow { flex: none; font-size: 12.5px; color: var(--brand-600); }
+
+/* StepUp 安全验证（复用 .m-auth 外壳） */
+.m-auth .stepup-methods { flex-wrap: wrap; }
+.m-auth .stepup-row .btn { flex: none; }
+
+/* ---------- 手机版关于我们（/about 内联手机外壳） ---------- */
+.m-about .page-head { padding: 12px 14px; border-radius: 14px; overflow: hidden; }
+.m-about .page-head .detail-container { padding-top: 0; }
+.m-about .detail-title { font-size: 21px; }
+.m-about .about-layout { display: flex; flex-direction: column; align-items: stretch; gap: 12px; padding: 12px 0 0; }
+.m-about .about-toc {
+  position: static; flex-direction: row; flex-wrap: wrap; gap: 6px;
+  padding: 0; border: 0; background: transparent;
+}
+.m-about .about-toc a {
+  padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--r-pill);
+  background: var(--bg); font-size: 12.5px; color: var(--ink-700);
+}
+.m-about .about-blocks { gap: 12px; }
+.m-about .about-block { border-radius: 14px; }
+.m-about .about-block-head { padding: 12px 14px; }
+.m-about .about-block-inner { padding: 0 14px 14px; }
+.m-about .about-pdf { min-height: 420px; }
+.m-about .docx-host { max-height: 60vh; }
+
+/* ---------- 手机版校园全景（/panorama 内联手机外壳） ---------- */
+.m-pano .pano-stage-wrap { margin: 0 0 12px; border-radius: 14px; }
+.m-pano .pano-stage { height: 52vh; min-height: 260px; }
+.m-pano .pano-strip { margin: 0 -16px; padding: 4px 16px 10px; }
+.m-pano .pano-desc { font-size: 13.5px; margin: 0 0 12px; }
+.m-pano .pano-note { margin: 0 0 12px; }
+
+/* ---------- 手机版问卷编辑器（/activity/:id/survey-edit、/join/editor） ---------- */
+.m-survey-creator { height: calc(100dvh - 170px); min-height: 420px; border-radius: 12px; overflow: hidden; }
+.m-survey-creator .svc-creator { border: 0; }
+
+/* ---------- 手机版问卷结果 / 统计（/activity/:id/survey-responses、survey-stats） ---------- */
+.m-survey-resp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.m-survey-resp-user { font-weight: 600; font-size: 14px; }
+.m-survey-resp-time { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.m-survey-resp-detail { margin-top: 10px; }
+.m-search-affix { margin-bottom: 10px; }
+.m-search-affix .input { font-size: 16px; min-height: 40px; }
+.m-survey-stats { overflow-x: auto; }
+
+/* ---------- 手机版任务表单（/tasks/new、/tasks/:id/edit） ---------- */
+.m-task-form .task-form-title { font-size: 18px; margin: 0 0 12px; }
+.m-task-form .task-form { gap: 14px; }
+.m-task-form .form-field input,
+.m-task-form .form-field select,
+.m-task-form .form-field textarea { font-size: 16px; min-height: 42px; }
+.m-task-form .form-actions { justify-content: stretch; }
+.m-task-form .form-actions .task-btn-primary,
+.m-task-form .form-actions .task-btn-secondary { flex: 1 1 0; min-height: 42px; }
+/* TaskFormPage.css 里没有定义这两个按钮类（桌面也是裸的），手机端补上完整按钮样式 */
+.m-task-form .task-btn-primary,
+.m-task-form .task-btn-secondary {
+  border-radius: 12px; font-size: 14.5px; font-weight: 600; padding: 10px 14px;
+  border: 1px solid transparent; cursor: pointer;
+}
+.m-task-form .task-btn-primary { background: var(--brand-600); color: #fff; }
+.m-task-form .task-btn-primary:disabled { opacity: .55; }
+.m-task-form .task-btn-secondary { background: var(--bg); border-color: var(--line); color: var(--ink-700); }

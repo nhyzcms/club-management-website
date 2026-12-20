@@ -124,6 +124,154 @@ test.describe("移动版（登录）", () => {
     await expect(page.getByRole("heading", { name: "通知" })).toBeVisible();
   });
 
+  test("反馈详情与社员校验：手机外壳 + 内容可读", async ({ page }) => {
+    const resp = await page.request.get("/reviews/feedbacks/");
+    const body = await resp.json();
+    const list = body.results ?? body;
+    const item = list.find((x: { title: string }) => x.title === "E2E 反馈条目");
+    expect(item).toBeTruthy();
+    await page.goto(`/#/feedback/${item.id}`);
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("反馈详情");
+    await expect(page.locator(".mw-detail-title")).toHaveText("E2E 反馈条目");
+    await expect(page.getByText("E2E 反馈描述：建议增加暗色模式。")).toBeVisible();
+    await expect(page.locator(".m-tabbar")).toBeVisible();
+
+    await page.goto("/#/v/no-such-code?s=bad");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("社员身份校验");
+    await expect(page.getByText("未找到匹配的社员身份——二维码无效、已失效或不属于本站。")).toBeVisible();
+  });
+
+  test("私信：/messages 改道手机版，列表 → 会话 → 输入框", async ({ page }) => {
+    await page.goto("/#/messages");
+    await expect(page).toHaveURL(/#\/m\/messages$/);
+    await expect(page.locator(".m-page-title")).toHaveText("私信");
+    await expect(page.getByText("E2E 私信：你好，这是种子消息。").first()).toBeVisible();
+    await page.getByText("E2E 私信：你好，这是种子消息。").first().click();
+    await expect(page).toHaveURL(/#\/m\/messages\/\d+$/);
+    await expect(page.locator(".m-msg-chat .msg-bubbles")).toContainText("E2E 私信：你好，这是种子消息。");
+    await expect(page.locator(".m-msg-chat .msg-input input")).toBeVisible();
+    await expect(page.getByRole("button", { name: "发送" })).toBeDisabled();
+  });
+
+  test("认证页：注册 / 找回密码 / 重发认证 / 强制改密走手机外壳", async ({ page }) => {
+    await page.goto("/#/register");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("注册");
+    await expect(page.locator(".m-auth")).toContainText("注册账号");
+    await expect(page.locator(".m-auth #reg-username")).toBeVisible();
+
+    await page.goto("/#/forgot-password");
+    await expect(page.locator(".m-page-title")).toHaveText("忘记密码");
+    await expect(page.locator(".m-auth")).toContainText("邮箱找回");
+
+    await page.goto("/#/verify-email-pending");
+    await expect(page.locator(".m-page-title")).toHaveText("重发认证邮件");
+    await expect(page.locator(".m-auth #ve-email")).toBeVisible();
+
+    await page.goto("/#/change-password-required");
+    await expect(page.locator(".m-page-title")).toHaveText("修改密码");
+    await expect(page.locator(".m-auth #force-pw")).toBeVisible();
+  });
+
+  test("账号与安全：手机外壳 + 面板可展开", async ({ page }) => {
+    await page.goto("/#/security");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("账号与安全");
+    await expect(page.locator(".m-sec .sec-hero")).toBeVisible();
+    await page.locator(".m-sec .sec-method").first().click();
+    await expect(page.locator(".m-sec .sec-method-body")).toBeVisible();
+  });
+
+  test("用户主页：/u/:id 手机版（自己的资料 + 分区切换）", async ({ page }) => {
+    const me = await (await page.request.get("/auth/me/")).json();
+    await page.goto(`/#/u/${me.user.id}`);
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-prof-head")).toBeVisible();
+    await page.locator(".m-prof-tabs .mw-chip", { hasText: "账号认证" }).click();
+    await expect(page).toHaveURL(/tab=verification/);
+    await expect(page.locator('.m-prof-tabs .mw-chip[aria-selected="true"]')).toHaveText("账号认证");
+    await page.locator(".m-prof-tabs .mw-chip", { hasText: "账号与安全" }).click();
+    await expect(page).toHaveURL(/#\/security$/);
+    await expect(page.locator(".m-page-title")).toHaveText("账号与安全");
+
+    const convs = await (await page.request.get("/messaging/conversations/")).json();
+    const list = convs.results ?? convs;
+    const other = list[0]?.participants?.find((p: { id: number }) => p.id !== me.user.id);
+    expect(other).toBeTruthy();
+    await page.goto(`/#/u/${other.id}`);
+    await expect(page.locator(".m-prof-head")).toBeVisible();
+    await expect(page.getByRole("button", { name: "发私信" })).toBeVisible();
+
+    await page.goto("/#/u/999999");
+    await expect(page.locator(".m-page-title")).toHaveText("用户主页");
+    await expect(page.locator(".mw-hint")).toHaveText("用户不存在。");
+  });
+
+  test("课表下载与安全验证：手机外壳", async ({ page }) => {
+    await page.goto("/#/schedule");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("课表下载");
+    await expect(page.locator(".m-dl-row")).toHaveCount(26);
+    await expect(page.locator('a.m-dl-row[href="/file/高一1.yml"]')).toBeVisible();
+
+    await page.goto("/#/verify");
+    await expect(page.locator(".m-page-title")).toHaveText("安全验证");
+    await expect(page.locator(".m-auth")).toContainText("安全验证");
+  });
+
+  test("关于我们：手机外壳 + 目录 chips + 区块点开", async ({ page }) => {
+    await page.goto("/#/about");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("关于我们");
+    await expect(page.locator(".m-about .about-toc a").first()).toBeVisible();
+    await expect(page.locator("section.about-block#block-intro")).toContainText("社团简介");
+    const other = page.locator("section.about-block").last();
+    await other.locator(".about-block-toggle").click();
+    await expect(other).toHaveClass(/is-open/);
+  });
+
+  test("校园全景：手机外壳（空态）", async ({ page }) => {
+    await page.goto("/#/panorama");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("校园全景");
+    await expect(page.locator(".m-pano .mw-hint")).toContainText("拖动或滑动即可环视校园。");
+  });
+
+  test("上传教程表单 + 问卷编辑器：手机外壳", async ({ page }) => {
+    await page.goto("/#/tutorials/new");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("上传教程");
+    await expect(page.locator(".m-auth")).toContainText("视频或文档");
+
+    const resp = await page.request.get("/activities/activities/");
+    const body = await resp.json();
+    const list = body.results ?? body;
+    const survey = list.find((a: { title?: string }) => a.title === "E2E 调研活动");
+    expect(survey).toBeTruthy();
+    await page.goto(`/#/activity/${survey.id}/survey-edit`);
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("编辑问卷");
+    await expect(page.locator(".m-survey-creator")).toBeVisible({ timeout: 20_000 });
+
+    await page.goto(`/#/activity/${survey.id}/survey-responses`);
+    await expect(page.locator(".m-page-title")).toHaveText("问卷结果");
+    await expect(page.locator(".m-app")).toContainText("暂无作答。");
+
+    await page.goto(`/#/activity/${survey.id}/survey-stats`);
+    await expect(page.locator(".m-page-title")).toHaveText("问卷统计");
+    await expect(page.locator(".m-app")).toContainText("暂无作答，统计图将在有人作答后展示。");
+  });
+
+  test("任务表单：/tasks/new 手机外壳", async ({ page }) => {
+    await page.goto("/#/tasks/new");
+    await expect(page.locator(".m-app")).toBeVisible();
+    await expect(page.locator(".m-page-title")).toHaveText("新建任务");
+    await expect(page.locator(".m-task-form")).toContainText("标题 *");
+    await expect(page.getByPlaceholder("输入任务标题")).toBeVisible();
+  });
+
   test("教程与加入：列表 → 详情 / 公告确认 → 问卷", async ({ page }) => {
     await page.goto("/#/m/tutorials");
     await page.getByText("E2E 教程：投稿指南").first().click();

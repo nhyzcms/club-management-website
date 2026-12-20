@@ -70,7 +70,8 @@ describe("decideUaSwitch", () => {
     expect(decideUaSwitch("desktop", "mobile", "#/tutorials/9")).toBe("/m/tutorials/9");
     expect(decideUaSwitch("desktop", "mobile", "#/join/form")).toBe("/m/join/form");
     expect(decideUaSwitch("desktop", "mobile", "#/profile")).toBe("/m/me");
-    expect(decideUaSwitch("desktop", "mobile", "#/messages")).toBe("/m");
+    expect(decideUaSwitch("desktop", "mobile", "#/messages")).toBe("/m/messages");
+    expect(decideUaSwitch("desktop", "mobile", "#/messages/8")).toBe("/m/messages/8");
     expect(decideUaSwitch("desktop", "mobile", "#/news/42/edit")).toBe("/m");
     // 手机版工作台：桌面 → 手机
     expect(decideUaSwitch("desktop", "mobile", "#/reviews")).toBe("/m/review");
@@ -78,8 +79,8 @@ describe("decideUaSwitch", () => {
     expect(decideUaSwitch("desktop", "mobile", "#/notifications")).toBe("/m/notifications");
     expect(decideUaSwitch("desktop", "mobile", "#/tasks")).toBe("/m/tasks");
     expect(decideUaSwitch("desktop", "mobile", "#/tasks/12")).toBe("/m/tasks/12");
-    // 桌面新建任务表单没有手机版，回落首页而不是造一个不存在的 /m/tasks/new
-    expect(decideUaSwitch("desktop", "mobile", "#/tasks/new")).toBe("/m");
+    // 新建任务表单现在走「同路由内联手机版式」（SHARED_PREFIXES），跨 UA 不跳
+    expect(decideUaSwitch("desktop", "mobile", "#/tasks/new")).toBeNull();
   });
 
   it("移动 → 桌面：映射回桌面版等价页", () => {
@@ -92,6 +93,32 @@ describe("decideUaSwitch", () => {
     // 手机版工作台：手机 → 桌面
     expect(decideUaSwitch("mobile", "desktop", "#/m/review")).toBe("/reviews");
     expect(decideUaSwitch("mobile", "desktop", "#/m/tasks/12")).toBe("/tasks/12");
+    expect(decideUaSwitch("mobile", "desktop", "#/m/messages")).toBe("/messages");
+    expect(decideUaSwitch("mobile", "desktop", "#/m/messages/8")).toBe("/messages/8");
+  });
+
+  it("共用路由（内联按 UA 切版式）跨类别也不跳，保住深链接", () => {
+    expect(decideUaSwitch("desktop", "mobile", "#/feedback/5")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/feedback")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/v/abcd1234")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/announcements/3")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/register")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/forgot-password")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/reset-password?uid=1&token=abc")).toBeNull();
+    expect(decideUaSwitch("mobile", "desktop", "#/verify-email-pending?email=a%40b.c")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/change-password-required")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/security")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/u/3")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/u/3?tab=verification")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/schedule")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/verify?action=change_password&next=/security")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/about")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/panorama?id=2")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/tutorials/new")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/tasks/new")).toBeNull();
+    expect(decideUaSwitch("desktop", "mobile", "#/join/editor")).toBeNull();
+    // /activity 仍是「桌面 → 手机版列表」的静态映射，不能被共享前缀吞掉
+    expect(decideUaSwitch("desktop", "mobile", "#/activity")).toBe("/m/activity");
   });
 
   it("已经在目标侧就不跳（避免多此一举）", () => {

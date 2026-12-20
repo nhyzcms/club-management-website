@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
 import MemberResultCard, { type MemberPublicResult } from "../components/member/MemberResultCard";
+import { isMobileDevice } from "../utils/device";
 import "../styles/member.css";
 
 interface CheckResult extends MemberPublicResult {
@@ -38,6 +40,26 @@ export default function MemberVerifyPage() {
     };
   }, [code, sig]);
 
+  const body = err ? (
+    <p className="muted">{err}</p>
+  ) : !result ? (
+    <p className="muted">校验中…</p>
+  ) : result.found ? (
+    <MemberResultCard result={result} />
+  ) : (
+    <p className="muted">未找到匹配的社员身份——二维码无效、已失效或不属于本站。</p>
+  );
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage title="社员身份校验" back="/m">
+        <section className="m-detail-sec center" style={{ marginTop: 0 }}>
+          {body}
+        </section>
+      </MobilePage>
+    );
+  }
+
   return (
     <AppShell>
       <div className="page">
@@ -45,15 +67,7 @@ export default function MemberVerifyPage() {
           <div style={{ paddingTop: "var(--s-12)", paddingBottom: "var(--s-12)" }}>
             <div className="card card-pad center">
               <h2 style={{ marginBottom: "var(--s-4)" }}>社员身份校验</h2>
-              {err ? (
-                <p className="muted">{err}</p>
-              ) : !result ? (
-                <p className="muted">校验中…</p>
-              ) : result.found ? (
-                <MemberResultCard result={result} />
-              ) : (
-                <p className="muted">未找到匹配的社员身份——二维码无效、已失效或不属于本站。</p>
-              )}
+              {body}
             </div>
           </div>
         </div>

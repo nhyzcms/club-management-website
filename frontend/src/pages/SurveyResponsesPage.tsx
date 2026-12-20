@@ -6,6 +6,8 @@ import "survey-core/survey-core.css";
 import { activityApi } from "../api/activities";
 import type { ActivityDetail, SurveyResponsesPayload } from "../types/activities";
 import AppShell from "../components/AppShell";
+import MobilePage from "../components/MobilePage";
+import { isMobileDevice } from "../utils/device";
 import { SURVEY_LOCALE } from "../utils/surveyLocale";
 import "../styles/detail.css";
 import "../styles/survey.css";
@@ -89,6 +91,89 @@ export default function SurveyResponsesPage() {
   }
 
   const hasQuery = data.query !== "";
+
+  if (isMobileDevice()) {
+    return (
+      <MobilePage
+        title="问卷结果"
+        back={`/activity/${activityId}`}
+        actions={
+          <button type="button" className="mw-link" onClick={() => navigate(`/activity/${activityId}/survey-stats`)}>
+            统计
+          </button>
+        }
+      >
+        <p className="mw-hint" style={{ marginTop: 0 }}>
+          {hasQuery
+            ? `匹配 ${data.results.length} 份 / 共 ${data.total} 份作答。`
+            : data.is_manager
+              ? `共 ${data.total} 份作答（你可见全部）。`
+              : "你可见自己的作答。"}
+        </p>
+        <div className="input-affix m-search-affix">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M21 21l-4-4" /></svg>
+          <input
+            className="input"
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="搜索作答内容…"
+            aria-label="搜索作答内容"
+          />
+          {searching && <span className="hint">搜索中…</span>}
+        </div>
+        {error && <div className="mw-alert">{error}</div>}
+        {data.results.length === 0 ? (
+          <div className="mw-section" style={{ marginTop: 0 }}>
+            <p className="mw-hint" style={{ margin: 0 }}>{hasQuery ? "没有匹配的作答。" : "暂无作答。"}</p>
+          </div>
+        ) : (
+          data.results.map((row) => (
+            <div key={row.id} className="mw-section m-survey-resp">
+              <div className="m-survey-resp-head">
+                <span className="m-survey-resp-user">{row.user_label}</span>
+                {row.member ? (
+                  <>
+                    <span className="badge badge-brand">社员</span>
+                    <span className="mw-hint" style={{ margin: 0 }}>
+                      {row.member.name}
+                      {row.member.class_no ? ` · ${row.member.class_no}` : ""}
+                      {` · ${row.member.code}`}
+                      {` · ${row.member.status_label}`}
+                    </span>
+                  </>
+                ) : (
+                  <span className="badge badge-neutral">未绑定名册</span>
+                )}
+              </div>
+              <div className="m-survey-resp-time">{new Date(row.submitted_at).toLocaleString("zh-CN")}</div>
+              {row.matches.length > 0 && (
+                <div className="survey-matches">
+                  {row.matches.map((m) => (
+                    <span key={m.name} className="survey-match">
+                      <b>{m.title}</b>：{m.snippet}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <button
+                className="mw-btn mw-btn-ghost mw-btn-block"
+                type="button"
+                onClick={() => setOpenId(openId === row.id ? null : row.id)}
+              >
+                {openId === row.id ? "收起" : "查看作答"}
+              </button>
+              {openId === row.id && (
+                <div className="m-survey-resp-detail">
+                  <ResponseDetail schema={data.schema} answers={row.answers} />
+                </div>
+              )}
+            </div>
+          ))
+        )}
+      </MobilePage>
+    );
+  }
 
   return (
     <AppShell>
