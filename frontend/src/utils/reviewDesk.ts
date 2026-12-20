@@ -81,6 +81,16 @@ export function deskOrdering(activeStatus: string, status: string): string {
   return status === activeStatus ? "created_at" : "-created_at";
 }
 
+/**
+ * 身份审核桌排序：待审按提交先后（pk 正序，先到先审）；
+ * 已通过 / 已驳回是按「审核处理时间」倒序——最新处理的那条排最前，
+ * 审核后在历史栏目里点「下一条」回看时顺序与处理顺序一致。
+ * 后端 IdentityReviewViewSet 在 -moderated_at 时附带 nulls_last（旧驳回无时间）。
+ */
+export function identityDeskOrdering(status: IdentityReviewStatus): string {
+  return status === "pending" ? "pk" : "-moderated_at";
+}
+
 async function firstOf<T extends { id: number }>(
   fetchPage: (page: number) => Promise<{ results: T[]; next: string | null }>,
   excludeId?: number,
@@ -104,7 +114,11 @@ export async function firstIdentity(
   skip?: Set<number>,
 ) {
   return firstOf(
-    (page) => identityReviewsApi.list({ status, page: String(page) }),
+    (page) => identityReviewsApi.list({
+      status,
+      ordering: identityDeskOrdering(status),
+      page: String(page),
+    }),
     excludeId,
     skip,
   ) as Promise<IdentityReviewItem | null>;

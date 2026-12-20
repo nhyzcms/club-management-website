@@ -614,6 +614,7 @@ def verification_manual_submit_view(request):
                 "status": Verification.STATUS_PENDING,
                 "verified_at": None,
                 "verified_by": None,
+                "moderated_at": None,
                 "expires_at": None,
             },
         )

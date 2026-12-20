@@ -11,6 +11,7 @@ from datetime import timedelta
 from django.conf import settings
 from django.contrib.sessions.models import Session
 from django.core.mail import send_mail
+from django.db.models import F
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework import serializers, status, viewsets
@@ -81,14 +82,17 @@ def approve_manual(user, reviewer):
     verification, _ = Verification.objects.get_or_create(
         user=user, channel=Verification.CHANNEL_MANUAL,
         defaults={"status": Verification.STATUS_APPROVED, "verified_at": now,
-                  "verified_by": reviewer, "expires_at": expires_at},
+                  "moderated_at": now, "verified_by": reviewer, "expires_at": expires_at},
     )
     if verification.status != Verification.STATUS_APPROVED:
         verification.status = Verification.STATUS_APPROVED
         verification.verified_at = now
+        verification.moderated_at = now
         verification.verified_by = reviewer
         verification.expires_at = expires_at
-        verification.save(update_fields=["status", "verified_at", "verified_by", "expires_at"])
+        verification.save(
+            update_fields=["status", "verified_at", "moderated_at", "verified_by", "expires_at"],
+        )
     notify(
         user,
         "review",
@@ -112,16 +116,20 @@ def reject_manual(user, reviewer):
     """
     _require_verification_open()
     _require_not_self(user, reviewer)
+    now = timezone.now()
     verification, _ = Verification.objects.get_or_create(
         user=user, channel=Verification.CHANNEL_MANUAL,
-        defaults={"status": Verification.STATUS_REJECTED},
+        defaults={"status": Verification.STATUS_REJECTED, "moderated_at": now},
     )
     if verification.status != Verification.STATUS_REJECTED:
         verification.status = Verification.STATUS_REJECTED
         verification.verified_at = None
         verification.verified_by = None
         verification.expires_at = None
-        verification.save(update_fields=["status", "verified_at", "verified_by", "expires_at"])
+        verification.moderated_at = now
+        verification.save(
+            update_fields=["status", "verified_at", "verified_by", "expires_at", "moderated_at"],
+        )
     notify(
         user,
         "review",
@@ -193,7 +201,7 @@ class IdentityReviewSerializer(serializers.ModelSerializer):
         model = Verification
         fields = [
             "id", "user_id", "username", "real_name", "identity", "department",
-            "status", "verified_at", "verified_by", "proofs",
+            "status", "verified_at", "moderated_at", "verified_by", "proofs",
         ]
         read_only_fields = fields
 
@@ -236,20 +244,26 @@ class IdentityReviewViewSet(viewsets.ReadOnlyModelViewSet):
     """人工通道审核队列：一用户一行（其 manual Verification），通过 / 驳回 / 停用。"""
 
     serializer_class = IdentityReviewSerializer
-    ordering = ["pk"]
+    # 排序在 get_queryset 里按「待审先到先审 / 历史按审核时间倒序」处理；
+    # 清空 OrderingFilter 的默认与可选字段，避免它把带 nulls_last 的排序覆盖掉。
+    ordering_fields = []
 
     def get_queryset(self):
         qs = (
             Verification.objects.filter(channel=Verification.CHANNEL_MANUAL)
             .select_related("user", "user__profile", "verified_by")
             .prefetch_related("user__identity_proofs")
-            .order_by("pk")
         )
         if getattr(self, "action", None) == "list":
             channel_status = self.request.query_params.get("status", Verification.STATUS_PENDING)
             if channel_status:
                 qs = qs.filter(status=channel_status)
-        return qs
+        ordering = (self.request.query_params.get("ordering") or "").strip()
+        if ordering == "-moderated_at":
+            # 审核台「已通过 / 已驳回」历史：最新处理的排最前。
+            # 旧驳回行没有 moderated_at，放末尾（PostgreSQL DESC 默认 NULLS FIRST，必须显式）。
+            return qs.order_by(F("moderated_at").desc(nulls_last=True), "-pk")
+        return qs.order_by("pk")
 
     def get_permissions(self):
         return [IsAuthenticated(), CanReviewIdentity()]
