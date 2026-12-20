@@ -525,3 +525,12 @@
 /* ---------- 手机版问卷编辑器（/activity/:id/survey-edit、/join/editor） ---------- */
 .m-survey-creator { height: calc(100dvh - 170px); min-height: 420px; border-radius: 12px; overflow: hidden; }
 .m-survey-creator .svc-creator { border: 0; }
+
+/* ---------- 手机版问卷结果 / 统计（/activity/:id/survey-responses、survey-stats） ---------- */
+.m-survey-resp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.m-survey-resp-user { font-weight: 600; font-size: 14px; }
+.m-survey-resp-time { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.m-survey-resp-detail { margin-top: 10px; }
+.m-search-affix { margin-bottom: 10px; }
+.m-search-affix .input { font-size: 16px; min-height: 40px; }
+.m-survey-stats { overflow-x: auto; }
