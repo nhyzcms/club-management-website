@@ -254,6 +254,14 @@ test.describe("移动版（登录）", () => {
     await expect(page.locator(".m-app")).toBeVisible();
     await expect(page.locator(".m-page-title")).toHaveText("编辑问卷");
     await expect(page.locator(".m-survey-creator")).toBeVisible({ timeout: 20_000 });
+
+    await page.goto(`/#/activity/${survey.id}/survey-responses`);
+    await expect(page.locator(".m-page-title")).toHaveText("问卷结果");
+    await expect(page.locator(".m-app")).toContainText("暂无作答。");
+
+    await page.goto(`/#/activity/${survey.id}/survey-stats`);
+    await expect(page.locator(".m-page-title")).toHaveText("问卷统计");
+    await expect(page.locator(".m-app")).toContainText("暂无作答，统计图将在有人作答后展示。");
   });
 
   test("教程与加入：列表 → 详情 / 公告确认 → 问卷", async ({ page }) => {
