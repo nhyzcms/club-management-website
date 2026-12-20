@@ -13,7 +13,7 @@
 
 - **认证**：公开端点匿名可用；点歌端点要求登录，且通过「点歌资格闸门」——账号已完成认证（`is_verified`）且身份为**在校生或教师**（`identity` ∈ `student` / `teacher`，2026-12 起教师也可参与；超管放行便于测试）。管理与广播端点按命名权限收口。
 - **CSRF**：所有写请求带 `X-CSRFToken`；匿名读端点不要求。
-- **节流**：投稿列表 / 提交视图（`/submissions/`、`/my/`，含 GET）按账号 30 次/时（`song_submit`）；链接元数据预览 60 次/时（`song_metadata`）；AI 测试连接 20 次/时（`song_ai_test`）；拉取模型清单 30 次/时（`song_ai_models`）——配额之外的第二道防线。
+- **节流**：投稿列表 / 提交视图（`/submissions/`、`/my/`，含 GET）按账号 30 次/时（`song_submit`）；链接元数据预览 60 次/时（`song_metadata`）；AI 测试连接 20 次/时（`song_ai_test`）；拉取模型清单 30 次/时（`song_ai_models`）；联网搜索测试 30 次/时（`song_ai_search_test`）——配额之外的第二道防线。
 - **元数据抓取**：服务端只走标准库 `urllib`，单次 4 秒硬超时、成功结果缓存 24 小时；失败（超时 / 网络 / 响应形状变化 / 无此曲目）一律**不拦投稿**，按学生填写继续，仅在投稿上记 `metadata.status=unavailable`。抓到且归一化后不一致 → 落库前 400 打回，响应带 `code="metadata_mismatch"` 与 `fetched`，前端可一键回填。
 - **归档学期只读**：已归档学期的配置、公告、审核、排期、广播等写操作一律 400 / 403；唯一出口是 `unarchive`（需 `events.unarchive_songrequest`）。
 - **活动级中止（v1.8.0）**：`SongSeason.suspended / suspend_reason / suspended_at / suspended_by`。中止期间学生写端点返回 400 `{"detail": "点歌系统暂时中止服务，请等待系统恢复。", "suspended": true, "suspend_reason": "…"}`；管理端端点不受影响；`portal` 返回 `suspended` / `suspend_reason`，且 `grades` 为空数组、`rule` 为 `null`；学期 payload（`season`、`seasons[]`、`season` 写接口响应）含 `suspended` / `suspend_reason`。
@@ -38,11 +38,15 @@
 | POST | `/events/song/admin/config/undo/` | `manage_songrequest` | 撤销当前学期上一次配置保存 |
 | POST | `/events/song/admin/announcement/` | `manage_songrequest` | 上传 / 替换学期公告（multipart：`season` + `file`） |
 | GET | `/events/song/admin/seasons/` | `manage_songrequest` | 全部学期一览（切换器 / 历史归档） |
-| POST | `/events/song/admin/season/` | `manage_songrequest`；`unarchive` 另需 `unarchive_songrequest` | 激活 / 归档 / 取消归档 / 中止 / 恢复指定学期（`activate` / `archive` / `unarchive` / `suspend` / `resume`；`suspend` 必带 `reason`） |
+| GET | `/events/song/admin/season/inheritance/` | `manage_songrequest` | 启用新学期前预览：上学期可继承的未播放歌曲与跳过原因（只读） |
+| POST | `/events/song/admin/season/` | `manage_songrequest`；`unarchive` 另需 `unarchive_songrequest` | 激活 / 归档 / 取消归档 / 中止 / 恢复指定学期（`activate` / `archive` / `unarchive` / `suspend` / `resume`；`suspend` 必带 `reason`；`activate` 可带 `inherit_unplayed` / `use_previous_grade_class`） |
 | GET / PUT | `/events/song/admin/ai/` | `manage_songrequest` | AI 审核配置（全局单例；`api_key` 写后不可读） |
 | POST | `/events/song/admin/ai/undo/` | `manage_songrequest` | 撤销上一次 AI 配置保存 |
 | POST | `/events/song/admin/ai/test/` | `manage_songrequest` | 用当前草稿参数发一次最小对话请求（20/时） |
+| POST | `/events/song/admin/ai/search-test/` | `manage_songrequest` | 用当前草稿搜索参数发一次固定词真实搜索（不落库；30/时） |
 | POST | `/events/song/admin/ai/models/` | `manage_songrequest` | 代理服务商 `/models` 的模型清单（30/时） |
+| GET / POST | `/events/song/admin/ai/rereview/` | `manage_songrequest` | AI 重审所有歌曲：GET 进度 / 可重审数量，POST 发起异步重审 |
+| POST | `/events/song/admin/ai/rereview/stop/` | `manage_songrequest` | 停止进行中的 AI 重审（当前歌曲跑完后停） |
 | GET | `/events/song/admin/review/` | `review_songrequest` 或 `manage_songrequest` | 待人工审核队列 |
 | POST | `/events/song/admin/review/{pk}/` | 同上 | 通过 / 不通过 |
 | POST | `/events/song/admin/review/{pk}/undo/` | 同上 | 撤销人工审核，回到待人工审核 |
@@ -55,6 +59,7 @@
 | GET | `/events/song/admin/submissions/` | `manage_songrequest` | 投稿检索（状态 / 年级 / 班级 / 关键词 + 分页） |
 | POST | `/events/song/admin/submissions/{pk}/ai-retry/` | `review_songrequest` 或 `manage_songrequest` | 重跑 AI 初审 |
 | POST | `/events/song/admin/submissions/{pk}/restore/` | `manage_songrequest` | 恢复学生已撤回的投稿 |
+| GET | `/events/song/admin/students/` | `manage_songrequest` | 学生名单：本学期已登记学生（含未投稿；年级 / 班级 / 关键词筛选 + 分页） |
 | POST | `/events/song/admin/students/{pk}/profile/` | `manage_songrequest` | 更正点歌档案姓名 / 年级 / 班级（姓名同步写穿账户实名），可解锁重登记 |
 | POST | `/events/song/admin/students/{pk}/refund/` | `manage_songrequest` | 退还 1 次提交次数 |
 | GET | `/events/song/admin/audit/` | `manage_songrequest` | 审计日志（按动作筛选 + 分页） |
@@ -106,7 +111,7 @@
 }
 ```
 
-首屏只读：会在学期日期范围内惰性补建周 / 日抽取（`ensure_week` / `ensure_day`），首屏异常不会白屏（`week` / `today` 退回空数组）。`rule` 是展示摘要，**不含内部 prompt**，也不回显完整黑名单；`banned_song_count` / `banned_ip_count` 只给数量。**学期中止期间** `suspended=true`、`suspend_reason` 为原因，`grades` 返回 `[]`、`rule` 返回 `null`，页面只显示中止提示（写入口一律 400）。
+首屏只读：会在学期日期范围内惰性补建周 / 日抽取（`ensure_week` / `ensure_day`），首屏异常不会白屏（`week` / `today` 退回空数组）。`rule` 是展示摘要，**不含内部 prompt**，也不回显完整黑名单；`banned_song_count` / `banned_ip_count` 只给数量。**学期中止期间** `suspended=true`、`suspend_reason` 为原因，`grades` 返回 `[]`、`rule` 返回 `null`，页面只显示中止提示（写入口一律 400）。`me.can_submit` 是能否提交的判据；`me.active` 只表示存在未结束投稿（待审可同时多首，不再阻断提交）。
 
 ### 学期公告
 
@@ -141,7 +146,7 @@
 
 **配额（同时生效，全部 400 拒绝）**：
 
-- 同一学生同时最多 1 首处于 `ai_pending / manual_pending / approved / scheduled`（拒绝文案会说明当前进行到哪一步：AI 初审中 / 待人工审核 / 在待播池等待排期 / 已排期）；
+- 待审阶段（`ai_pending` / `manual_pending`）可同时多首；**待播池 / 已排期**每人同时最多 1 首（`approved / scheduled`，DB 部分唯一索引兜底）；每学期成功播放 1 首后不能再通过新投稿；
 - 每学期成功播放最多 1 首；
 - 每学期提交 ≤ 3 次（含打回重投）；
 - 单日 ≤ 2 次。
@@ -170,7 +175,7 @@
 
 ### 撤回 / 申请复核
 
-`POST /events/song/submissions/{id}/withdraw/`：只允许未播放的投稿；撤回释放「同时 1 首」名额（管理端可恢复，见「管理端兜底」）。`POST /events/song/submissions/{id}/appeal/`：仅 `ai_rejected` 且尚未申请过；转人工后不占播放名额。
+`POST /events/song/submissions/{id}/withdraw/`：只允许未播放的投稿；待审投稿可同时存在多首，撤回只撤当前这首。撤回进入待播池 / 已排期的投稿释放「每人 1 首」名额（管理端可恢复，见「管理端兜底」；恢复进待播池 / 已排期仍受待播池 1 首与已播放 1 首上限约束）。`POST /events/song/submissions/{id}/appeal/`：仅 `ai_rejected` 且尚未申请过；转人工后不占播放名额。
 
 ### `GET /events/song/playlist/`
 
@@ -217,18 +222,28 @@
 - `unarchive`：仅 `events.unarchive_songrequest`（默认超管）；把学期状态改回 `draft`，不自动激活。
 - `suspend`（v1.8.0）：仅进行中学期可中止（否则 400「只有进行中的学期可以中止服务」）；`reason` **必填**（去空白后非空、≤200 字，缺则 400 `{"reason": ["请填写中止原因"]}`）。写入 `suspended / suspend_reason / suspended_at / suspended_by` 并记审计 `season_suspend`；学生写端点从此返回 400（见「活动级中止」）。
 - `resume`（v1.8.0）：幂等恢复（未中止直接返回现状）；清空四个中止字段并记审计 `season_resume`。
+- `activate` 继承参数（v1.9.1）：可带 `inherit_unplayed`（默认 `false`）与 `use_previous_grade_class`（默认 `true`）。仅当该学期原本不是 active、`inherit_unplayed=true` 且 `use_previous_grade_class=true` 时执行继承：把「上学期」（更早开始的最近学期）状态为 `approved / scheduled` 的投稿复制到新学期（`scheduled` 重置为 `approved`，旧学期记录与排期不变；按年级键 / 班级名匹配新学期启用的年级 / 班级，未启用、学生缺档案、该学生已有未播放投稿、同曲重复的跳过并回报原因）；为继承学生补建 / 补齐新学期档案（班级锁定，计入提交次数）；写审计 `season_activate` 的 `inheritance` 摘要。响应在 `{season}` 外可带 `inheritance`：`{previous_season, eligible_count, skipped_count, total_count, skipped_groups, inherited_count, student_profiles_created}`。
+- `GET /events/song/admin/season/inheritance/?season=<id>`：只读预览 `{previous_season: {id, name} | null, eligible_count, skipped_count, total_count, skipped_groups: [{reason, count, titles}]}`；跳过原因如「学生档案缺年级或班级」「年级未在新学期启用」「班级未在新学期启用」「新学期该学生已有未播放投稿」「新学期已有同曲投稿」。
 - 配置保存（`PUT /events/song/admin/config/`）把学期状态改为非 `active` 时同样清空中止状态。
 
 ### AI 配置 `GET / PUT /events/song/admin/ai/`
 
-全局单例；`GET` 只回配置与 `api_key_set`，**`api_key` 永不回显**。`GET` 另含联网搜索与 Agent 字段：`search_provider` / `search_provider_label` / `search_api_key_set` / `search_base_url` / `search_max_results` / `agent_max_steps` / `search_ready`。`PUT` 字段：`enabled` / `base_url` / `api_key`（留空 = 保持原值）/ `model` / `extra_headers`（字符串键值对）/ `timeout_seconds`（5–120）/ `temperature`（0–2，步进 0.1）/ `prompt_prefix`（≤4000 字）/ `search_provider`（`bocha` 博查 / `tavily` / `serper` / `searxng`，空 = 不挂载联网搜索）/ `search_api_key`（留空 = 保持原值，写后不可读）/ `search_base_url`（仅 SearXNG 必填）/ `search_max_results`（1–10，默认 5）/ `agent_max_steps`（2–12，默认 6）。管理页的模型 ID **从服务商 `/models` 列表下拉选择**（打开页面用已保存的连接参数自动拉一次；列表拉取失败才显示手填入口，保存时不允许空模型）；`enabled` 关闭或缺少 Base URL / 模型时，投稿直接转人工。AI 审核为 LangGraph agent：可调用 `web_search` / `fetch_page` 查证公开网页（受控抓取 + SSRF 防护），最终必须调用结构化工具 `SongVerdict` 提交判定；每次运行的模型轮数与工具调用轨迹落 `common.AIReviewTrace`（Django 后台「通用 → AI 审核轨迹」只读可查）；后台调度为固定 2 worker + 进程内有界队列（队列满立即转人工）。保存前自动写快照，`POST /events/song/admin/ai/undo/` 撤销上一次保存（快照不保存明文 Key，撤销不会还原 `api_key`）。
+全局单例；`GET` 只回配置与 `api_key_set`，**`api_key` 永不回显**。`GET` 另含联网搜索与 Agent 字段：`search_provider` / `search_provider_label` / `search_api_key_set` / `search_base_url` / `search_max_results` / `agent_max_steps` / `search_ready`。`PUT` 字段：`enabled` / `base_url` / `api_key`（留空 = 保持原值）/ `model` / `extra_headers`（字符串键值对）/ `timeout_seconds`（5–120）/ `temperature`（0–2，步进 0.1）/ `prompt_prefix`（≤4000 字）/ `search_provider`（`bocha` 博查 / `deepseek` DeepSeek（联网搜索）/ `tavily` / `serper` / `searxng`，空 = 不挂载联网搜索）/ `search_api_key`（留空 = 保持原值，写后不可读）/ `search_base_url`（仅 SearXNG 必填）/ `search_max_results`（1–10，默认 5）/ `agent_max_steps`（2–12，默认 6）。管理页的模型 ID **从服务商 `/models` 列表下拉选择**（打开页面用已保存的连接参数自动拉一次；列表拉取失败才显示手填入口，保存时不允许空模型）；`enabled` 关闭或缺少 Base URL / 模型时，投稿直接转人工。AI 审核为 LangGraph agent：可调用 `web_search` / `fetch_page` 查证公开网页（受控抓取 + SSRF 防护），最终必须调用结构化工具 `SongVerdict` 提交判定；每次运行的模型轮数与工具调用轨迹落 `common.AIReviewTrace`（Django 后台「通用 → AI 审核轨迹」只读可查）；后台调度为固定 2 worker + 进程内有界队列（队列满立即转人工）。保存前自动写快照，`POST /events/song/admin/ai/undo/` 撤销上一次保存（快照不保存明文 Key，撤销不会还原 `api_key`）。
 
-### AI 测试 `POST /events/song/admin/ai/test/` / 模型清单 `POST /events/song/admin/ai/models/`
+### AI 测试 `POST /events/song/admin/ai/test/` / 搜索测试 `…/search-test/` / 模型清单 `…/models/`
 
-两者都接受与 `PUT` 同名的**草稿参数**（含联网搜索与 Agent 轮数；不落库），用于管理员填完还没保存时先验证：
+都接受与 `PUT` 同名的**草稿参数**（含联网搜索与 Agent 轮数；不落库），用于管理员填完还没保存时先验证：
 
 - `test` 返回 `{ok, latency_ms, model, reply}` 或 `{ok: false, error}`（HTTP 200，按 `ok` 展示；不回显 API Key）。限 20 次/时。
+- `search-test`：用当前草稿的搜索参数（`search_provider` / `search_api_key` / `search_base_url` / `search_max_results` / `timeout_seconds` 等）走真实搜索发一次固定词「上海天气」，返回 `{ok, latency_ms, count, sample_title}` 或 `{ok: false, error}`（未启用 / 缺 Key / 缺 Base URL 也以 `{ok: false, error}` 返回，不回显 Key）。限 30 次/时。
 - `models` 代理服务商 `POST {base_url}/models`，只回 `{ok: true, models: ["…"]}` 或 `{ok: false, error}`；不内置写死清单，前端用它填下拉框（拉取失败才允许手填）。限 30 次/时。
+
+### AI 重审所有歌曲 `GET / POST /events/song/admin/ai/rereview/`、`POST …/rereview/stop/`
+
+- `GET`：返回 `{season_id, eligible_count, excluded_statuses, task, busy_other_season}`。`eligible_count` = 本学期可重审数（排除 `ai_rejected` 与 `rejected`）；`task` 仅当当前学期有任务记录时给出，含 `job_id / season_id / season_name / status（running / done / stopped / failed）/ total / done / succeeded / failed / skipped / rejected / started_at / updated_at / finished_at / actor_id / actor_name / last_error / stopping`；另一学期有运行中任务时 `busy_other_season=true`。
+- `POST`：按**当前已保存的 AI 配置**发起异步逐首重审；`400` = AI 未启用 / 配置不完整，或没有可重审歌曲；`409` = 已有重审任务在运行（或未过期锁）。返回同 GET 状态。重审只覆盖投稿的 `ai_verdict / ai_comment / ai_confidence / ai_checked_at`，**不改状态 / 审核 / 排期**；逐首写审计 `ai_rereview`，起止写 `ai_rereview_start` / `ai_rereview_stop` / `ai_rereview_finish`。
+- `stop`：请求停止当前重审（幂等；**当前歌曲跑完后停**），返回状态；`400` = 当前没有进行中的重审任务。
+- 任务状态存缓存（24 小时 TTL）；同一时间只允许全局一个任务，约 30 分钟无进展视为已中断（`status=failed`，可重新发起）。
 
 ### 审核
 
@@ -263,7 +278,11 @@
 ### 投稿检索与审计
 
 - `GET /events/song/admin/submissions/`：查询参数 `status` / `grade`（年级键）/ `klass`（班级名）/ `q`（歌名 / 歌手 / 投稿人姓名 / 用户名）/ `page` / `page_size`（10–100，默认 30）。返回 `{season, total, page, page_size, results}`，每条含学生信息与 `metadata` 快照。
-- `GET /events/song/admin/audit/`：查询参数 `action` / `page` / `page_size`（默认 50）。返回 `{season, total, page, page_size, results}`；动作标签覆盖 AI 初审 / 转人工 / 人工通过 / 驳回 / 复核 / 撤销审核 / 撤回 / 恢复撤回 / 播放 / 撤销播放 / 失效 / 撤销失效 / 额度失效退还 / 撤销失效恢复 / 停跑 / 恢复播放 / 重抽 / 撤销重抽 / 提前生成下周排期 / 学期启停、中止 / 恢复服务与取消归档 / 公告上传 / 配置保存与撤销 / AI 测试 / 资料更正 / 退还次数 / 各导出（投稿 / 排期 / 次周）。
+- `GET /events/song/admin/audit/`：查询参数 `action` / `page` / `page_size`（默认 50）。返回 `{season, total, page, page_size, results}`；动作标签覆盖 AI 初审 / 转人工 / 人工通过 / 驳回 / 复核 / 撤销审核 / 撤回 / 恢复撤回 / 播放 / 撤销播放 / 失效 / 撤销失效 / 额度失效退还 / 撤销失效恢复 / 停跑 / 恢复播放 / 重抽 / 撤销重抽 / 提前生成下周排期 / 学期启停、中止 / 恢复服务与取消归档 / 公告上传 / 配置保存与撤销 / AI 测试 / 联网搜索测试 / AI 重审（含开始 / 停止 / 完成）/ 资料更正 / 退还次数 / 各导出（投稿 / 排期 / 次周）。每行新增 `submission`（该条 `target_type=submission` 的当前投稿快照：`id / title / artist / status / status_label / ai_comment / ai_reasons / review_note`，只读，用于详情弹窗补齐完整 AI 意见与教师审核理由）；审计行本身不更新，快照在读取时按当前投稿填充。
+
+### 学生名单 `GET /events/song/admin/students/`
+
+管理端学生名单：本学期全部已登记学生（**含未投稿**）。查询参数：`season`（缺省当前学期）/ `grade`（年级键）/ `klass`（班级名）/ `q`（姓名 / 用户名）/ `page` / `page_size`（10–100，默认 30）。返回 `{season, total, page, page_size, results}`；行含 `{id, real_name, grade, grade_key, class_name, class_locked, submit_count, success_count, submission_count}`。更正姓名 / 年级 / 班级与解锁仍走 `students/{pk}/profile/`。
 
 ### 管理端兜底（误操作补偿）
 
@@ -273,7 +292,7 @@
 |---|---|---|
 | `POST /events/song/admin/students/{pk}/profile/` | `manage_songrequest` | 更正点歌档案姓名 / 年级 / 班级（年级与班级须一起提交；**姓名同步写穿 `AccountIdentity.real_name`**，年级 / 班级只改点歌档案）；`{"unlock": true}` 解锁让本人重新登记 |
 | `POST /events/song/admin/students/{pk}/refund/` | `manage_songrequest` | 退还 1 次提交次数：学期累计次数 -1；若最近一次提交就在今天，当日次数也 -1（均不低于 0）。学生收到站内通知 |
-| `POST /events/song/admin/submissions/{pk}/restore/` | `manage_songrequest` | 恢复学生已撤回的投稿：回待播池 / 待人工审核，**不恢复原排期**；与「同时 1 首」冲突时 400 |
+| `POST /events/song/admin/submissions/{pk}/restore/` | `manage_songrequest` | 恢复学生已撤回的投稿：回待播池 / 待人工审核，**不恢复原排期**；恢复进待播池 / 已排期时若该同学已有 1 首或本学期已播放 1 首则 400（待审可多首） |
 
 ### Excel 导出
 
@@ -284,7 +303,7 @@
 
 ## 广播室
 
-- `GET /events/song/broadcast/today/`：`{season, date, running, stopped, draws, no_candidate, next_week_changed}`；`running=false` 表示今天不是跑操日；`no_candidate=true` = 今天已尝试抽取但确实没有可播歌曲（非跑操日 / 停跑 / 未尝试都不置位）；`next_week_changed=true` = 次周准备歌单导出过、且之后清单有变化。
+- `GET /events/song/broadcast/today/`：`{season, date, running, stopped, draws, no_candidate, next_week_changed, next_day}`；`running=false` 表示今天不是跑操日；`no_candidate=true` = 今天已尝试抽取但确实没有可播歌曲（非跑操日 / 停跑 / 未尝试都不置位）；`next_week_changed=true` = 次周准备歌单导出过、且之后清单有变化；`next_day`（v1.9.0）= `{date, draws}` 或 `null`——today 之后的下一个跑操日（跳过非跑操日与 `SongDayStop` 停跑日），`draws` 只回**已落库**的该日排期（当天首次打开才惰性 `ensure_day`，所以通常为空），不触发抽取。
 - `POST /events/song/broadcast/draws/{draw_id}/`：`{"action": "played"}` 标记已播放；`{"action": "invalid", "note": "链接失效"}` 作废本次并换同班下一首，同事务自动退还 1 次提交次数（累计 + 当日；次日才点只返累计），按 `SongQuotaAdjustment` 流水幂等。
 - `POST /events/song/broadcast/draws/{draw_id}/undo/played/`：撤销「已播放」——歌曲回待播、学生成功次数 -1，并发更正通知。
 - `POST /events/song/broadcast/draws/{draw_id}/undo/invalid/`：撤销「链接失效」——补位曲回待播池、原曲恢复已排期，并把失效时退还的提交次数反向补回（连续多次失效可逐次撤销）。
@@ -298,7 +317,7 @@
 - **跨日顺延与无候选**：`ensure_day` 先把更早日期仍为 `scheduled` 的排期改回 `deferred`（`deferred_from` 记原日期），次日优先接上；空班 / 空年级自动让位不占当天；所有可排名额都无候选时记 `SongDayAttempt`（当天不重抽，不再落占当天的 vacant 行）。点歌台各展示位实时读账户实名（仅账户实名为空时回退点歌档案快照）；审计日志与投稿导出的操作人姓名读账户实名、空时回退登录名。
 
 - **AI 技术失败 / 未配置 / 超时一律转人工**，绝不自动打回；AI 打回保留一次人工复核入口。
-- `note` / `review_note` 返回前会过滤失效的瞬时动作备注（撤销类备注、状态已恢复的「今日停跑顺延」、状态不是失效时的「播放当日链接失效」）；`can_undo_review` 按真实前置条件（学期未归档；已通过的不能已有排期 / 顺延 / 已播放记录；已驳回的不能已有新活跃投稿）计算。
+- `note` / `review_note` 返回前会过滤失效的瞬时动作备注（撤销类备注、状态已恢复的「今日停跑顺延」、状态不是失效时的「播放当日链接失效」）；`can_undo_review` 按真实前置条件（学期未归档；已通过的不能已有排期 / 顺延 / 已播放记录）计算；待审可多首后不再因「同学已有其他待审投稿」阻止撤销。
 - 站内通知源 `songrequest`，事件串 `submitted / ai_rejected / approved / rejected / played / invalid / correction / week_report`；撤销「已播放」、退还次数等误操作补偿会发 `correction`（状态更正）通知。
 - 所有教师 / 广播写操作写 `SongAuditLog`（操作者 / 动作 / 目标 / 详情）；整学期删除只保留在 Django 后台（超级管理员，删除前有二次确认页），审计行在学期删除后保留（`season` 置空）。
 

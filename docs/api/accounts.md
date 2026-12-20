@@ -555,7 +555,7 @@
 
 `GET /auth/identity-reviews/`、`GET /auth/identity-reviews/{pk}/`
 
-**认证**：登录；**权限**：`accounts.can_review_identity`。`pk` 是实名认证通道（`manual`）`Verification` 行的 id（非 `user.id`）。DRF `ReadOnlyModelViewSet`，列表分页（默认页大小 20）；查询参数（仅列表）：`status`（否，`pending` 默认 / `approved` / `rejected`；传空串返回全部）、`page`（否）。
+**认证**：登录；**权限**：`accounts.can_review_identity`。`pk` 是实名认证通道（`manual`）`Verification` 行的 id（非 `user.id`）。DRF `ReadOnlyModelViewSet`，列表分页（默认页大小 20）；查询参数（仅列表）：`status`（否，`pending` 默认 / `approved` / `rejected`；传空串返回全部）、`ordering`（否，`-moderated_at` = 按最近审核处理时间倒序（无时间的旧驳回行排末尾），已通过 / 已驳回历史用；其余 / 缺省按 `pk` 正序，待审队列用）、`page`（否）。
 
 **响应 `200 OK`**
 
@@ -564,13 +564,13 @@
   "count": 1, "next": null, "previous": null,
   "results": [
     {"id": 9, "user_id": 42, "username": "lisi", "real_name": "李四", "identity": "student", "department": "",
-     "status": "pending", "verified_at": null, "verified_by": null,
+     "status": "pending", "verified_at": null, "moderated_at": null, "verified_by": null,
      "proofs": [{"id": 3, "uploaded_at": "2026-09-19T03:00:00+00:00", "url": "/auth/identity-proof/3/"}]}
   ]
 }
 ```
 
-`verified_by` 为 `{"id", "username"}` 或 `null`；`real_name` / `identity` / `department` 取自该用户 `AccountIdentity`（缺行时为空串；`department` 仅教师身份有值：`moral` 德育处 / `sports` 体育组）；`proofs` 为该用户全部证明材料（倒序）。
+`verified_by` 为 `{"id", "username"}` 或 `null`；`real_name` / `identity` / `department` 取自该用户 `AccountIdentity`（缺行时为空串；`department` 仅教师身份有值：`moral` 德育处 / `sports` 体育组）；`proofs` 为该用户全部证明材料（倒序）。`moderated_at` 为人工通道最近一次审核（通过 / 驳回）的处理时间（旧记录可能为 `null`；`verified_at` 仍只表示通过时间，驳回会清空）。
 
 `POST /auth/identity-reviews/{pk}/approve/`、`POST …/reject/`、`POST …/disable/`
 
