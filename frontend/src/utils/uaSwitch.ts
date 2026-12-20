@@ -80,6 +80,7 @@ const SHARED_PREFIXES = [
   "/panorama",
   "/tutorials/new",
   "/join/editor",
+  "/tasks/new",
 ];
 
 /** 把 location.hash（如 "#/m/news/3?x=1"）归一成路由路径（"/m/news/3"）。 */

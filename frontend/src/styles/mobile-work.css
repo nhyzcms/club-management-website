@@ -534,3 +534,22 @@
 .m-search-affix { margin-bottom: 10px; }
 .m-search-affix .input { font-size: 16px; min-height: 40px; }
 .m-survey-stats { overflow-x: auto; }
+
+/* ---------- 手机版任务表单（/tasks/new、/tasks/:id/edit） ---------- */
+.m-task-form .task-form-title { font-size: 18px; margin: 0 0 12px; }
+.m-task-form .task-form { gap: 14px; }
+.m-task-form .form-field input,
+.m-task-form .form-field select,
+.m-task-form .form-field textarea { font-size: 16px; min-height: 42px; }
+.m-task-form .form-actions { justify-content: stretch; }
+.m-task-form .form-actions .task-btn-primary,
+.m-task-form .form-actions .task-btn-secondary { flex: 1 1 0; min-height: 42px; }
+/* TaskFormPage.css 里没有定义这两个按钮类（桌面也是裸的），手机端补上完整按钮样式 */
+.m-task-form .task-btn-primary,
+.m-task-form .task-btn-secondary {
+  border-radius: 12px; font-size: 14.5px; font-weight: 600; padding: 10px 14px;
+  border: 1px solid transparent; cursor: pointer;
+}
+.m-task-form .task-btn-primary { background: var(--brand-600); color: #fff; }
+.m-task-form .task-btn-primary:disabled { opacity: .55; }
+.m-task-form .task-btn-secondary { background: var(--bg); border-color: var(--line); color: var(--ink-700); }
