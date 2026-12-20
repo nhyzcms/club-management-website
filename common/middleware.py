@@ -1,18 +1,14 @@
-"""File-flag maintenance page: 503 HTML without touching the database."""
+"""站点级通用中间件：test 环境 Basic 闸门 / /admin/ IP 白名单 / 429 HTML 页。"""
 import base64
 import binascii
 import hashlib
 import hmac
 import json
 import os
-from pathlib import Path
 
 from django.conf import settings
 from django.core import signing
 from django.http import HttpResponse, HttpResponseNotFound
-from django.template.loader import render_to_string
-
-from common.maintenance import REASON_UPDATE, read_status
 
 #: 探测端点不参与 Basic 闸门：容器 healthcheck / 反代探活拿不到用户密码。
 BASIC_AUTH_EXEMPT_PATHS = frozenset({"/healthz", "/healthz/"})
@@ -22,32 +18,6 @@ BASIC_AUTH_EXEMPT_PATHS = frozenset({"/healthz", "/healthz/"})
 BASIC_AUTH_COOKIE_NAME = "club_test_gate"
 BASIC_AUTH_COOKIE_SALT = "common.basic_auth_gate"
 BASIC_AUTH_COOKIE_MAX_AGE = 30 * 24 * 3600
-
-# Cheap exists() check each request so an updater / ops can flip the flag
-# without restarting Gunicorn. Path is relative to BASE_DIR, not cwd.
-MAINTENANCE_FLAG_PATH = Path(settings.BASE_DIR) / "run" / "MAINTENANCE"
-
-
-class MaintenanceModeMiddleware:
-    """If ``run/MAINTENANCE`` exists, return a 503 page and skip the rest of the stack.
-
-    ``render_to_string`` with no request — no context processors, sessions, CSRF,
-    or database. Inline CSS only; does not depend on ``frontend/dist``.
-    """
-
-    def __init__(self, get_response):
-        self.get_response = get_response
-
-    def __call__(self, request):
-        if not MAINTENANCE_FLAG_PATH.exists():
-            return self.get_response(request)
-        status = read_status(MAINTENANCE_FLAG_PATH)
-        html = render_to_string("maintenance.html", {"status": status})
-        response = HttpResponse(html, status=503)
-        response["Cache-Control"] = "no-store"
-        response["Retry-After"] = "5" if status and status.reason == REASON_UPDATE else "120"
-        return response
-
 
 class AdminIPAllowlistMiddleware:
     """按 ``ADMIN_ALLOWED_IPS`` 限制 `/admin/` 的来源 IP（issue #382）。
