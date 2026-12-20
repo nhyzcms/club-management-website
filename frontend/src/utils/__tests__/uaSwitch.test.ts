@@ -70,7 +70,8 @@ describe("decideUaSwitch", () => {
     expect(decideUaSwitch("desktop", "mobile", "#/tutorials/9")).toBe("/m/tutorials/9");
     expect(decideUaSwitch("desktop", "mobile", "#/join/form")).toBe("/m/join/form");
     expect(decideUaSwitch("desktop", "mobile", "#/profile")).toBe("/m/me");
-    expect(decideUaSwitch("desktop", "mobile", "#/messages")).toBe("/m");
+    expect(decideUaSwitch("desktop", "mobile", "#/messages")).toBe("/m/messages");
+    expect(decideUaSwitch("desktop", "mobile", "#/messages/8")).toBe("/m/messages/8");
     expect(decideUaSwitch("desktop", "mobile", "#/news/42/edit")).toBe("/m");
     // 手机版工作台：桌面 → 手机
     expect(decideUaSwitch("desktop", "mobile", "#/reviews")).toBe("/m/review");
@@ -92,6 +93,8 @@ describe("decideUaSwitch", () => {
     // 手机版工作台：手机 → 桌面
     expect(decideUaSwitch("mobile", "desktop", "#/m/review")).toBe("/reviews");
     expect(decideUaSwitch("mobile", "desktop", "#/m/tasks/12")).toBe("/tasks/12");
+    expect(decideUaSwitch("mobile", "desktop", "#/m/messages")).toBe("/messages");
+    expect(decideUaSwitch("mobile", "desktop", "#/m/messages/8")).toBe("/messages/8");
   });
 
   it("共用路由（内联按 UA 切版式）跨类别也不跳，保住深链接", () => {

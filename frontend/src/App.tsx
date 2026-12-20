@@ -78,6 +78,8 @@ const MobileInboxPage = lazy(() => import("./pages/MobileInboxPage"));
 const MobileNotificationsPage = lazy(() => import("./pages/MobileNotificationsPage"));
 const MobileTaskListPage = lazy(() => import("./pages/MobileTaskListPage"));
 const MobileTaskDetailPage = lazy(() => import("./pages/MobileTaskDetailPage"));
+const MobileMessagesPage = lazy(() => import("./pages/MobileMessagesPage"));
+const MobileMessageThreadPage = lazy(() => import("./pages/MobileMessageThreadPage"));
 const PostcardPage = lazy(() => import("./pages/PostcardPage"));
 const PostcardAdminPage = lazy(() => import("./pages/PostcardAdminPage"));
 const PostcardReceivePage = lazy(() => import("./pages/PostcardReceivePage"));
@@ -132,6 +134,13 @@ function TaskDetailRoute() {
   return <TaskDetailPage />;
 }
 
+/** 私信会话：手机 UA 跳到 /m/messages/:id（需要带上路由参数）。 */
+function MessageThreadRoute() {
+  const { id } = useParams<{ id: string }>();
+  if (isMobileDevice()) return <Navigate to={`/m/messages/${id}`} replace />;
+  return <MessagePage />;
+}
+
 /** test 环境横幅：环境由 /version/ 运行时下发；embed（后台 iframe）里隐藏。 */
 function TestEnvBannerHost() {
   const info = useBuildInfo();
@@ -174,8 +183,8 @@ export default function App() {
           <Route path="/tasks/new" element={<ProtectedRoute><TaskFormPage /></ProtectedRoute>} />
           <Route path="/tasks/:id" element={<ProtectedRoute><TaskDetailRoute /></ProtectedRoute>} />
           <Route path="/tasks/:id/edit" element={<ProtectedRoute><TaskFormPage /></ProtectedRoute>} />
-          <Route path="/messages" element={<ProtectedRoute><MessagePage /></ProtectedRoute>} />
-          <Route path="/messages/:id" element={<ProtectedRoute><MessagePage /></ProtectedRoute>} />
+          <Route path="/messages" element={<MobileAware to="/m/messages"><ProtectedRoute><MessagePage /></ProtectedRoute></MobileAware>} />
+          <Route path="/messages/:id" element={<ProtectedRoute><MessageThreadRoute /></ProtectedRoute>} />
           <Route path="/notifications" element={<MobileAware to="/m/notifications"><ProtectedRoute><NotificationsPage /></ProtectedRoute></MobileAware>} />
           {/* 全站公告详情：匿名也能看「全站」受众的公告，鉴权由接口按受众判定 */}
           <Route path="/announcements/:id" element={<AnnouncementPage />} />
@@ -252,6 +261,8 @@ export default function App() {
           <Route path="/m/notifications" element={<ProtectedRoute><MobileNotificationsPage /></ProtectedRoute>} />
           <Route path="/m/tasks" element={<ProtectedRoute><MobileTaskListPage /></ProtectedRoute>} />
           <Route path="/m/tasks/:id" element={<ProtectedRoute><MobileTaskDetailPage /></ProtectedRoute>} />
+          <Route path="/m/messages" element={<ProtectedRoute><MobileMessagesPage /></ProtectedRoute>} />
+          <Route path="/m/messages/:id" element={<ProtectedRoute><MobileMessageThreadPage /></ProtectedRoute>} />
           <Route path="*" element={<Navigate to="/" replace />} />
           
         </Routes>

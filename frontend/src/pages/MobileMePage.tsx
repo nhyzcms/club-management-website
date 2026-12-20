@@ -98,7 +98,7 @@ export default function MobileMePage() {
       ? [{ to: "/profile?tab=verification", label: "账号认证", hint: "完成认证后即可发帖 / 私信 / 申报" }]
       : []),
     { to: "/m/notifications", label: "通知", badge: "notif" },
-    { to: "/messages", label: "私信", badge: "dm" },
+    { to: "/m/messages", label: "私信", badge: "dm" },
     { to: "/profile", label: "个人资料", hint: "资料 / 认证 / 登录设备 / 注销账号" },
     { to: "/feedback", label: "意见反馈" },
   ];

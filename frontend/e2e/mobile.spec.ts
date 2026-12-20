@@ -143,6 +143,18 @@ test.describe("移动版（登录）", () => {
     await expect(page.getByText("未找到匹配的社员身份——二维码无效、已失效或不属于本站。")).toBeVisible();
   });
 
+  test("私信：/messages 改道手机版，列表 → 会话 → 输入框", async ({ page }) => {
+    await page.goto("/#/messages");
+    await expect(page).toHaveURL(/#\/m\/messages$/);
+    await expect(page.locator(".m-page-title")).toHaveText("私信");
+    await expect(page.getByText("E2E 私信：你好，这是种子消息。").first()).toBeVisible();
+    await page.getByText("E2E 私信：你好，这是种子消息。").first().click();
+    await expect(page).toHaveURL(/#\/m\/messages\/\d+$/);
+    await expect(page.locator(".m-msg-chat .msg-bubbles")).toContainText("E2E 私信：你好，这是种子消息。");
+    await expect(page.locator(".m-msg-chat .msg-input input")).toBeVisible();
+    await expect(page.getByRole("button", { name: "发送" })).toBeDisabled();
+  });
+
   test("教程与加入：列表 → 详情 / 公告确认 → 问卷", async ({ page }) => {
     await page.goto("/#/m/tutorials");
     await page.getByText("E2E 教程：投稿指南").first().click();
