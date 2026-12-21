@@ -347,3 +347,111 @@ class UaMismatchRuleTests(TestCase):
         self.assertEqual(ban.scope, "all")
         self.assertEqual(ban.status, RiskBan.STATUS_ACTIVE)
         self.assertTrue(risk.should_block(_req("/version/"), risk.active_ban(_req("/version/"))))
+
+UA_IE6 = "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)"
+UA_IE4 = "Mozilla/4.0 (compatible; MSIE 4.01; Windows 95)"
+UA_IE3 = "Mozilla/2.0 (compatible; MSIE 3.02; Windows 3.1)"
+UA_MODERN = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
+IP_LEGACY = "192.0.2.44"
+
+
+@override_settings(RISK_BAN_ENABLED=True)
+class LegacyReadonlyPathTests(TestCase):
+    """旧版只读页（/legacy/、/legacy-retro/）也受风控保护，但不能破坏它的无状态约定。
+
+    背景：以前 RiskGuardMiddleware 直接跳过 /legacy/。结果是扫描器在 /legacy/ 下
+    枚举不存在页面（404 洪水 R2 不计）、发封面/页面请求都不进桶；被封的 IP 仍能
+    匿名打 /legacy/ 的 CPU 入口（首屏 ~150 次 SQL）。修复后 legacy 按匿名口径计分、
+    一样封禁，但计分不能读 request.user / session，否则响应会带 Vary: Cookie，
+    共享缓存整层失效、旧浏览器（不带 Cookie）只能拿到缓存之外的响应。
+    """
+
+    def setUp(self):
+        cache.clear()
+        set_policy(risk_ban_r2_enabled=False)
+
+    def _ban_by_scan(self, ip=IP_LEGACY):
+        client = Client()
+        for _ in range(risk.SCAN_THRESHOLD):
+            client.get("/.env", REMOTE_ADDR=ip)
+        self.assertTrue(RiskBan.objects.filter(prefix=ip + "/32", status=RiskBan.STATUS_ACTIVE).exists())
+        return client
+
+    def test_ban_blocks_standard_legacy_page_with_legacy_headers(self):
+        client = self._ban_by_scan()
+        response = client.get("/legacy/", REMOTE_ADDR=IP_LEGACY, HTTP_USER_AGENT=UA_IE6)
+        self.assertEqual(response.status_code, 403)
+        html = response.content.decode("utf-8")
+        self.assertIn("访问被临时限制", html)
+        self.assertIn("legacy/legacy.css", html)
+        self.assertIn("no-store", response["Cache-Control"])
+        self.assertIn("Retry-After", response)
+        self.assertTrue(response["Content-Security-Policy"])
+        vary = [v.strip() for v in response["Vary"].split(",")]
+        self.assertIn("User-Agent", vary)
+        self.assertNotIn("Cookie", vary)
+        self.assertFalse(response.has_header("Set-Cookie"))
+        # 别的 IP 照常访问（403 不能被共享缓存带给别人）
+        other = client.get("/legacy/", REMOTE_ADDR=IP2, HTTP_USER_AGENT=UA_IE6)
+        self.assertEqual(other.status_code, 200)
+
+    def test_ban_page_follows_retro_route_for_ie4(self):
+        client = Client()
+        # IE4 请求 /legacy/ 先被导流中间件 302 到 /legacy-retro/（这一步在风控之前）
+        redirect = client.get("/legacy/", REMOTE_ADDR=IP2, HTTP_USER_AGENT=UA_IE4)
+        self.assertEqual(redirect.status_code, 302)
+        self.assertEqual(redirect["Location"], "/legacy-retro/")
+
+        client = self._ban_by_scan()
+        response = client.get("/legacy-retro/", REMOTE_ADDR=IP_LEGACY, HTTP_USER_AGENT=UA_IE4)
+        self.assertEqual(response.status_code, 403)
+        html = response.content.decode("utf-8")
+        self.assertIn("legacy/legacy-retro.css", html)
+        self.assertIn("访问被临时限制", html)
+        self.assertIn("no-store", response["Cache-Control"])
+
+    def test_ban_page_is_gbk_for_ie3(self):
+        client = self._ban_by_scan()
+        response = client.get("/legacy-retro/", REMOTE_ADDR=IP_LEGACY, HTTP_USER_AGENT=UA_IE3)
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("gb2312", response["Content-Type"])
+        self.assertIn("访问被临时限制", response.content.decode("gbk"))
+
+    def test_legacy_404s_are_scored_and_banned_under_r2(self):
+        set_policy(risk_ban_r2_enabled=True)
+        ip = "192.0.2.45"
+        client = Client()
+        for index in range(risk.FLOOD_FAST_THRESHOLD):
+            missing = client.get(
+                f"/legacy/no-such-page-{index}/", REMOTE_ADDR=ip, HTTP_USER_AGENT=UA_IE6
+            )
+            self.assertEqual(missing.status_code, 404)
+        ban = RiskBan.objects.get(prefix=ip + "/32")
+        self.assertEqual(ban.rule, "r2_404_flood")
+        # 达到阈值后同一 IP 的只读页也进不去了
+        blocked = client.get("/legacy/", REMOTE_ADDR=ip, HTTP_USER_AGENT=UA_IE6)
+        self.assertEqual(blocked.status_code, 403)
+
+    def test_legacy_scoring_does_not_read_session_or_add_vary_cookie(self):
+        # 匿名
+        client = Client()
+        anon = client.get("/legacy/", REMOTE_ADDR=IP2, HTTP_USER_AGENT=UA_MODERN)
+        self.assertEqual(anon.status_code, 200)
+        vary = [v.strip() for v in anon["Vary"].split(",")]
+        self.assertIn("User-Agent", vary)
+        self.assertNotIn("Cookie", vary)
+        self.assertFalse(anon.has_header("Set-Cookie"))
+        # 带登录会话也一样：legacy 一律按匿名口径计分，不碰 session
+        user = User.objects.create_user(username="legacy-reader", password="x")
+        client.force_login(user)
+        authed = client.get("/legacy/", REMOTE_ADDR=IP2, HTTP_USER_AGENT=UA_MODERN)
+        self.assertEqual(authed.status_code, 200)
+        vary = [v.strip() for v in authed["Vary"].split(",")]
+        self.assertIn("User-Agent", vary)
+        self.assertNotIn("Cookie", vary)
+        # 计分确实生效：被封的 IP，即使带着登录会话访问 legacy 也一样被拦
+        # （legacy 按匿名口径计分/封禁，不看登录态；封禁是 IP 维度的）
+        banned = self._ban_by_scan()
+        response = banned.get("/legacy/", REMOTE_ADDR=IP_LEGACY, HTTP_USER_AGENT=UA_MODERN)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(client.get("/legacy/", REMOTE_ADDR=IP_LEGACY).status_code, 403)

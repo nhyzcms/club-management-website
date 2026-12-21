@@ -51,10 +51,16 @@ _ENDED_STATES = frozenset({"closed", "archived"})
 
 
 def public_news():
-    """主站公开新闻：已发布 且 审核已通过（与 news/views.py 的匿名口径一致）。"""
+    """主站公开新闻：已发布 且 审核已通过（与 news/views.py 的匿名口径一致）。
+
+    作者随查询一起取（含 Profile）：每张卡片都要 ``author_name()``，不 joined 的话
+    一页 20 条就是 40 次额外查询（author + profile）。``news_tags()`` 的 ``values()``
+    会自动清掉 select_related，不受影响。
+    """
     return (
         News.objects.filter(is_published=True)
         .filter(public_q("news"))
+        .select_related("author", "author__profile")
         .order_by("-published_at", "-created_at")
     )
 

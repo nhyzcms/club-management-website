@@ -87,7 +87,9 @@ STRIKE_WINDOW = timedelta(days=30)
 BAN_DEDUPE_WINDOW = timedelta(hours=6)
 
 #: 被封时仍然放行的前缀（认证入口 / 后台 / 静态资源）。
-EXEMPT_PREFIXES = ("/auth/", "/admin/", "/static/", "/media/", "/legacy/")
+#: /legacy/ 不再豁免：只读页同样会被扫描器打出大量 404、也同样是匿名可打的 CPU 入口，
+#: 封禁时必须一并挡住；被封时的提示页由 legacy 自己的模板渲染（见 middleware.RiskGuardMiddleware）。
+EXEMPT_PREFIXES = ("/auth/", "/admin/", "/static/", "/media/")
 
 #: 扫描器路径：正常用户永不请求。只做"计分"，真正的静态拒绝在 nginx。
 SCAN_PATH_RE = re.compile(
@@ -206,7 +208,16 @@ def _should_score(request) -> bool:
 
     登录用户的 SPA 会高频轮询（实测单日 845 个请求），任何按频次的规则都必须先把
     他们排除；登录用户的异常由账号层（登录事件 / 二次验证）负责。
+
+    legacy 只读页是例外：它承诺不读 Cookie / 不碰 session（见 ``legacy/README.md``），
+    所以一律按匿名计分、也一律可被封——**不访问 ``request.user``**，否则
+    AuthenticationMiddleware 会读取 session，响应凭空多出 ``Vary: Cookie``（共享缓存失效），
+    带 sessionid 的请求还会多查一次库。
     """
+    from .middleware import is_legacy_readonly_path
+
+    if is_legacy_readonly_path(getattr(request, "path", "") or ""):
+        return True
     user = getattr(request, "user", None)
     return not (user is not None and getattr(user, "is_authenticated", False))
 

@@ -40,7 +40,7 @@
 | --- | --- |
 | `legacy/urls.py`、`legacy/retro_urls.py` | 两套路由；末尾都有兜底路由 → `views.not_found`（legacy 自己的中文 404 页） |
 | `legacy/views.py` | 全部页面视图；`readonly`（页面限流）、`require_http_methods`；`_render()`（选模板/样式、编码、安全头、缓存头）；`_site_meta()`（环境/版本）；`image()` 兜底图端点 |
-| `legacy/queries.py` | 只读查询与可见性过滤；封面/图片框尺寸决策（`public_news()`、`public_activities()`、`image_box()`、`news_card()`、`_display_cover()`、`exhibit_cards()`、`tutorial_card()`） |
+| `legacy/queries.py` | 只读查询与可见性过滤；封面/图片框尺寸决策（`public_news()`、`public_activities()`、`image_box()`、`news_card()`、`_display_cover()`、`exhibit_cards()`、`tutorial_card()`）。`public_news()` 自带 `select_related("author", "author__profile")`：列表每张卡片都要作者名，不 joined 一页 20 条要多 40 次查询 |
 | `legacy/sanitize.py` | 正文富文本清洗、`<img>` 重写、文字截断与结果缓存 |
 | `legacy/images.py` | 格式嗅探、裁切/缩放/转码、兜底图缓存、签名 URL 重生成 |
 | `legacy/middleware.py` | IE1–4 的 `/legacy/…` → `/legacy-retro/…` 302 |
@@ -51,7 +51,9 @@
 
 ## 红线（改之前先读）
 
-1. **只读**：页面视图同时挂 `@readonly`（限流）与 `@require_http_methods(["GET", "HEAD"])`；不写库、不写 Cookie、不读登录态。新增视图照此办理（`views.image()` 只挂 `require_http_methods`，它有自己的图片限流）。
+1. **只读**：页面视图同时挂 `@readonly`（限流）与 `@require_http_methods(["GET", "HEAD"])`；视图本身不写业务数据、不写 Cookie、不读登录态。新增视图照此办理（`views.image()` 只挂 `require_http_methods`，它有自己的图片限流）。
+   - **风控不豁免 legacy**（2026-12-21 起）：`accounts.middleware.RiskGuardMiddleware` 对 `/legacy/`、`/legacy-retro/` 同样检查封禁并按匿名口径计分（R1 扫描路径 / R2 404 洪水）——不读 `request.user` / session（`risk._should_score()` 对 legacy 路径直接返回 True），所以响应仍是 `Vary: User-Agent` 而不含 `Cookie`，共享缓存不受影响；计分只写缓存桶，命中时才写 `RiskBan`（全站同一套风控台账，不是业务数据）。
+   - 被封时中间件返回 `views.banned_response()` 渲染的 403：仍走 `_render`（retro 模板表 / IE3 GBK / IE4 降级 / CSP），带 `Retry-After`、`Cache-Control: no-store`——封禁按 IP，代理层不能缓存这个 403 给别人。`accounts/tests_risk_ban.py::LegacyReadonlyPathTests` 钉着这些约定。
 2. **可见性只有一份**：查询一律走 `legacy/queries.py` 的 `public_news()` / `public_activities()`，它们内部用 `reviews.visibility.public_q()`；活动另加 `audience="public"` 与 `PUBLIC_ACTIVITY_TYPES`（`deliberation` / `exhibition` / `survey`）白名单。不要另写过滤条件。
 3. **不引入现代前端技术**：零 `<script>`；HTML 4.01 Transitional；`legacy.css` 只用 CSS 2.1 + IE8 能识别的部分（无变量 / flex / grid / 圆角 / 阴影 / 双冒号伪元素，尺寸用 px）。IE5.5/6 的补丁集中在 `legacy.css` 末尾「IE6 象征性兼容」一节，用 `* html` 前缀隔离，别往基础层加。retro 用表格布局。
 4. **富文本只走 `legacy/sanitize.py`** 的 `sanitize_legacy_html(html, own_hosts, ie3=...)`，不要用 `common/rich_text.sanitize_html()`（白名单放行 iframe/video/style）。`<img>` 用 `HTMLParser` 按属性改写，不要退回正则。改清洗逻辑时同步改 `sanitize.CACHE_TAG` 作废旧缓存结果；正文上限 `MAX_HTML_CHARS = 256KB`。
@@ -68,7 +70,7 @@
 
    `images.crop_url()` / `scaled_url()` / `scaled_fallback()` / `fallback_url()` 是唯一写尺寸、转码、缓存的地方；模板不临时算尺寸，CSS 只画框和对齐。新增图片位先定角色（固定框裁切还是限宽跟随）、复用现有函数、留「有图 / 有 JPEG 兜底 / 无图文字占位」三个分支。
 7. **兜底图是缓存，不是站点数据**：在 `DATA_DIR/legacy-cache/`，文件名 `<token>.jpg`（40 位十六进制内容哈希，带源图 mtime+size）。按年龄清理（`CACHE_TTL_SECONDS = 7 天` + `PRUNE_GRACE_SECONDS = 1 天` 余量，`_prune()`），渲染命中与 `/legacy/img/` 请求都会刷新 mtime（最多每小时一次）；不要挪进 MEDIA_ROOT。新生成的 URL 带 `?src=<b64url(rel)>&w=&h=&sig=`（HMAC-SHA256 截断，密钥 `LEGACY_IMAGE_SIGNING_KEY`，未配回退 `SECRET_KEY`）；缓存被清后 `views.image()` 验签并调 `images.regenerate_variant()` 重转；旧的无参数 URL 只查缓存，miss 即 404。改转码/缩放参数要 bump `images.ENCODER_VERSION`（缓存键含它）。
-8. **状态码与缓存头**：200/404 → `public, max-age=60`；400/429 → `no-store`。页面限流复用主站 `common.throttles.PublicReadThrottle`（300/min，共用额度）；兜底图独立 `LegacyImageThrottle`（1200/min），额度用尽回 200 + 固定灰底 JPEG + `X-Legacy-Throttled: 1` + `no-store`，**不回空 body 的 429**。`_render()` 产出的响应都带 `Vary: User-Agent`（中间件 302 也补这个头）。
+8. **状态码与缓存头**：200/404 → `public, max-age=60`；400/403/429 → `no-store`。页面限流复用主站 `common.throttles.PublicReadThrottle`（300/min，共用额度）；兜底图独立 `LegacyImageThrottle`（1200/min），额度用尽回 200 + 固定灰底 JPEG + `X-Legacy-Throttled: 1` + `no-store`，**不回空 body 的 429**。`_render()` 产出的响应都带 `Vary: User-Agent`（中间件 302 也补这个头；风控 403 同样经 `_render`）。`/legacy/` 下的 404 走 `views.not_found`，状态码 404，进 R2 计数。
 9. **环境与页脚**：`SITE_ENV=test`（大小写不敏感）时页面顶部（含 404）挂 `.test-banner`；生产页脚有测试环境入口；HTTPS/明文入口按 `request.is_secure()` 切换（`settings.LEGACY_HTTP_PRODUCTION_URL` / `LEGACY_HTTP_TEST_URL`，可被同名环境变量覆盖）。页脚版本 chip +「更新日志」→ `/legacy/changelog/`（`common.changelog.changelog_history()`，最近 5 次发版，无内容给空状态）。`views.PRODUCTION_URL` / `TEST_ENV_URL` 与 `frontend/src/constants.ts` 是同一对值，`SiteEnvironmentTest` 会读那个文件比对字面值。横幅只能用 class：CSP 是 `style-src 'self'`。
 
 ## 自测
