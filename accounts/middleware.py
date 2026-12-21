@@ -507,12 +507,19 @@ class RiskGuardMiddleware:
     def __call__(self, request):
         from . import risk
 
-        if not risk.enabled() or is_legacy_readonly_path(request.path):
+        if not risk.enabled():
             return self.get_response(request)
+        legacy = is_legacy_readonly_path(request.path)
         try:
             ban = risk.active_ban(request)
             if risk.should_block(request, ban):
                 risk.note_stat("blocked")
+                if legacy:
+                    # 旧浏览器拿到的是 legacy 自己的提示页（retro / IE3 GBK 等），
+                    # 不是给现代浏览器写的 risk.blocked_response。
+                    from legacy.views import banned_response
+
+                    return banned_response(request, ban)
                 return risk.blocked_response(request, ban)
         except Exception:  # pragma: no cover - 判定故障 = 放行
             logger.exception("risk guard 判定失败 path=%s", request.path)
@@ -520,15 +527,18 @@ class RiskGuardMiddleware:
         response = self.get_response(request)
 
         try:
+            # legacy 路径同样计分（R2：枚举 /legacy/ 下不存在的地址同样是扫描）。
+            # risk._should_score() 对 legacy 不读 request.user，保持响应无 Cookie / 无 Vary: Cookie。
             risk.note_response(request, response.status_code)
-            flags = getattr(request, "device_risk_flags", ())
-            if flags:
-                risk.note_device_flags(
-                    request,
-                    flags,
-                    token_id=getattr(request, "device_token", ""),
-                    issued=getattr(request, "device_token_issued", False),
-                )
+            if not legacy:
+                flags = getattr(request, "device_risk_flags", ())
+                if flags:
+                    risk.note_device_flags(
+                        request,
+                        flags,
+                        token_id=getattr(request, "device_token", ""),
+                        issued=getattr(request, "device_token_issued", False),
+                    )
         except Exception:  # pragma: no cover - 计分故障不影响响应
             logger.exception("risk guard 计分失败 path=%s", request.path)
         return response
