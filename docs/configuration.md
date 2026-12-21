@@ -118,7 +118,7 @@ news, reviews, tutorials, recruitment, attachments, rest_framework_tus
 | `django.contrib.messages.middleware.MessageMiddleware` | |
 | `django.middleware.clickjacking.XFrameOptionsMiddleware` | |
 | `accounts.middleware.DeviceTokenMiddleware` | 统一设备令牌（`device_token`，ADR-0047）：请求阶段挂 `request.device_token`、响应阶段种 HttpOnly Cookie；须早于 `MultiDeviceSessionMiddleware`（后者读它） |
-| `accounts.middleware.RiskGuardMiddleware` | 风控封禁（ADR-0053）：在设备令牌之后、多端会话之前；按 R1/R2/R3 命中即封，`/auth/` `/admin/` `/static/` `/media/` `/legacy/` 豁免，登录用户不计分 |
+| `accounts.middleware.RiskGuardMiddleware` | 风控封禁（ADR-0053）：在设备令牌之后、多端会话之前；按 R1/R2/R3/R6 命中即封，`/auth/` `/admin/` `/static/` `/media/` `/legacy/` 豁免，登录用户不计分 |
 | `accounts.middleware.MultiDeviceSessionMiddleware` | 多端登录（最多 3 台设备，ADR-0028）；内容协商：浏览器导航给 HTML 下线页，SPA/API 给 JSON 契约 |
 | `accounts.middleware.LoginThrottleMiddleware` | 登录失败限流（额度来自站点策略） |
 | `accounts.middleware.ApiLoginRedirectMiddleware` | 只把「Location 指向 `LOGIN_URL`」的 302 改写为 401 JSON `{"error":"未登录。","login_required":true}`；其余重定向保持原样（issue #416） |
@@ -227,7 +227,7 @@ B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy
 | `new_token_burst_per_ip_per_hour` | `5` | 风控：同 IP 每小时新令牌数达到该值即标 `new_token_burst` |
 | `device_ip_hop_per_day` | `15` | 风控：同令牌每天 IP 跳变数超过该值即标 `ip_hop` |
 | `device_risk_enforce_enabled` | ~~已删除~~ | 2026-12-04 取消影子期后删除；风控总开关改为环境变量 `RISK_BAN`（设备风险标记仍记录，仅不再是独立拦截开关） |
-| `risk_ban_r2_enabled` | `True` | R2（404 洪水）单独开关；这是三条规则里唯一可能误伤真人的，可关掉只留 R1/R3 |
+| `risk_ban_r2_enabled` | `True` | R2（404 洪水）单独开关；四条规则里只有它可单独关（也最容易误伤真人），关掉后只留 R1/R3/R6 |
 | `sync_upload_max_bytes` | `52428800`（50MB） | 同步上传单文件上限 |
 | `tus_media_max_bytes` | `524288000`（500MB） | tus 图 / 视频上限 |
 | `survey_upload_daily_bytes` | `209715200`（200MB） | 问卷文件题上传的全局每日字节配额（24h 内台账求和；防匿名端点写满磁盘） |

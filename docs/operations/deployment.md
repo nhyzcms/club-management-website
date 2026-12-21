@@ -356,7 +356,7 @@ sudo docker exec club-app python manage.py lift_ban 203.0.113.7     # 解除单�
 sudo docker exec club-app python manage.py lift_ban all             # 解除全部
 ```
 
-`RISK_BAN=0` 是应急总闸（改 `.env` 后需 `deploy.sh now <当前 tag>` 重建容器）；R2（404 洪水）可在「频控策略」里单独关掉，R1/R3 继续生效。
+`RISK_BAN=0` 是应急总闸（改 `.env` 后需 `deploy.sh now <当前 tag>` 重建容器）；R2（404 洪水）可在「频控策略」里单独关掉，R1/R3/R6 继续生效。
 
 问卷附件回收（审计 #271 起，匿名上传点落 `SurveyUpload` 台账；未被任何作答引用的孤儿文件可清，默认只预演）：
 

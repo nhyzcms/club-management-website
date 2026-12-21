@@ -232,7 +232,7 @@ SurveyJS 问卷本体独立于活动：**发起活动时即可设计**，创建�
 - **版本可见**：页脚常驻版本号（发布版 `vX.Y.Z`；开发版 `vX.Y.Z+距 tag 提交数`，如 `v1.1.1+2`，悬停看完整版本、提交与构建时间）；发新版后首次访问弹一次「更新了什么」，按发行说明版本判，只列社员可见改动（`ci` / `test` / `chore` / `build` 不进）；页脚「更新日志」入口展示最近 5 次发版。`GET /version/`、`GET /changelog/`、`GET /changelog/history/` 公开可查。
 - **运行时旋钮**：四张单例策略表（Auth / RateLimit / Upload / Content，[ADR-0046](adr/0046-site-settings-split.md)），后台可改、免重启。
 - **统一数据根**：`media/`、`private_media/`、`data/` 的布局与换根剧本见 [统一数据根](operations/data-root.md)。
-- **风控封禁**（`accounts/risk.py`）：按 R1 扫描敏感路径 / R2 404 洪水 / R3 登录撞库三个规则自动封 IP 网段（IPv4 `/32`、IPv6 `/64`），默认即拦、`RISK_BAN=0` 可整体停用；登录用户与 `/auth/` `/admin/` 等入口永不被封。后台「账户 → 风控封禁」可解封 / 把候选转正式，服务器侧可用 `manage.py lift_ban` 应急；「账号设备」支持封禁单台设备（登录 403）。
+- **风控封禁**（`accounts/risk.py`）：按 R1 扫描敏感路径 / R2 404 洪水 / R3 登录撞库 / R6 设备令牌 UA 家族不符（同一令牌换成另一 UA 家族 → 吊销该令牌；同 IP 60 分钟内 5 枚令牌触发 → 封 IP）四条规则自动封 IP 网段（IPv4 `/32`、IPv6 `/64`），默认即拦、`RISK_BAN=0` 可整体停用；登录用户与 `/auth/` `/admin/` 等入口永不被封。后台「账户 → 风控封禁」可解封 / 把候选转正式，服务器侧可用 `manage.py lift_ban` 应急；「账号设备」支持封禁单台设备（登录 403）。
 - **后台入口白名单**：`.env` 的 `ADMIN_ALLOWED_IPS` 非空时，只有名单内来源能访问 `/admin/`，其余一律 404；留空 = 不限制。
 
 ---

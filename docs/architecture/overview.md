@@ -35,7 +35,7 @@
 5. Django 标准件：安全 → 会话 → CORS → Locale → Common → CSRF → 认证 → Messages → X-Frame-Options
 6. `PasswordChangeRequiredMiddleware` —— 管理员重置密码后的强制改密闸门（只放行改密 / 自身状态 / 登出 / 静态资源）
 7. `DeviceTokenMiddleware` —— 统一设备令牌：请求阶段挂 `request.device_token`，响应阶段种 HttpOnly Cookie（[ADR-0047](../adr/0047-unified-device-token.md)）
-8. `RiskGuardMiddleware` —— 风控封禁（R1 扫描路径 / R2 404 洪水 / R3 登录撞库）；须在设备令牌之后、多端会话之前
+8. `RiskGuardMiddleware` —— 风控封禁（R1 扫描路径 / R2 404 洪水 / R3 登录撞库 / R6 设备令牌 UA 不符）；须在设备令牌之后、多端会话之前
 9. `MultiDeviceSessionMiddleware` —— 多端登录：最多 3 台设备同时在线，第 4 台顶掉最久未活动的那台（[ADR-0028](../adr/0028-multi-device-login.md)）
 10. `LoginThrottleMiddleware` —— 登录保护与节流
 11. `ApiLoginRedirectMiddleware` —— 未登录 XHR 的 302 改写为 401 JSON（[issue #416](https://github.com/nhyzcms/club-management-website/issues/416)）
@@ -187,7 +187,8 @@ ContentTarget(kind="news", object_id=42)   # 新闻 #42 的锚点
 
 ### 风控封禁（`accounts/risk.py`）
 
-- 中间件 `RiskGuardMiddleware` 按三条规则计分：**R1** 扫描器路径（10 分钟 3 次）、**R2** 404 洪水（5 分钟 20 次 / 1 小时 60 次，且 404 占比 ≥80%、样本 ≥20）、**R3** 登录撞库（15 分钟内失败 ≥10 次且覆盖 ≥5 个不同用户名）。默认即拦，`RISK_BAN=0` 是唯一总闸；R2 可在「频控策略」里单独关。
+- 中间件 `RiskGuardMiddleware` 按四条规则计分：**R1** 扫描器路径（10 分钟 3 次）、**R2** 404 洪水（5 分钟 20 次 / 1 小时 60 次，且 404 占比 ≥80%、样本 ≥20）、**R3** 登录撞库（15 分钟内失败 ≥10 次且覆盖 ≥5 个不同用户名）、**R6** 设备令牌 UA 家族不符（同令牌的 UA 家族——抹去版本号后比较——与签发时不一致 → 吊销该令牌；同 IP 60 分钟内 5 枚不同令牌触发 → 封该 IP）。默认即拦，`RISK_BAN=0` 是唯一总闸；R2 可在「频控策略」里单独关。
+- 规则清单集中在 `accounts/risk_rules.py`（`BAN_RULES`：标识 / 后台显示名 / 作用范围 / 阶梯 / 可选政策开关）——`RiskBan.RULE_CHOICES`、阶梯时长、`should_block` 的作用范围与 `manage.py risk_report` 的计数项都由它派生；新增封禁规则 = 表里加一条 + 在 `accounts/risk.py` 登记 handler。设备令牌侧另有 R4（同令牌日跳 IP 超限 → 吊销令牌）、R5（同 IP 新令牌爆发 → 只统计，不封 IP）两个信号。
 - 封禁粒度 IPv4 `/32`、IPv6 `/64`；`/auth/` `/admin/` `/static/` `/media/` `/legacy/` 永远放行，登录用户不参与计分（误封自愈路径）；缓存故障一律放行。
 - 台账 `RiskBan` 只回答「谁、什么时候、因为什么、封多久、谁解的」；生效状态在缓存里，解封必须走后台动作或 `manage.py lift_ban`（两者都会清缓存）。
 - 浏览器导航的 429 由 `ThrottleHTMLMiddleware` 换成说明页；SPA / API 仍拿 JSON。
