@@ -567,7 +567,7 @@ html>body .exhibit-media:before {
 /* ==================== IE6 象征性兼容 ====================
    * html 是最经典的星号 hack：只有 IE6/IE5.5 认这条前缀，IE7 起整条忽略，
    所以这一节可以放心追加，不会改动 IE7+ 的任何取值。
-   依据见 legacy/README.md 的「IE6/7」核对表（微软官方 CSS 兼容表 cc351024 的列值）：
+   依据见 legacy/README.pre-rewrite.md 的「IE6/7」核对表（微软官方 CSS 兼容表 cc351024 的列值）：
    IE6 缺 max/min-width/height（全 No，IE7 起才有）、overflow-x/y（Partial）、
    display（inline-block 只对原生 inline 元素生效）、position:fixed；
    而 word-wrap、float、clear、line-height、背景图从 IE5.5 起就是 Yes —— 能修的不需要 hack。
