@@ -127,6 +127,24 @@ class VisibilityTest(LegacyTestCase):
         rows = payload["results"] if isinstance(payload, dict) else payload
         self.assertEqual(ids, [row["id"] for row in rows])
 
+    def test_public_news_preloads_authors_for_cards(self):
+        """列表卡片取作者名不再逐条回表：多条不同作者也只多花列表本身那 1 次查询。"""
+        from .queries import author_name
+
+        other = User.objects.create_user("legacy_author_2", password="x")
+        approved = News.objects.create(
+            title="另一位作者的已过审新闻",
+            author=other,
+            is_published=True,
+            published_at=timezone.now() - timedelta(minutes=30),
+        )
+        open_review(news=approved, actor=other, force_publish=True)
+        with self.assertNumQueries(1):
+            rows = list(public_news())
+            names = [author_name(row) for row in rows]
+        self.assertGreaterEqual(len(names), 2)
+        self.assertTrue(all(names))
+
     def test_read_only_never_touches_cookie_or_session(self):
         response = self.client.get("/legacy/")
         self.assertEqual(response.cookies, {})
