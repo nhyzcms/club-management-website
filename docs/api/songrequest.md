@@ -23,7 +23,7 @@
 
 | 方法 | 路径 | 认证 / 权限 | 说明 |
 |---|---|---|---|
-| GET | `/events/song/portal/` | 公开 | 点歌台首屏：学期 / 公告 / 年级班级 / 规则 / 本周与今日歌单；登录时附本人配额 |
+| GET | `/events/song/portal/` | 公开 | 点歌台首屏：学期 / 公告 / 年级班级 / 规则 / **待播队列**（`queue`）；登录时附本人配额 |
 | GET | `/events/song/announcement/file/` | 公开（进行中学期）/ `manage_songrequest`（历史学期） | 学期公告原文件（内联预览 / 下载） |
 | POST | `/events/song/announcement/ack/` | 登录 + 点歌资格（在校生 / 教师） | 确认已阅读本学期公告 |
 | POST | `/events/song/profile/` | 登录 + 点歌资格（在校生 / 教师） | 首次登记年级 / 班级（姓名锁定账户实名，登记即锁定） |
@@ -31,7 +31,7 @@
 | POST | `/events/song/submissions/` | 登录 + 点歌资格（在校生 / 教师） | 提交点歌（201）；平台从链接识别，先做元数据交叉校验 |
 | POST | `/events/song/submissions/{id}/withdraw/` | 登录（本人） | 撤回未播放投稿 |
 | POST | `/events/song/submissions/{id}/appeal/` | 登录（本人） | AI 初审未通过后申请人工复核 |
-| GET | `/events/song/playlist/` | 公开 | 本周 / 今日歌单（不显示学生姓名） |
+| GET | `/events/song/playlist/` | 公开 | 待播队列（`queue`，不显示学生姓名） |
 | POST | `/events/song/metadata/` | 登录 + 点歌资格（在校生 / 教师） | 链接预览：识别平台并抓平台元数据（提交前核对） |
 | GET | `/events/song/tracks/` | 登录 | 已知曲目索引（前端提交前查重，不含学生信息） |
 | GET / PUT | `/events/song/admin/config/` | `manage_songrequest` | 学期 / 年级班级 / 准入规则配置（GET 附 `previous_structure`） |
@@ -72,6 +72,26 @@
 | POST | `/events/song/broadcast/draws/{draw_id}/undo/{action}/` | 同上 | 撤销误操作：`action` = `played` / `invalid` |
 | POST | `/events/song/broadcast/stop/` | 同上 | 今日停跑（名额顺延） |
 | POST | `/events/song/broadcast/resume/` | 同上 | 误点「今日停跑」后恢复本日播放 |
+| GET | `/events/song/admin/queue/` | `manage_songrequest` | **待播队列**（新模型）：队列 / 最近处理 / 水位 / 导出变化提示；读时兜底补水 |
+| POST | `/events/song/admin/queue/refill/` | `manage_songrequest` | 补满到水位 K |
+| POST | `/events/song/admin/queue/enqueue/` | `manage_songrequest` | 手动再抽一首（队尾 +1，不受水位限制） |
+| POST | `/events/song/admin/queue/{item_id}/redraw/` | `manage_songrequest` | 原位重抽（原条目 → replaced，同位置同年级另抽） |
+| POST | `/events/song/admin/queue/{item_id}/undo-redraw/` | `manage_songrequest` | 撤销原位重抽（`item_id` 为补位条目） |
+| GET | `/events/song/admin/queue/export.xlsx` | `manage_songrequest` | 导出待播歌单（xlsx）并记录导出快照 |
+| GET | `/events/song/admin/queue/report/` | `manage_songrequest` | 周报（队列模型）：最近或指定 ISO 周的已播放名单 |
+| GET | `/events/song/broadcast/queue/` | `broadcast_songrequest` 或 `manage_songrequest` | 广播台队列：队首 / 接下来 / 今日已播 / 最近失效 |
+| POST | `/events/song/broadcast/queue/{item_id}/{action}/` | 同上 | 队首确认：`action` = `played`（只认队首）/ `invalid`（原位补位） |
+| POST | `/events/song/broadcast/queue/{item_id}/undo/{action}/` | 同上 | 撤销误操作：`played`（只认最近一次）/ `invalid`（补位歌已播则拒绝） |
+
+> **2026-12 起排期改为待播队列**（水位 K + 年级轮转 + 原位补位）。上表中 `admin/week*`、`admin/next-week/*`、`admin/report/`、`admin/export/schedule.xlsx`、`broadcast/today`、`broadcast/draws/*`、`broadcast/stop|resume` 为旧「按周切名额」接口，保留供历史归档，**前端已不再调用**。
+
+## 待播队列（新模型）
+
+- 队列条目字段：`id` / `position`（队列位置）/ `grade` / `class_name` / `status`（`queued` 待播 · `played` 已播放 · `invalid` 链接失效 · `withdrawn` 学生撤回 · `replaced` 已替换）/ `status_label` / `replaces`（原位补位指向被替换条目）/ `played_at` / `decided_at` / `note` / `song`（`title` / `artist` / `platform` / `platform_label` / `url`；管理端与广播台带 `student_name`）/ `can_undo_redraw` / `can_undo_invalid`。
+- `GET /events/song/admin/queue/` 返回 `{season, target_size, queued_count, queue[], recent[], export_changed, last_export_at, last_queued_grade, pool_count}`；`recent` 为已决定条目（按决定时间倒序，最近 30 条）。
+- `GET /events/song/broadcast/queue/` 返回 `{season, date, running, queue[], played_today[], recent_invalid[], export_changed}`；`played_today[].can_undo_played` 只对最近一次播放为真。
+- 周报（`admin/queue/report/`）返回 `{season, report: {week, rows[], counts{played, invalid, withdrawn, replaced}, reported_at}, weeks[]}`；`rows` 为该 ISO 周已播放条目。
+- 管理命令 `songrequest_weekly`：补水 → 冻结导出快照 → 补发已结束周周报（幂等；`--dry-run` / `--skip-snapshot` / `--season-id`）。
 
 ## 点歌端（学生 / 教师）
 
