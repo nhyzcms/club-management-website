@@ -14,13 +14,14 @@ WebP / AVIF 这类格式现代浏览器直接就能显示，IE 全系（含 IE11
 - 两样都做不到（SVG / HEIC 之类转不了）才退回文字说明。
 
 兜底图第一次用到时用 Pillow 转一份，存 CLUB_DATA_DIR/legacy-cache/<token>.jpg，
-之后直接读文件。token 里带了源文件的 mtime 与大小，源图换了 token 就变，
+之后直接读文件。token 里带了源文件的纳秒精度 mtime 与大小，源图换了 token 就变，
 不会把旧图缓存到天荒地老。缓存文件按年龄保留（HTML TTL + 1 天），
 页面渲染与图片请求命中都会刷新 mtime，见 CACHE_TTL_SECONDS / _prune()。
 
-新生成的 URL 还带 src/w/h/sig（HMAC）：缓存文件即使被清理，图片端点也能验签后
-用源路径重新生成，避免老 HTML 在缓存 miss 时出现 404。旧的无参数 token URL
-仍然只查缓存，给存量 HTML 留 7 天过渡期。
+新生成的 URL 还带 src/w/h/sig（HMAC）：缓存文件即使被清理，图片端点也能验签；
+只有 token 仍匹配当前源版本时才重新生成，避免旧 URL 把新图写入旧缓存键。旧的无参数 token URL
+仍然只查缓存，给存量 HTML 留 7 天过渡期。已有旧版 token 的缓存文件仍可直接服务；
+缓存 miss 时若无法确认源版本，则拒绝重建，避免错误复用旧 URL。
 """
 
 import base64
@@ -343,16 +344,28 @@ def source_exists(url_path):
 
 
 def _token_for(rel, stat_result, width=0, height=0):
-    """缓存键：源文件路径 + mtime + 大小 + 裁切尺寸。
+    """缓存键：源文件路径 + 纳秒精度 mtime + 大小 + 裁切尺寸。
 
     尺寸必须进来，否则同一张源图的「220×140 缩略图」和「480×240 头条图」
-    会抢同一个文件，谁后写谁生效。
+    会抢同一个文件，谁后写谁生效。mtime 使用 st_mtime_ns，避免同秒同尺寸替换
+    复用旧 token。
     """
     raw = "%s|%d|%d|%dx%d|e%d" % (
-        rel, int(stat_result.st_mtime), int(stat_result.st_size), width, height,
+        rel, int(stat_result.st_mtime_ns), int(stat_result.st_size), width, height,
         ENCODER_VERSION,
     )
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def _source_token_matches(token, rel, source, width=0, height=0):
+    """确认源文件仍是 token 对应的版本；缓存 miss 再生成时防止旧 URL 指向新图。"""
+    try:
+        stat_result = source.stat()
+    except OSError:
+        return False
+    if stat_result.st_size <= 0 or stat_result.st_size > MAX_SOURCE_BYTES:
+        return False
+    return hmac.compare_digest(token, _token_for(rel, stat_result, width, height))
 
 
 def _touch(path, force=False):
@@ -522,6 +535,10 @@ def _prepare(url_path, width=0, height=0):
         fit_width = width if size is None else 0
         if not _convert(source, target, size, fit_width):
             return ""
+        # 源文件可能在 stat 与转码之间被替换；不要把新内容写进旧 token 的缓存键。
+        if not _source_token_matches(token, rel, source, width, height):
+            _discard(target)
+            return ""
         _prune()
     return variant_url(token, rel, width, height)
 
@@ -529,8 +546,9 @@ def _prepare(url_path, width=0, height=0):
 def regenerate_variant(token, rel, width=0, height=0):
     """缓存文件被清理后，按签名 URL 里的源路径/尺寸重新生成；失败返回 None。
 
-    只给视图调用（签名已在 verify_variant 校验）。写入仍然走 _LOCK 与原子替换，
-    避免多个请求同时为同一个 token 转码；生成后按正常缓存路径返回。
+    只给视图调用（签名已在 verify_variant 校验）；还必须确认 token 仍对应当前源版本，
+    不能把替换后的新图写进旧 URL 的缓存键。写入仍然走 _LOCK 与原子替换，避免多个
+    请求同时为同一个 token 转码；生成后按正常缓存路径返回。
     """
     if not TOKEN_RE.match(token or "") or not _valid_variant_rel(rel):
         return None
@@ -550,6 +568,8 @@ def regenerate_variant(token, rel, width=0, height=0):
         return None
     if stat_result.st_size <= 0 or stat_result.st_size > MAX_SOURCE_BYTES:
         return None
+    if not hmac.compare_digest(token, _token_for(rel, stat_result, width, height)):
+        return None
     target = _cache_file(token)
     if target.is_file():
         _touch(target)
@@ -565,6 +585,9 @@ def regenerate_variant(token, rel, width=0, height=0):
         size = (width, height) if width and height else None
         fit_width = width if size is None else 0
         if not _convert(source, target, size, fit_width):
+            return None
+        if not _source_token_matches(token, rel, source, width, height):
+            _discard(target)
             return None
         _prune()
     return target

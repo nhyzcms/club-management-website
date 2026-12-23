@@ -507,7 +507,16 @@ def _file_url(field_file, require_exists=False):
             return ""
     except (ValueError, AttributeError, OSError):
         return ""
-    return url if isinstance(url, str) and url.startswith("/") else ""
+    # 只接受同源根相对 URL。`//host/path` 是协议相对外链；原始反斜杠
+    # 在浏览器 URL 解析中可能被当作斜杠，不能让它绕过这个边界。
+    return (
+        url
+        if isinstance(url, str)
+        and url.startswith("/")
+        and not url.startswith("//")
+        and "\\" not in url
+        else ""
+    )
 
 
 def human_size(size):

@@ -1355,6 +1355,31 @@ class ActivitiesTest(_ReviewFixtureMixin, LegacyTestCase):
         self.assertNotIn("待审活动标题", body)
         self.assertNotIn("征集活动标题", body)
 
+    def test_public_activity_without_review_keeps_legacy_exception(self):
+        from activities.models import Activity
+        from common.models import ContentTarget
+        from reviews.models import Review
+
+        now = timezone.now()
+        activity = Activity.objects.create(
+            type="deliberation",
+            audience="public",
+            title="无审核记录活动标题",
+            creator=self.author,
+            status="open",
+            body="<p>历史兼容活动</p>",
+            start_at=now - timedelta(hours=1),
+            end_at=now + timedelta(days=3),
+        )
+        target = ContentTarget.objects.create(kind="activity", object_id=activity.pk)
+        self.assertFalse(Review.objects.filter(target=target).exists())
+
+        from .queries import public_activities
+
+        self.assertTrue(public_activities().filter(pk=activity.pk).exists())
+        body = self.client.get("/legacy/activities/").content.decode()
+        self.assertIn("无审核记录活动标题", body)
+
     def test_list_ids_match_main_site_api(self):
         from .queries import public_activities
 
@@ -1516,6 +1541,19 @@ class TutorialsTest(_ReviewFixtureMixin, LegacyTestCase):
             uploader=self.author,
         )
         open_review(tutorial=self.pending, actor=self.author)
+
+    def test_file_url_rejects_external_or_ambiguous_urls(self):
+        from types import SimpleNamespace
+
+        from .queries import _file_url
+
+        for unsafe in ("//cdn.example/file.pdf", r"/\cdn.example/file.pdf"):
+            with self.subTest(url=unsafe):
+                self.assertEqual(_file_url(SimpleNamespace(url=unsafe)), "")
+        self.assertEqual(
+            _file_url(SimpleNamespace(url="/media/tutorials/demo.pdf")),
+            "/media/tutorials/demo.pdf",
+        )
 
     def test_list_shows_only_approved(self):
         body = self.client.get("/legacy/tutorials/").content.decode()
@@ -1949,6 +1987,39 @@ class WebpFallbackTest(LegacyTestCase):
         )
         second = self._fallback_urls(self._detail())[0]
         self.assertNotEqual(first, second, "源图换了，兜底图 URL 也要换")
+
+    def test_stale_signed_url_cannot_cache_replaced_source_under_old_token(self):
+        from .images import _cache_file, _token_for, variant_url
+
+        rel = "news_covers/thumbs/stale-token.bin"
+        source = self.media / rel
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(b"old")
+        old_mtime_ns = 1_700_000_000_100_000_000
+        os.utime(source, ns=(old_mtime_ns, old_mtime_ns))
+        old_stat = source.stat()
+        old_token = _token_for(rel, old_stat)
+        old_url = variant_url(old_token, rel)
+
+        source.write_bytes(b"new")
+        new_mtime_ns = old_mtime_ns + 50_000_000
+        os.utime(source, ns=(new_mtime_ns, new_mtime_ns))
+        new_stat = source.stat()
+        self.assertEqual(old_stat.st_size, new_stat.st_size)
+        self.assertEqual(int(old_stat.st_mtime), int(new_stat.st_mtime))
+        self.assertNotEqual(old_token, _token_for(rel, new_stat))
+
+        target = _cache_file(old_token)
+
+        def fake_convert(_source, target_path, size=None, fit_width=0):
+            Path(target_path).write_bytes(b"converted image")
+            return True
+
+        with mock.patch("legacy.images._convert", side_effect=fake_convert) as convert:
+            response = self.client.get(old_url)
+        self.assertEqual(response.status_code, 404)
+        convert.assert_not_called()
+        self.assertFalse(target.exists())
 
     def test_oversized_source_is_not_converted(self):
         # 字节数小不代表不吃内存：12000x12000 的 WebP 只有几百 KB，
