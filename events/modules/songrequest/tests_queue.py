@@ -1,0 +1,304 @@
+"""跑操点歌 · 待播队列（SongQueueItem）单元测试。
+
+覆盖：水位补水 / 年级轮转游标 / 选班（有效次数最少）/ 已播放（只认队首）/
+链接失效原位补位 + 撤销 / 重抽 + 撤销 / 学生撤回 / 学生改班 / 导出快照比对。
+"""
+from __future__ import annotations
+
+from django.test import TestCase
+
+from . import lifecycle, queue
+from .models import (
+    SongClass,
+    SongGrade,
+    SongQueueItem,
+    SongSeason,
+    SongSubmission,
+)
+from .tests import SongFixture
+
+
+class QueueTestBase(SongFixture):
+    def seed(self, grade: SongGrade, klass: SongClass, n: int = 1, tag: str = "x"):
+        """在某个班造 n 个学生 + n 首 approved 投稿。"""
+        made = []
+        for index in range(n):
+            student = self.make_student(
+                f"s-{tag}-{grade.key}-{klass.name}-{index}", grade, klass,
+            )
+            made.append(self.make_submission(
+                student,
+                title=f"歌 {tag}{grade.key}{klass.name}{index}",
+                artist="歌手",
+                url_key=f"netease:{tag}{grade.key}{klass.name}{index}".replace("班", "b"),
+            ))
+        return made
+
+    def set_target(self, target: int):
+        self.season.queue_target_size = target
+        self.season.save(update_fields=["queue_target_size"])
+
+    def items(self, status=None):
+        qs = SongQueueItem.objects.filter(season=self.season).order_by("position", "id")
+        if status is not None:
+            qs = qs.filter(status=status)
+        return list(qs)
+
+
+class RefillTests(QueueTestBase):
+    def test_refill_fills_to_target_and_rotates_grades(self):
+        # 每个年级 1 班各 1 首候选
+        for grade in self.grades:
+            self.seed(grade, grade.classes.get(name="1班"), 1, tag="a")
+        self.season.queue_target_size = 8
+        self.season.save(update_fields=["queue_target_size"])
+
+        added = queue.refill(self.season)
+        self.assertEqual(len(added), 5)  # 只有 5 首候选，补不满 8 就停手
+        self.assertEqual([item.position for item in added], [1, 2, 3, 4, 5])
+        self.assertEqual(
+            [item.grade.key for item in added], ["g6", "g7", "g1", "g2", "g3"],
+        )
+        self.season.refresh_from_db()
+        self.assertEqual(self.season.last_queued_grade_id, self.grades[-1].pk)
+        for item in added:
+            self.assertEqual(item.status, SongQueueItem.STATUS_QUEUED)
+            self.assertEqual(item.submission.status, SongSubmission.STATUS_SCHEDULED)
+
+    def test_rotation_wraps_and_updates_cursor(self):
+        for grade in self.grades:
+            self.seed(grade, grade.classes.get(name="1班"), 2, tag="b")
+        added = queue.refill(self.season, target=8)
+        self.assertEqual(len(added), 8)
+        self.assertEqual(
+            [item.grade.key for item in added],
+            ["g6", "g7", "g1", "g2", "g3", "g6", "g7", "g1"],
+        )
+        self.season.refresh_from_db()
+        self.assertEqual(self.season.last_queued_grade_id, self.grades[2].pk)  # 高一
+
+    def test_pick_class_prefers_least_effective_count(self):
+        grade = self.grades[0]
+        one = grade.classes.get(name="1班")
+        two = grade.classes.get(name="2班")
+        self.seed(grade, one, 2, tag="c")
+        self.seed(grade, two, 2, tag="d")
+        added = queue.refill(self.season, target=2)
+        self.assertEqual([item.klass_id for item in added], [one.pk, two.pk])
+
+    def test_no_candidates_leaves_cursor_alone(self):
+        self.assertEqual(queue.refill(self.season), [])
+        self.season.refresh_from_db()
+        self.assertIsNone(self.season.last_queued_grade_id)
+
+    def test_refill_is_idempotent(self):
+        grade = self.grades[0]
+        self.seed(grade, grade.classes.get(name="1班"), 3, tag="e")
+        first = queue.refill(self.season, target=2)
+        self.assertEqual(len(first), 2)
+        self.assertEqual(queue.refill(self.season, target=2), [])
+        self.assertEqual(queue.queued_count(self.season), 2)
+
+
+class PlayedTests(QueueTestBase):
+    def setUp(self):
+        super().setUp()
+        for grade in self.grades:
+            self.seed(grade, grade.classes.get(name="1班"), 2, tag="p")
+        self.set_target(4)
+        queue.refill(self.season)
+
+    def test_mark_played_only_accepts_head(self):
+        items = self.items(status=SongQueueItem.STATUS_QUEUED)
+        with self.assertRaises(lifecycle.SongStateError):
+            queue.mark_played(items[1].pk, self.broadcaster)
+
+    def test_mark_played_marks_submission_and_refills(self):
+        head = queue.queued_items(self.season).first()
+        submission = head.submission
+        queue.mark_played(head.pk, self.broadcaster)
+        head.refresh_from_db()
+        submission.refresh_from_db()
+        self.assertEqual(head.status, SongQueueItem.STATUS_PLAYED)
+        self.assertIsNotNone(head.played_at)
+        self.assertEqual(submission.status, SongSubmission.STATUS_PLAYED)
+        self.assertEqual(submission.student.__class__.objects.get(pk=submission.student_id).success_count, 1)
+        # 播掉一首 → 自动补水，队列回到水位
+        self.assertEqual(queue.queued_count(self.season), 4)
+        # 已播的班级算有效次数
+        self.assertEqual(queue.effective_class_count(self.season, head.klass_id), 1)
+
+    def test_undo_played_only_latest(self):
+        first = queue.queued_items(self.season).first()
+        queue.mark_played(first.pk, self.broadcaster)
+        second = queue.queued_items(self.season).first()
+        queue.mark_played(second.pk, self.broadcaster)
+        with self.assertRaises(lifecycle.SongStateError):
+            queue.undo_played(first.pk, self.broadcaster)
+        queue.undo_played(second.pk, self.broadcaster)
+        second.refresh_from_db()
+        self.assertEqual(second.status, SongQueueItem.STATUS_QUEUED)
+        self.assertIsNone(second.played_at)
+        second.submission.refresh_from_db()
+        self.assertEqual(second.submission.status, SongSubmission.STATUS_SCHEDULED)
+
+
+class InvalidTests(QueueTestBase):
+    def setUp(self):
+        super().setUp()
+        for grade in self.grades:
+            self.seed(grade, grade.classes.get(name="1班"), 2, tag="i")
+        self.set_target(4)
+        queue.refill(self.season)
+
+    def test_mark_invalid_replaces_in_place(self):
+        head = queue.queued_items(self.season).first()
+        sub = head.submission
+        queue.mark_invalid(head.pk, self.broadcaster)
+        head.refresh_from_db()
+        sub.refresh_from_db()
+        self.assertEqual(head.status, SongQueueItem.STATUS_INVALID)
+        self.assertEqual(sub.status, SongSubmission.STATUS_INVALID)
+        replacement = head.replacements.get(status=SongQueueItem.STATUS_QUEUED)
+        self.assertEqual(replacement.position, head.position)
+        self.assertEqual(replacement.grade_id, head.grade_id)
+        self.assertNotEqual(replacement.submission_id, sub.pk)
+        self.assertEqual(queue.queued_count(self.season), 4)
+
+    def test_undo_invalid_restores_original_and_returns_replacement(self):
+        head = queue.queued_items(self.season).first()
+        sub = head.submission
+        queue.mark_invalid(head.pk, self.broadcaster)
+        replacement = head.replacements.get(status=SongQueueItem.STATUS_QUEUED)
+        queue.undo_invalid(head.pk, self.broadcaster)
+        head.refresh_from_db()
+        sub.refresh_from_db()
+        replacement.refresh_from_db()
+        self.assertEqual(head.status, SongQueueItem.STATUS_QUEUED)
+        self.assertEqual(sub.status, SongSubmission.STATUS_SCHEDULED)
+        self.assertEqual(replacement.status, SongQueueItem.STATUS_REPLACED)
+        replacement.submission.refresh_from_db()
+        self.assertEqual(replacement.submission.status, SongSubmission.STATUS_APPROVED)
+        self.assertEqual(queue.queued_count(self.season), 4)
+
+    def test_undo_invalid_forbidden_after_replacement_played(self):
+        head = queue.queued_items(self.season).first()
+        queue.mark_invalid(head.pk, self.broadcaster)
+        replacement = head.replacements.get(status=SongQueueItem.STATUS_QUEUED)
+        queue.mark_played(replacement.pk, self.broadcaster)
+        with self.assertRaises(lifecycle.SongStateError):
+            queue.undo_invalid(head.pk, self.broadcaster)
+
+
+class RedrawTests(QueueTestBase):
+    def setUp(self):
+        super().setUp()
+        grade = self.grades[0]
+        self.seed(grade, grade.classes.get(name="1班"), 3, tag="r")
+        self.set_target(2)
+        queue.refill(self.season)
+
+    def test_redraw_and_undo(self):
+        head = queue.queued_items(self.season).first()
+        old_sub = head.submission
+        replacement = queue.redraw(head.pk, self.teacher)
+        self.assertIsNotNone(replacement)
+        head.refresh_from_db()
+        old_sub.refresh_from_db()
+        self.assertEqual(head.status, SongQueueItem.STATUS_REPLACED)
+        self.assertEqual(old_sub.status, SongSubmission.STATUS_APPROVED)
+        self.assertEqual(replacement.position, head.position)
+        self.assertEqual(replacement.replaces_id, head.pk)
+
+        queue.undo_redraw(replacement.pk, self.teacher)
+        head.refresh_from_db()
+        replacement.refresh_from_db()
+        old_sub.refresh_from_db()
+        self.assertEqual(head.status, SongQueueItem.STATUS_QUEUED)
+        self.assertEqual(old_sub.status, SongSubmission.STATUS_SCHEDULED)
+        self.assertEqual(replacement.status, SongQueueItem.STATUS_REPLACED)
+        replacement.submission.refresh_from_db()
+        self.assertEqual(replacement.submission.status, SongSubmission.STATUS_APPROVED)
+
+
+class WithdrawAndClassChangeTests(QueueTestBase):
+    def test_withdraw_replaces_in_place(self):
+        grade = self.grades[0]
+        self.seed(grade, grade.classes.get(name="1班"), 2, tag="w")
+        self.set_target(1)
+        queue.refill(self.season)
+        head = queue.queued_items(self.season).first()
+        head.submission.status = SongSubmission.STATUS_WITHDRAWN
+        head.submission.save(update_fields=["status"])
+        queue.on_submission_withdrawn(head.submission, self.student_user)
+        head.refresh_from_db()
+        self.assertEqual(head.status, SongQueueItem.STATUS_WITHDRAWN)
+        self.assertTrue(
+            head.replacements.filter(status=SongQueueItem.STATUS_QUEUED).exists()
+        )
+
+    def test_class_change_same_grade_moves_item(self):
+        grade = self.grades[0]
+        one = grade.classes.get(name="1班")
+        two = grade.classes.get(name="2班")
+        self.seed(grade, one, 1, tag="cc")
+        self.set_target(1)
+        queue.refill(self.season)
+        item = queue.queued_items(self.season).first()
+        student = item.submission.student
+        student.klass = two
+        student.save(update_fields=["klass"])
+        queue.on_student_class_changed(student, actor=self.teacher)
+        item.refresh_from_db()
+        self.assertEqual(item.status, SongQueueItem.STATUS_QUEUED)
+        self.assertEqual(item.klass_id, two.pk)
+
+    def test_class_change_cross_grade_replaces_and_refills_same_grade(self):
+        grade = self.grades[0]
+        other_grade = self.grades[1]
+        one = grade.classes.get(name="1班")
+        self.seed(grade, one, 2, tag="cg")
+        self.set_target(1)
+        queue.refill(self.season)
+        item = queue.queued_items(self.season).first()
+        student = item.submission.student
+        student.grade = other_grade
+        student.klass = other_grade.classes.get(name="1班")
+        student.save(update_fields=["grade", "klass"])
+        queue.on_student_class_changed(student, actor=self.teacher)
+        item.refresh_from_db()
+        self.assertEqual(item.status, SongQueueItem.STATUS_REPLACED)
+        replacement = item.replacements.get(status=SongQueueItem.STATUS_QUEUED)
+        self.assertEqual(replacement.position, item.position)
+        self.assertEqual(replacement.grade_id, grade.pk)
+        item.submission.refresh_from_db()
+        self.assertEqual(item.submission.status, SongSubmission.STATUS_APPROVED)
+
+
+class ExportSnapshotTests(QueueTestBase):
+    def test_export_snapshot_ignores_tail_refill_but_flags_in_place_change(self):
+        for grade in self.grades:
+            self.seed(grade, grade.classes.get(name="1班"), 2, tag="x")
+        self.set_target(3)
+        queue.refill(self.season)
+        queue.export_snapshot(self.season, actor=self.teacher)
+        self.assertFalse(queue.export_changed(self.season))
+
+        # 队尾补水（新歌入列）不算变更
+        queue.enqueue_one(self.season)
+        self.assertFalse(queue.export_changed(self.season))
+
+        # 未播前缀里换了一首（原位补位）→ 变更
+        head = queue.queued_items(self.season).first()
+        queue.mark_invalid(head.pk, self.broadcaster)
+        self.assertTrue(queue.export_changed(self.season))
+
+    def test_played_items_are_dropped_from_prefix(self):
+        for grade in self.grades:
+            self.seed(grade, grade.classes.get(name="1班"), 2, tag="y")
+        self.set_target(3)
+        queue.refill(self.season)
+        queue.export_snapshot(self.season, actor=self.teacher)
+        head = queue.queued_items(self.season).first()
+        queue.mark_played(head.pk, self.broadcaster)
+        self.assertFalse(queue.export_changed(self.season))
