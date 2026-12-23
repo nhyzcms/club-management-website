@@ -1,8 +1,9 @@
 /* ==========================================================================
-   考试看板 · 动态播报舞台（2026-12）
-   取代旧的右侧时间表与底部信息条。状态由 `.bc-stage.is-<phase>` 驱动，
-   JS 只负责推导 phase，过渡全部交给 CSS。
+   考试看板 · 动态播报舞台（2026-12-23，time.is 风格改版）
+   time.is 的视觉要点：居中单栏、小标签 + 超大等宽数字时钟 + 日期，一根细线，
+   下面才是内容；无卡片 / 无阴影 / 无背景块，只靠留白、字重与一条强调色。
 
+   状态由 `.bc-stage.is-<phase>` 驱动，JS 只负责推导 phase，过渡全部交给 CSS。
    颜色一律走 cobalt 语义变量：深浅色由 :root[data-theme] 重排自动适配，
    本文件不写死任何色值（与 postcard.css 同一约定）。
    ========================================================================== */
@@ -13,35 +14,63 @@
     min-height: 0;
     width: 100%;
     display: grid;
-    grid-template-rows: auto 1fr auto;
+    grid-template-rows: auto auto 1fr auto;
     justify-items: center;
     align-items: center;
-    gap: clamp(12px, 2.4vh, 28px);
+    gap: clamp(10px, 1.8vh, 22px);
     padding: clamp(8px, 2vh, 24px) 0;
 }
 
-/* ── 时钟 ── */
+/* ── 时钟块：小标签 → 大数字 → 日期 ── */
 .bc-clock-wrap {
     position: relative;
     display: grid;
-    place-items: center;
-    justify-self: center;
+    justify-items: center;
+    gap: clamp(4px, 0.8vh, 10px);
     transition: transform .5s var(--ease), color .4s ease;
 }
 
+.bc-kicker {
+    font-size: clamp(11px, 1.05vw, 15px);
+    letter-spacing: .26em;
+    text-indent: .26em; /* 让字距在居中时视觉对齐 */
+    color: var(--muted);
+}
+
+.bc-clock-box {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+}
+
 .bc-clock {
-    font-size: clamp(64px, 15vw, 168px);
-    font-weight: 800;
-    line-height: 1;
-    letter-spacing: .02em;
+    font-family: var(--font-body);
+    font-size: clamp(76px, 16vw, 184px);
+    font-weight: 700;
+    line-height: .92;
+    letter-spacing: -.015em;
     font-variant-numeric: tabular-nums;
     color: var(--ink-900);
     transition: color .4s ease;
 }
 
-/* list 态：时钟缩到左上，把版面让给列表 */
+.bc-date {
+    font-size: clamp(13px, 1.35vw, 19px);
+    letter-spacing: .1em;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.bc-rule {
+    width: min(760px, 84%);
+    height: 0;
+    margin: 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+}
+
+/* ── list 态：时钟缩到左上（只留数字），把版面让给列表 ── */
 .bc-stage.is-list {
-    justify-items: stretch;
     align-items: start;
 }
 
@@ -53,11 +82,16 @@
     animation: bc-clock-dock .6s var(--ease) both;
 }
 
+.bc-stage.is-list .bc-kicker,
+.bc-stage.is-list .bc-date {
+    display: none;
+}
+
 .bc-stage.is-list .bc-clock {
     color: var(--ink-700);
 }
 
-/* 时钟归位（进入提醒/考试态）：从左上小钟放大回中央 */
+/* 时钟归位（进入提醒 / 考试态）：从左上小钟放大回中央 */
 .bc-stage.is-alert .bc-clock-wrap,
 .bc-stage.is-active .bc-clock-wrap {
     animation: bc-clock-undock .5s var(--ease) both;
@@ -76,9 +110,9 @@
 /* ── 水波（考前 15 分钟提醒）── */
 .bc-ripple {
     position: absolute;
-    inset: -6%;
+    inset: -14% -6%;
     border-radius: 50%;
-    border: 2px solid var(--brand-600);
+    border: 1.5px solid var(--brand-600);
     opacity: 0;
     pointer-events: none;
     animation: bc-ripple 2.4s ease-out infinite;
@@ -88,9 +122,9 @@
 .bc-ripple-3 { animation-delay: 1.6s; }
 
 @keyframes bc-ripple {
-    0%   { transform: scale(.86); opacity: .5; }
-    70%  { transform: scale(1.55); opacity: 0; }
-    100% { transform: scale(1.55); opacity: 0; }
+    0%   { transform: scale(.88); opacity: .45; }
+    70%  { transform: scale(1.5); opacity: 0; }
+    100% { transform: scale(1.5); opacity: 0; }
 }
 
 /* ── 主体区 ── */
@@ -99,18 +133,26 @@
     display: grid;
     justify-items: center;
     align-content: center;
-    gap: clamp(10px, 1.8vh, 20px);
+    gap: clamp(10px, 1.6vh, 18px);
     min-height: 0;
 }
 
-/* ── 列表态：科目逐行浮现 ── */
+.bc-body-label {
+    margin: 0;
+    font-size: clamp(11px, 1.05vw, 15px);
+    letter-spacing: .22em;
+    text-indent: .22em;
+    color: var(--muted);
+}
+
+/* ── list 态：细线列表，逐行浮现 ── */
 .bc-list {
     list-style: none;
     margin: 0;
     padding: 0;
-    width: min(760px, 92%);
+    width: min(760px, 90%);
     display: grid;
-    gap: 10px;
+    border-top: 1px solid var(--line);
 }
 
 .bc-row {
@@ -118,9 +160,8 @@
     align-items: baseline;
     justify-content: space-between;
     gap: 24px;
-    padding: 12px 20px;
-    border-radius: 12px;
-    background: var(--bg-soft);
+    padding: clamp(10px, 1.6vh, 18px) 6px;
+    border-bottom: 1px solid var(--line);
     color: var(--ink-700);
     opacity: 0;
     animation: bc-row-in .45s var(--ease) forwards;
@@ -128,67 +169,110 @@
 
 .bc-row.is-next {
     color: var(--ink-900);
-    background: var(--surface-2);
-    box-shadow: inset 0 0 0 1px var(--brand-600);
+}
+
+.bc-row.is-next .bc-row-name::before {
+    content: "";
+    display: inline-block;
+    width: .34em;
+    height: .34em;
+    margin-right: .42em;
+    border-radius: 50%;
+    background: var(--brand-600);
+    vertical-align: .28em;
 }
 
 .bc-row-name {
-    font-size: clamp(18px, 2.2vw, 26px);
+    font-size: clamp(20px, 2.4vw, 30px);
     font-weight: 700;
+    letter-spacing: .01em;
 }
 
 .bc-row-time {
-    font-size: clamp(14px, 1.7vw, 20px);
+    font-size: clamp(15px, 1.7vw, 21px);
     font-variant-numeric: tabular-nums;
+    letter-spacing: .04em;
     color: var(--muted);
 }
 
 .bc-row.is-next .bc-row-time { color: var(--ink-700); }
 
+.bc-note {
+    margin: 0;
+    font-size: clamp(13px, 1.3vw, 17px);
+    letter-spacing: .06em;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+}
+
 @keyframes bc-row-in {
-    from { opacity: 0; transform: translateY(-10px); }
+    from { opacity: 0; transform: translateY(-8px); }
     to   { opacity: 1; transform: translateY(0); }
 }
 
 /* ── 提醒态：只留一科 ── */
 .bc-focus {
     display: grid;
-    gap: 6px;
+    gap: clamp(6px, 1vh, 10px);
     justify-items: center;
     animation: bc-fade-in .4s var(--ease);
 }
 
 .bc-focus-name {
-    font-size: clamp(30px, 4.4vw, 52px);
+    font-size: clamp(40px, 5.6vw, 84px);
     font-weight: 800;
+    letter-spacing: -.01em;
     color: var(--ink-900);
 }
 
 .bc-focus-time {
-    font-size: clamp(18px, 2.4vw, 26px);
+    font-size: clamp(17px, 2vw, 26px);
     font-variant-numeric: tabular-nums;
+    letter-spacing: .06em;
     color: var(--ink-700);
 }
 
-/* ── 考试中：开始 — 进度条 — 结束 ── */
+.bc-focus-remain {
+    font-size: clamp(17px, 2vw, 26px);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: .04em;
+    color: var(--brand-600);
+}
+
+/* ── 考试中：科目名 + 起止 — 细进度条 — 已考 / 还剩 ── */
 .bc-progress {
-    display: flex;
-    align-items: center;
-    gap: clamp(12px, 2vw, 22px);
-    width: min(780px, 92%);
+    display: grid;
+    gap: clamp(10px, 1.4vh, 16px);
+    width: min(780px, 90%);
     animation: bc-fade-in .4s var(--ease);
 }
 
+.bc-progress-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.bc-progress-name {
+    font-size: clamp(28px, 3.6vw, 52px);
+    font-weight: 800;
+    letter-spacing: -.01em;
+    color: var(--ink-900);
+}
+
 .bc-progress-time {
-    font-size: clamp(20px, 2.8vw, 32px);
+    font-size: clamp(16px, 1.9vw, 25px);
     font-variant-numeric: tabular-nums;
+    letter-spacing: .05em;
     color: var(--ink-700);
     transition: color .4s ease;
 }
 
 .bc-progress-track {
-    flex: 1;
-    height: 10px;
+    display: block;
+    height: 3px;
     border-radius: 999px;
     background: var(--line);
     overflow: hidden;
@@ -204,22 +288,37 @@
     transition: transform 1s linear, background .4s ease;
 }
 
-.bc-progress.is-warn .bc-progress-fill { background: var(--danger); }
-.bc-progress.is-warn .bc-progress-time { color: var(--danger); }
+.bc-progress-foot {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    font-size: clamp(13px, 1.3vw, 17px);
+    letter-spacing: .06em;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+    transition: color .4s ease;
+}
 
-/* ── 空闲/跨天 ── */
+.bc-progress.is-warn .bc-progress-fill { background: var(--danger); }
+.bc-progress.is-warn .bc-progress-time,
+.bc-progress.is-warn .bc-progress-foot { color: var(--danger); }
+
+/* ── 空闲 / 跨天 ── */
 .bc-idle-hint {
     margin: 0;
-    font-size: clamp(16px, 2vw, 22px);
+    font-size: clamp(18px, 2.1vw, 28px);
+    letter-spacing: .06em;
+    font-variant-numeric: tabular-nums;
     color: var(--ink-700);
 }
 
-/* ── 语录 ── */
+/* ── 语录：底部一行小字 ── */
 .bc-quote {
     margin: 0;
-    font-size: clamp(13px, 1.5vw, 17px);
-    letter-spacing: .04em;
-    color: var(--muted);
+    font-size: clamp(12px, 1.25vw, 16px);
+    letter-spacing: .16em;
+    text-indent: .16em;
+    color: var(--faint);
 }
 
 @keyframes bc-fade-in {

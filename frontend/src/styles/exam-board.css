@@ -138,16 +138,25 @@
 .exam-board-wrapper .exam-heading {
     display: flex;
     align-items: baseline;
-    gap: 16px;
-    font-size: 1.6rem;
-    color: var(--exam-heading-text);
+    gap: 10px;
+    /* time.is 风格：顶部只留一行小字标签（不再用大标题 + 药丸） */
+    font-size: clamp(12px, 1.05vw, 16px);
+    letter-spacing: .2em;
+    color: var(--muted);
 }
 
 .exam-board-wrapper .exam-heading #exam-batch {
-    padding: 2px 10px;
-    border-radius: 999px;
-    background: var(--exam-batch-bg);
-    font-size: 1.1rem;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+    font-size: inherit;
+    color: var(--muted);
+}
+
+.exam-board-wrapper .exam-heading #exam-batch::before {
+    content: "·";
+    margin-right: 10px;
+    color: var(--faint);
 }
 
 .exam-board-wrapper .row1 {
