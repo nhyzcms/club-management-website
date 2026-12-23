@@ -651,10 +651,12 @@ class PortalView(APIView):
                     from . import queue as queue_mod
                     from . import queue_report
 
-                    # 跨周后补发上一周周报（幂等；失败不影响首屏）。
-                    queue_report.finalize_finished_weeks(season, today=today)
+                    # 读时兜底补水 + 惰性每周任务（过了周日 23:00 还没跑过 → 冻结快照 + 补发周报）。
                     if season.status == SongSeason.STATUS_ACTIVE:
                         queue_mod.refill(season)
+                        queue_report.maybe_run_weekly(season)
+                    else:
+                        queue_report.finalize_finished_weeks(season, today=today)
                     payload["queue"] = [
                         _queue_public_payload(item)
                         for item in queue_mod.queued_items(season)

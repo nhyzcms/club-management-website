@@ -8,10 +8,12 @@
 - 每个学期每个 ISO 周只发一次：``SongWeekReport.sent_at`` 是幂等标记；
 - 发送渠道走 ``messaging`` 权限投递（``events.manage_songrequest`` 持有者）。
 
-触发点（三条都幂等，互为兜底）：
-1. 管理页 / 首屏惰性触发（``finalize_finished_weeks``）；
-2. 管理命令 ``songrequest_weekly``（周日 23:00 的定时任务，见同文件说明）；
-3. 管理员打开周报接口时。
+触发点（都幂等，互为兜底）：
+1. **惰性每周任务** ``maybe_run_weekly``：页面读取时检查「最近一次周日 23:00 之后
+   还没跑过」→ 补跑一次（补水 → 冻结导出快照 → 补发周报）。不需要 cron / 计时器，
+   进程重启或错过时间点都会在下次访问时自动补上；
+2. 管理命令 ``songrequest_weekly``（手动跑 / 备用）；
+3. 管理员打开周报接口时（``finalize_finished_weeks``）。
 """
 from __future__ import annotations
 
@@ -24,7 +26,7 @@ from django.utils import timezone
 from messaging.services import notify_perm
 
 from . import services
-from .models import SongQueueItem, SongWeekReport
+from .models import SongQueueExport, SongQueueItem, SongWeekReport
 from .timeutils import SONG_TZ, song_today
 
 
@@ -186,6 +188,40 @@ def finalize_finished_weeks(season, *, today=None) -> list[dict]:
         if report is not None:
             sent.append(report)
     return sent
+
+
+def last_sunday_23(now: datetime | None = None) -> datetime:
+    """最近一次「周日 23:00（Asia/Shanghai）」的时刻（<= now）。"""
+    now = now or timezone.now()
+    local = timezone.localtime(now, SONG_TZ)
+    days_since_sunday = (local.weekday() + 1) % 7  # 周一=1 … 周日=0
+    sunday = local.date() - timedelta(days=days_since_sunday)
+    due = timezone.make_aware(datetime.combine(sunday, time(23, 0)), SONG_TZ)
+    if due > now:
+        due -= timedelta(days=7)
+    return due
+
+
+def maybe_run_weekly(season, *, now: datetime | None = None) -> bool:
+    """惰性每周任务：最近一次周日 23:00 之后还没跑过 → 跑一次。
+
+    幂等：用「自动导出快照」（exported_by IS NULL 且 exported_at >= 最近周日 23:00）
+    作为已跑标记；多 worker 同时跑也无害（补水 / 周报本身幂等，快照多一条取最新）。
+    返回 True 表示本次真的跑了。
+    """
+    if season is None:
+        return False
+    due = last_sunday_23(now)
+    if SongQueueExport.objects.filter(
+        season=season, exported_by__isnull=True, exported_at__gte=due,
+    ).exists():
+        return False
+    from . import queue as queue_mod
+
+    queue_mod.refill(season)
+    queue_mod.export_snapshot(season, actor=None)
+    finalize_finished_weeks(season)
+    return True
 
 
 def latest_report(season) -> dict | None:

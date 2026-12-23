@@ -136,7 +136,10 @@ class AdminQueueView(APIView):
         if season is None:
             return Response({"season": None, "queue": [], "recent": []})
         if _season_writable(season):
-            queue.refill(season)  # 读时兜底补水（幂等）
+            try:
+                queue_report.maybe_run_weekly(season)  # 惰性每周任务 + 兜底补水
+            except Exception:  # noqa: BLE001 —— 读接口不因后台任务失败
+                queue.refill(season)
         season.refresh_from_db(fields=["last_queued_grade_id", "queue_target_size"])
         return Response(_queue_state(season))
 
@@ -288,7 +291,7 @@ class AdminQueueReportView(APIView):
             return Response({"season": None, "report": None, "weeks": []})
         if _season_writable(season):
             try:
-                queue_report.finalize_finished_weeks(season)
+                queue_report.maybe_run_weekly(season)
             except Exception:  # noqa: BLE001 —— 周报补发失败不拦读取
                 pass
         iso_year = request.query_params.get("iso_year")
@@ -331,7 +334,10 @@ class BroadcastQueueView(APIView):
         if season is None:
             return Response({"season": None, "queue": [], "played_today": [], "recent_invalid": []})
         if _season_writable(season):
-            queue.refill(season)
+            try:
+                queue_report.maybe_run_weekly(season)
+            except Exception:  # noqa: BLE001
+                queue.refill(season)
         today = song_today()
         played_today = _played_today(season, today)
         last_played = (

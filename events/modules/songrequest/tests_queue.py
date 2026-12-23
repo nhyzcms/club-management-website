@@ -7,10 +7,11 @@ from __future__ import annotations
 
 from django.test import TestCase
 
-from . import lifecycle, queue
+from . import lifecycle, queue, queue_report
 from .models import (
     SongClass,
     SongGrade,
+    SongQueueExport,
     SongQueueItem,
     SongSeason,
     SongSubmission,
@@ -442,3 +443,55 @@ class WeeklyCommandTests(QueueTestBase):
 
         self.assertTrue(SongQueueExport.objects.filter(season=self.season).exists())
         self.assertIn("refilled", out.getvalue())
+
+
+class LazyWeeklyTests(QueueTestBase):
+    def test_last_sunday_23(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo("Asia/Shanghai")
+        # 2026-12-27 是周日
+        self.assertEqual(
+            queue_report.last_sunday_23(datetime(2026, 12, 27, 22, 0, tzinfo=tz)),
+            datetime(2026, 12, 20, 23, 0, tzinfo=tz),
+        )
+        self.assertEqual(
+            queue_report.last_sunday_23(datetime(2026, 12, 27, 23, 30, tzinfo=tz)),
+            datetime(2026, 12, 27, 23, 0, tzinfo=tz),
+        )
+        self.assertEqual(
+            queue_report.last_sunday_23(datetime(2026, 12, 28, 10, 0, tzinfo=tz)),
+            datetime(2026, 12, 27, 23, 0, tzinfo=tz),
+        )
+
+    def test_maybe_run_weekly_runs_once_per_week(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        for grade in self.grades:
+            self.seed(grade, grade.classes.get(name="1班"), 1, tag="lz")
+        self.set_target(3)
+        now = timezone.now()
+        self.assertTrue(queue_report.maybe_run_weekly(self.season, now=now))
+        self.assertEqual(queue.queued_count(self.season), 3)
+        self.assertTrue(
+            SongQueueExport.objects.filter(season=self.season, exported_by__isnull=True).exists()
+        )
+        self.assertFalse(queue_report.maybe_run_weekly(self.season, now=now))
+        # 下一周同一时间 → 再跑一次
+        self.assertTrue(queue_report.maybe_run_weekly(self.season, now=now + timedelta(days=7)))
+
+    def test_admin_queue_read_triggers_weekly_snapshot(self):
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(user=self.teacher)
+        for grade in self.grades:
+            self.seed(grade, grade.classes.get(name="1班"), 1, tag="lz2")
+        resp = client.get("/events/song/admin/queue/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(
+            SongQueueExport.objects.filter(season=self.season, exported_by__isnull=True).exists()
+        )
