@@ -440,6 +440,11 @@ def update_student_profile(
             },
         },
     )
+    if class_changed:
+        # 新队列模型：同年级改班 → 改待播条目班级；跨年级 → 原位置同年级补位。
+        from . import queue as queue_mod
+
+        queue_mod.on_student_class_changed(student, actor=actor)
     lifecycle.notify_correction_user(
         student.user,
         title="点歌资料已更正",

@@ -195,12 +195,12 @@ class WeekReportNoiseTests(SongFixture):
 class PlaylistGuardTests(SongFixture):
     def test_playlist_returns_empty_on_scheduler_error(self):
         with mock.patch(
-            "events.modules.songrequest.views.draw_mod.ensure_week",
+            "events.modules.songrequest.queue.queued_items",
             side_effect=RuntimeError("boom"),
         ):
             resp = APIClient().get("/events/song/playlist/")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.data, {"week": [], "today": []})
+        self.assertEqual(resp.data, {"week": [], "today": [], "queue": []})
 
 
 class DayGuardRegressionTests(SongFixture):

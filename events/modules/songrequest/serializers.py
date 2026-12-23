@@ -166,6 +166,8 @@ class SeasonInput(serializers.Serializer):
         choices=[choice[0] for choice in SongSeason.STATUS_CHOICES],
         required=False,
     )
+    #: 待播队列水位 K（默认 8）；不传则保持原值 / 默认值。
+    queue_target_size = serializers.IntegerField(min_value=1, max_value=30, required=False)
 
     def validate(self, attrs):
         if attrs["end_date"] < attrs["start_date"]:

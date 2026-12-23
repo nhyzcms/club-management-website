@@ -654,6 +654,33 @@ class SongQueueExport(models.Model):
         return f"{self.season.name} · {self.exported_at:%Y-%m-%d %H:%M}"
 
 
+class SongWeekReport(models.Model):
+    """队列模型的周报发送记录：每学期每 ISO 周至多一条（幂等标记）。"""
+
+    season = models.ForeignKey(
+        SongSeason, verbose_name="学期", on_delete=models.CASCADE, related_name="week_reports",
+    )
+    iso_year = models.PositiveSmallIntegerField("ISO 年")
+    iso_week = models.PositiveSmallIntegerField("ISO 周")
+    sent_at = models.DateTimeField("发送时间", null=True, blank=True)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌周报记录"
+        verbose_name_plural = "跑操点歌周报记录"
+        ordering = ["-iso_year", "-iso_week"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["season", "iso_year", "iso_week"],
+                name="songrequest_unique_week_report",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.season.name} · {self.iso_year}-W{self.iso_week:02d}"
+
+
 class SongAIConfig(models.Model):
     """AI 连接配置：全局单例（连接参数跨学期复用）。
 

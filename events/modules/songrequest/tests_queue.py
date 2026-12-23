@@ -302,3 +302,143 @@ class ExportSnapshotTests(QueueTestBase):
         head = queue.queued_items(self.season).first()
         queue.mark_played(head.pk, self.broadcaster)
         self.assertFalse(queue.export_changed(self.season))
+
+
+class QueueApiTests(QueueTestBase):
+    def setUp(self):
+        super().setUp()
+        from rest_framework.test import APIClient
+
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.teacher)
+        for grade in self.grades:
+            self.seed(grade, grade.classes.get(name="1班"), 2, tag="api")
+        self.set_target(3)
+
+    def test_admin_queue_refills_on_read(self):
+        resp = self.client.get("/events/song/admin/queue/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["queued_count"], 3)
+        self.assertEqual(len(resp.data["queue"]), 3)
+        self.assertEqual(resp.data["target_size"], 3)
+
+    def test_admin_refill_and_enqueue(self):
+        resp = self.client.post("/events/song/admin/queue/refill/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["queued_count"], 3)
+        resp = self.client.post("/events/song/admin/queue/enqueue/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["queued_count"], 4)
+
+    def test_admin_queue_requires_permission(self):
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(user=self.student_user)
+        resp = client.get("/events/song/admin/queue/")
+        self.assertEqual(resp.status_code, 403)
+
+    def test_admin_redraw_and_undo(self):
+        self.client.post("/events/song/admin/queue/refill/")
+        item = queue.queued_items(self.season).first()
+        resp = self.client.post(f"/events/song/admin/queue/{item.pk}/redraw/")
+        self.assertEqual(resp.status_code, 200)
+        replacement = queue.queued_items(self.season).first()
+        self.assertEqual(replacement.position, item.position)
+        self.assertEqual(replacement.replaces_id, item.pk)
+        payload = next(row for row in resp.data["queue"] if row["id"] == replacement.pk)
+        self.assertTrue(payload["can_undo_redraw"])
+        resp = self.client.post(f"/events/song/admin/queue/{replacement.pk}/undo-redraw/")
+        self.assertEqual(resp.status_code, 200)
+        item.refresh_from_db()
+        self.assertEqual(item.status, SongQueueItem.STATUS_QUEUED)
+
+    def test_broadcast_played_and_undo(self):
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(user=self.broadcaster)
+        resp = client.get("/events/song/broadcast/queue/")
+        self.assertEqual(resp.status_code, 200)
+        head = resp.data["queue"][0]
+        resp = client.post(f"/events/song/broadcast/queue/{head['id']}/played/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["queued_count"], 3)
+        resp = client.get("/events/song/broadcast/queue/")
+        played_today = resp.data["played_today"]
+        self.assertEqual(len(played_today), 1)
+        self.assertTrue(played_today[0]["can_undo_played"])
+        resp = client.post(f"/events/song/broadcast/queue/{head['id']}/undo/played/")
+        self.assertEqual(resp.status_code, 200)
+
+    def test_broadcast_invalid_then_undo(self):
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(user=self.broadcaster)
+        client.get("/events/song/broadcast/queue/")
+        head = queue.queued_items(self.season).first()
+        resp = client.post(f"/events/song/broadcast/queue/{head.pk}/invalid/")
+        self.assertEqual(resp.status_code, 200)
+        head.refresh_from_db()
+        self.assertEqual(head.status, SongQueueItem.STATUS_INVALID)
+        self.assertTrue(head.replacements.filter(status=SongQueueItem.STATUS_QUEUED).exists())
+        resp = client.post(f"/events/song/broadcast/queue/{head.pk}/undo/invalid/")
+        self.assertEqual(resp.status_code, 200)
+        head.refresh_from_db()
+        self.assertEqual(head.status, SongQueueItem.STATUS_QUEUED)
+
+    def test_export_creates_snapshot(self):
+        resp = self.client.get("/events/song/admin/queue/export.xlsx")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("spreadsheetml", resp["Content-Type"])
+        self.assertFalse(queue.export_changed(self.season))
+
+    def test_report_after_playing_last_week(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        self.client.post("/events/song/admin/queue/refill/")
+        head = queue.queued_items(self.season).first()
+        queue.mark_played(head.pk, self.broadcaster)
+        SongQueueItem.objects.filter(pk=head.pk).update(
+            played_at=timezone.now() - timedelta(days=7),
+        )
+        resp = self.client.get("/events/song/admin/queue/report/")
+        self.assertEqual(resp.status_code, 200)
+        report = resp.data["report"]
+        self.assertIsNotNone(report)
+        self.assertEqual(report["counts"]["played"], 1)
+        self.assertIsNotNone(report["reported_at"])
+
+    def test_student_withdraw_replaces_in_queue(self):
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        self.client.post("/events/song/admin/queue/refill/")
+        item = queue.queued_items(self.season).first()
+        client.force_authenticate(user=item.submission.student.user)
+        resp = client.post(f"/events/song/submissions/{item.submission_id}/withdraw/")
+        self.assertEqual(resp.status_code, 200)
+        item.refresh_from_db()
+        self.assertEqual(item.status, SongQueueItem.STATUS_WITHDRAWN)
+        self.assertTrue(item.replacements.filter(status=SongQueueItem.STATUS_QUEUED).exists())
+
+
+class WeeklyCommandTests(QueueTestBase):
+    def test_weekly_command_refills_and_snapshots(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        for grade in self.grades:
+            self.seed(grade, grade.classes.get(name="1班"), 1, tag="wk")
+        self.set_target(4)
+        out = StringIO()
+        call_command("songrequest_weekly", stdout=out)
+        self.assertEqual(queue.queued_count(self.season), 4)
+        from .models import SongQueueExport
+
+        self.assertTrue(SongQueueExport.objects.filter(season=self.season).exists())
+        self.assertIn("refilled", out.getvalue())

@@ -275,6 +275,11 @@ def withdraw_submission(submission: SongSubmission, user) -> SongSubmission:
         )
         draw_pk = None
         if was_scheduled:
+            # 新队列模型：投稿在待播队列里 → 条目 withdrawn + 同位置原位补位。
+            from .queue import on_submission_withdrawn
+
+            if on_submission_withdrawn(submission, user) is not None:
+                return submission
             draw = (
                 SongDraw.objects.select_for_update()
                 .filter(submission=submission)

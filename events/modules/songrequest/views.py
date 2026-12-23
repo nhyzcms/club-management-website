@@ -558,6 +558,30 @@ def _rule_payload(season) -> dict | None:
     return rule_summary(rule)
 
 
+def _queue_public_payload(item) -> dict:
+    """队列条目的公开形态（学生页 / 公开歌单：不含学生姓名）。"""
+    sub = item.submission
+    data = {
+        "id": item.pk,
+        "position": item.position,
+        "grade": item.grade.label,
+        "class_name": item.klass.name if item.klass_id else "",
+        "status": item.status,
+        "status_label": item.get_status_display(),  # type: ignore[attr-defined]
+        "song": None,
+    }
+    if sub is not None:
+        data["song"] = {
+            "id": sub.pk,
+            "title": sub.title,
+            "artist": sub.artist,
+            "platform": sub.platform,
+            "platform_label": sub.get_platform_display(),  # type: ignore[attr-defined]
+            "url": sub.url,
+        }
+    return data
+
+
 class PortalView(APIView):
     """学生点歌台首屏：学期 / 我的档案 / 剩余次数 / 规则 / 歌单。"""
 
@@ -609,6 +633,7 @@ class PortalView(APIView):
             "grades": [] if suspended else _grades_payload(season),
             "rule": None if suspended else _rule_payload(season),
             "me": None,
+            "queue": [],
             "week": [],
             "today": [],
         }
@@ -623,22 +648,17 @@ class PortalView(APIView):
                     pass
             try:
                 if season.start_date <= today <= season.end_date:
-                    week = draw_mod.ensure_week(season, today)
-                    # 跨周后补发上一周入选名单（幂等；失败不影响首屏）。
-                    report_mod.finalize_finished_weeks(season, today=today)
-                    if season.is_running_on(today):
-                        draw_mod.ensure_day(season, today)
-                    payload["week"] = [
-                        _draw_payload(row, public=True)
-                        for row in SongDraw.objects.filter(week=week)
-                        .select_related("grade", "klass", "submission", "week")
-                        .order_by("slot_index")
-                    ]
-                    payload["today"] = [
-                        _draw_payload(row, public=True)
-                        for row in SongDraw.objects.filter(
-                            week__season=season, scheduled_date=today,
-                        ).select_related("grade", "klass", "submission", "week").order_by("slot_index")
+                    from . import queue as queue_mod
+                    from . import queue_report
+
+                    # 跨周后补发上一周周报（幂等；失败不影响首屏）。
+                    queue_report.finalize_finished_weeks(season, today=today)
+                    if season.status == SongSeason.STATUS_ACTIVE:
+                        queue_mod.refill(season)
+                    payload["queue"] = [
+                        _queue_public_payload(item)
+                        for item in queue_mod.queued_items(season)
+                        .select_related("grade", "klass", "submission__student")
                     ]
             except Exception:  # noqa: BLE001 —— 首屏不因抽取异常白屏
                 pass
@@ -789,35 +809,28 @@ class SubmissionActionView(APIView):
 
 
 class PlaylistView(APIView):
-    """公开歌单：只显示年级 / 班级 / 歌名，不显示学生姓名。"""
+    """公开歌单（待播队列）：只显示年级 / 班级 / 歌名，不显示学生姓名。"""
 
     permission_classes = [AllowAny]
 
     def get(self, request):
         season = _season()
         if season is None:
-            return Response({"week": [], "today": []})
+            return Response({"week": [], "today": [], "queue": []})
         today = song_today()
         if not (season.start_date <= today <= season.end_date):
-            return Response({"week": [], "today": []})
+            return Response({"week": [], "today": [], "queue": []})
         try:
-            week = draw_mod.ensure_week(season, today)
-            if season.is_running_on(today):
-                draw_mod.ensure_day(season, today)
-            week_rows = [
-                _draw_payload(row, public=True)
-                for row in SongDraw.objects.filter(week=week)
-                .select_related("grade", "klass", "submission", "week")
-                .order_by("slot_index")
-            ]
-            today_rows = [
-                _draw_payload(row, public=True)
-                for row in SongDraw.objects.filter(week__season=season, scheduled_date=today)
-                .select_related("grade", "klass", "submission", "week").order_by("slot_index")
+            from . import queue as queue_mod
+
+            rows = [
+                _queue_public_payload(item)
+                for item in queue_mod.queued_items(season)
+                .select_related("grade", "klass", "submission__student")
             ]
         except Exception:  # noqa: BLE001 —— 公开歌单不因抽取异常 500
-            return Response({"week": [], "today": []})
-        return Response({"week": week_rows, "today": today_rows})
+            return Response({"week": [], "today": [], "queue": []})
+        return Response({"week": [], "today": [], "queue": rows})
 
 
 class MetadataPreviewView(APIView):
@@ -935,6 +948,7 @@ class AdminConfigView(APIView):
         return {
             "season": _season_payload(season),
             "writable": bool(season and season.status != SongSeason.STATUS_ARCHIVED),
+            "queue_target_size": season.queue_target_size if season else 8,
             "announcement": _announcement_payload(announcement),
             "grades": _grades_payload(season, include_inactive=True),
             "rule": _rule_values(rule) if rule else None,
@@ -1136,6 +1150,7 @@ class AdminConfigView(APIView):
                     end_date=season_data["end_date"],
                     run_weekdays=season_data["run_weekdays"],
                     status=target_status,
+                    queue_target_size=season_data.get("queue_target_size", 8),
                     created_by=request.user,
                 )
             else:
@@ -1144,6 +1159,8 @@ class AdminConfigView(APIView):
                 season.end_date = season_data["end_date"]
                 season.run_weekdays = season_data["run_weekdays"]
                 season.status = target_status
+                if "queue_target_size" in season_data:
+                    season.queue_target_size = season_data["queue_target_size"]
                 if target_status != SongSeason.STATUS_ACTIVE:
                     season.suspended = False
                     season.suspend_reason = ""
@@ -1151,6 +1168,7 @@ class AdminConfigView(APIView):
                     season.suspended_by = None
                 season.save(update_fields=[
                     "name", "start_date", "end_date", "run_weekdays", "status",
+                    "queue_target_size",
                     "suspended", "suspend_reason", "suspended_at", "suspended_by",
                     "updated_at",
                 ])
@@ -1182,6 +1200,18 @@ class AdminConfigView(APIView):
             for affected in affected_draws:
                 draw_mod.populate_draw(affected, season)
                 reassigned_draws += 1
+
+            # 新队列模型：停用年级 / 班级后，队列里指向停用对象的条目也要换掉。
+            try:
+                from . import queue as queue_mod
+
+                queue_mod.on_structure_changed(
+                    season, actor=request.user,
+                    deactivated_grade_ids=deactivated_grade_ids,
+                    deactivated_class_ids=deactivated_class_ids,
+                )
+            except Exception:  # noqa: BLE001 —— 队列侧兜底不影响配置保存
+                pass
 
             rule_data = data.get("rule") or {}
             if is_new:
@@ -1475,6 +1505,13 @@ class AdminSeasonActionView(APIView):
             target_type="season", target_id=season.pk,
             detail=audit_detail or None,
         )
+        if action == "activate" and season.status == SongSeason.STATUS_ACTIVE:
+            try:
+                from . import queue as queue_mod
+
+                queue_mod.refill(season)
+            except Exception:  # noqa: BLE001 —— 补水失败不拦启用
+                pass
         payload = {"season": _season_payload(season)}
         if inheritance_result is not None:
             payload["inheritance"] = inheritance_result
@@ -1725,7 +1762,18 @@ class AdminStatsView(APIView):
         by_status = list(submissions.values("status").annotate(count=Count("id")).order_by())
         played = submissions.filter(status=SongSubmission.STATUS_PLAYED).count()
         classes = SongClass.objects.filter(grade__season=season, grade__active=True, active=True)
-        covered = classes.filter(draws__status=SongDraw.STATUS_PLAYED).distinct().count()
+        from .models import SongQueueItem
+
+        covered_ids = set(
+            SongQueueItem.objects.filter(
+                season=season, status=SongQueueItem.STATUS_PLAYED, klass_id__isnull=False,
+            ).values_list("klass_id", flat=True)
+        ) | set(
+            SongDraw.objects.filter(
+                week__season=season, status=SongDraw.STATUS_PLAYED, klass_id__isnull=False,
+            ).values_list("klass_id", flat=True)
+        )
+        covered = classes.filter(pk__in=covered_ids).count()
         return Response({
             "season": _season_payload(season),
             "submissions": submissions.count(),

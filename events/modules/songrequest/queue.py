@@ -28,7 +28,7 @@ from __future__ import annotations
 import random
 
 from django.db import transaction
-from django.db.models import Count, F, Max
+from django.db.models import Count, F, Max, Q
 from django.db.models.functions import Greatest
 from django.utils import timezone
 
@@ -581,6 +581,47 @@ def on_student_class_changed(student: SongStudent, *, actor) -> None:
                 target_type="queue", target_id=item.pk,
                 detail={"submission": sub.pk if sub else None},
             )
+
+
+def on_structure_changed(
+    season, *, actor, deactivated_grade_ids=None, deactivated_class_ids=None,
+) -> None:
+    """配置保存后：停用年级 / 班级 → 队列里指向它们的条目原位换掉。
+
+    只处理队列里已有的 queued 条目（没有则不动，不主动补水）。
+    """
+    grade_ids = set(deactivated_grade_ids or [])
+    class_ids = set(deactivated_class_ids or [])
+    if not grade_ids and not class_ids:
+        return
+    with transaction.atomic():
+        locked = SongSeason.objects.select_for_update().get(pk=season.pk)
+        items = list(
+            SongQueueItem.objects.select_for_update()
+            .select_related("submission", "grade")
+            .filter(season=locked, status=QUEUED)
+            .filter(Q(grade_id__in=grade_ids) | Q(klass_id__in=class_ids))
+        )
+        if not items:
+            return
+        now = timezone.now()
+        for item in items:
+            sub = item.submission
+            if sub is not None and sub.status == SongSubmission.STATUS_SCHEDULED:
+                sub.status = SongSubmission.STATUS_APPROVED
+                sub.save(update_fields=["status", "updated_at"])
+            item.status = REPLACED
+            item.decided_by = actor if getattr(actor, "pk", None) else None
+            item.decided_at = now
+            item.note = "年级 / 班级停用，原位补位"
+            item.save(update_fields=["status", "decided_by", "decided_at", "note", "updated_at"])
+            _in_place_refill_locked(locked, original=item, actor=actor)
+            lifecycle.audit(
+                locked, actor, "structure_change",
+                target_type="queue", target_id=item.pk,
+                detail={"submission": sub.pk if sub else None},
+            )
+        _refill_locked(locked)
 
 
 # --------------------------------------------------------------------------- #
