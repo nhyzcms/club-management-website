@@ -311,18 +311,15 @@ sudo docker exec club-app python manage.py enforce_validity --dry-run       # �
 sudo docker exec club-app python manage.py enforce_validity --skip-notices  # 只做降权 / 停用，不发提醒
 ```
 
-跑操点歌每周自动任务（补水到水位 K → 冻结待播歌单导出快照 → 补发已结束周周报；幂等，可随时手动跑）：
+跑操点歌每周任务（补水到水位 K → 冻结待播歌单导出快照 → 补发已结束周周报；幂等）：
+
+- **自动触发是惰性的**（`queue_report.maybe_run_weekly`，不需要 cron / 计时器）：过了最近一次**周日 23:00**（Asia/Shanghai）之后的第一次页面访问（点歌台首屏 / 管理端「待播队列」/ 广播台 / 周报接口）会检查「自动导出快照是否已在本周生成」——没有就跑一次，用 `exported_by IS NULL` 的快照作为已跑标记。进程重启、部署窗口或错过时间点都不会漏，下次访问自动补上。
+- 也可手动执行（备用 / 排查）：
 
 ```bash
 sudo docker exec club-app python manage.py songrequest_weekly                 # 执行一次
 sudo docker exec club-app python manage.py songrequest_weekly --dry-run       # 只报告会做什么
 sudo docker exec club-app python manage.py songrequest_weekly --skip-snapshot # 不冻结导出快照
-```
-
-生产机 root crontab 已挂每周日 23:00（Asia/Shanghai）自动执行，日志 `/opt/club/backups/songrequest_weekly.log`：
-
-```cron
-0 23 * * 0 /usr/bin/docker exec club-app python manage.py songrequest_weekly >> /opt/club/backups/songrequest_weekly.log 2>&1
 ```
 
 账号有效期说明群发（一次性运营动作：给全体启用用户发个性化站内私信 + 「收到新私信」通知；跳过发送者本人 / 已注销 / 停用账号，同一会话 `--dedupe-days` 天内重跑会跳过）：
