@@ -149,8 +149,9 @@ class InheritanceTests(InheritanceFixture):
         copied = list(SongSubmission.objects.filter(season=target).order_by("title"))
         self.assertEqual(len(copied), 2)
         by_title = {item.title: item for item in copied}
-        self.assertEqual(by_title["eligible-a"].status, SongSubmission.STATUS_APPROVED)
-        self.assertEqual(by_title["eligible-b"].status, SongSubmission.STATUS_APPROVED)
+        # 启用新学期后待播队列自动补水：继承来的两首直接入队（approved → scheduled）。
+        self.assertEqual(by_title["eligible-a"].status, SongSubmission.STATUS_SCHEDULED)
+        self.assertEqual(by_title["eligible-b"].status, SongSubmission.STATUS_SCHEDULED)
         self.assertEqual(by_title["eligible-a"].created_at, old_created_at)
         self.assertEqual(by_title["eligible-a"].title_norm, normalize_title("eligible-a"))
         self.assertEqual(by_title["eligible-a"].artist_norm, normalize_artist("测试歌手"))

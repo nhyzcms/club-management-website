@@ -4,7 +4,7 @@
 """
 from django.urls import path
 
-from . import views
+from . import queue_views, views
 
 urlpatterns = [
     # —— 公开 / 学生 ——
@@ -130,4 +130,47 @@ urlpatterns = [
     ),
     path("broadcast/stop/", views.BroadcastStopView.as_view(), name="song-broadcast-stop"),
     path("broadcast/resume/", views.BroadcastResumeView.as_view(), name="song-broadcast-resume"),
+    # —— 待播队列（新模型：水位 K + 年级轮转 + 原位补位） ——
+    path("admin/queue/", queue_views.AdminQueueView.as_view(), name="song-admin-queue"),
+    path(
+        "admin/queue/refill/",
+        queue_views.AdminQueueRefillView.as_view(),
+        name="song-admin-queue-refill",
+    ),
+    path(
+        "admin/queue/enqueue/",
+        queue_views.AdminQueueEnqueueView.as_view(),
+        name="song-admin-queue-enqueue",
+    ),
+    path(
+        "admin/queue/<int:item_id>/redraw/",
+        queue_views.AdminQueueRedrawView.as_view(),
+        name="song-admin-queue-redraw",
+    ),
+    path(
+        "admin/queue/<int:item_id>/undo-redraw/",
+        queue_views.AdminQueueRedrawUndoView.as_view(),
+        name="song-admin-queue-redraw-undo",
+    ),
+    path(
+        "admin/queue/export.xlsx",
+        queue_views.AdminQueueExportView.as_view(),
+        name="song-admin-queue-export",
+    ),
+    path(
+        "admin/queue/report/",
+        queue_views.AdminQueueReportView.as_view(),
+        name="song-admin-queue-report",
+    ),
+    path("broadcast/queue/", queue_views.BroadcastQueueView.as_view(), name="song-broadcast-queue"),
+    path(
+        "broadcast/queue/<int:item_id>/<str:action>/",
+        queue_views.BroadcastQueueActionView.as_view(),
+        name="song-broadcast-queue-action",
+    ),
+    path(
+        "broadcast/queue/<int:item_id>/undo/<str:action>/",
+        queue_views.BroadcastQueueUndoView.as_view(),
+        name="song-broadcast-queue-undo",
+    ),
 ]

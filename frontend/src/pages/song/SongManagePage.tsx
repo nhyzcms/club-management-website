@@ -7,12 +7,13 @@ import {
   songApi,
   songDownload,
   type SongConfig,
-  type SongDraw,
   type SongInheritancePreview,
+  type SongQueueItem,
+  type SongQueueReport,
+  type SongQueueState,
   type SongSeasonSummary,
   type SongStats,
   type SongSubmission,
-  type SongWeekReport,
 } from "../../api/song";
 import ConfirmModal from "../../components/ConfirmModal";
 import AITab from "../../components/song/admin/AITab";
@@ -27,7 +28,7 @@ type TabKey =
   | "ai"
   | "review"
   | "pool"
-  | "week"
+  | "queue"
   | "report"
   | "submissions"
   | "students"
@@ -39,7 +40,7 @@ const TABS: { key: TabKey; label: string }[] = [
   { key: "ai", label: "AI 审核" },
   { key: "review", label: "审核队列" },
   { key: "pool", label: "待播池" },
-  { key: "week", label: "本周排期" },
+  { key: "queue", label: "待播队列" },
   { key: "report", label: "周报" },
   { key: "submissions", label: "投稿检索" },
   { key: "students", label: "学生名单" },
@@ -99,6 +100,7 @@ interface SeasonDraft {
   end_date: string;
   run_weekdays: number[];
   status: string;
+  queue_target_size: number;
 }
 
 const EMPTY_SEASON: SeasonDraft = {
@@ -108,6 +110,7 @@ const EMPTY_SEASON: SeasonDraft = {
   end_date: "",
   run_weekdays: [1, 2, 3, 4, 5],
   status: "draft",
+  queue_target_size: 8,
 };
 
 const EMPTY_RULE = {
@@ -131,10 +134,9 @@ function csvCell(value: string | number | null | undefined): string {
 }
 
 /** 周报导出：带 BOM，Excel 直接打开不乱码。 */
-function downloadReportCsv(report: SongWeekReport): void {
-  const header = ["周次", "年级", "班级", "学生", "歌名", "演唱者", "平台", "链接", "状态", "排期日期"];
-  // 入选名单只导出真的抽到歌的条目；空缺 / 无候选留在管理页表格里做审计。
-  const rows = report.rows.filter((row) => row.title).map((row) => [
+function downloadReportCsv(report: SongQueueReport): void {
+  const header = ["周次", "年级", "班级", "学生", "歌名", "演唱者", "平台", "链接", "播放时间"];
+  const rows = report.rows.map((row) => [
     report.week.label,
     row.grade,
     row.class_name,
@@ -143,14 +145,13 @@ function downloadReportCsv(report: SongWeekReport): void {
     row.artist,
     row.platform_label,
     row.url,
-    row.status_label,
-    row.scheduled_date || "",
+    row.played_at ? new Date(row.played_at).toLocaleString("zh-CN") : "",
   ]);
   const body = [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
   const blob = new Blob([`\ufeff${body}`], { type: "text/csv;charset=utf-8" });
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
-  link.download = `跑操点歌-${report.week.label}-入选名单.csv`;
+  link.download = `跑操点歌-${report.week.label}-周报.csv`;
   link.click();
   URL.revokeObjectURL(link.href);
 }
@@ -174,18 +175,12 @@ export default function SongManagePage() {
   >([]);
   const [reviewWritable, setReviewWritable] = useState(true);
   const [pool, setPool] = useState<SongSubmission[]>([]);
-  const [week, setWeek] = useState<{ draws: SongDraw[]; carry: SongDraw[] }>({ draws: [], carry: [] });
-  const [weekInfo, setWeekInfo] = useState<
-    { iso_year: number; iso_week: number; grade_order: number[] } | null
-  >(null);
+  const [queueState, setQueueState] = useState<SongQueueState | null>(null);
   const [stats, setStats] = useState<SongStats | null>(null);
-  const [report, setReport] = useState<SongWeekReport | null>(null);
+  const [report, setReport] = useState<SongQueueReport | null>(null);
   const [reportWeeks, setReportWeeks] = useState<
     { iso_year: number; iso_week: number; label: string; reported: boolean }[]
   >([]);
-  const weekGradeLabels = (weekInfo?.grade_order || [])
-    .map((id) => config?.grades.find((grade) => grade.id === id)?.label || "")
-    .filter(Boolean);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -355,6 +350,7 @@ export default function SongManagePage() {
         id: data.season.id, name: data.season.name, start_date: data.season.start_date,
         end_date: data.season.end_date, run_weekdays: data.season.run_weekdays,
         status: data.season.status,
+        queue_target_size: data.queue_target_size ?? 8,
       });
     } else {
       setSeason(EMPTY_SEASON);
@@ -458,14 +454,12 @@ export default function SongManagePage() {
       } else if (key === "pool") {
         const data = await songApi.pool(sid);
         setPool(data.results);
-      } else if (key === "week") {
-        const data = await songApi.week(sid);
-        setWeek({ draws: data.draws, carry: data.carry });
-        setWeekInfo(data.week);
+      } else if (key === "queue") {
+        setQueueState(await songApi.queue(sid));
       } else if (key === "stats") {
         setStats(await songApi.stats(sid));
       } else if (key === "report") {
-        const data = await songApi.weekReport(sid);
+        const data = await songApi.queueReport(sid);
         setReport(data.report);
         setReportWeeks(data.weeks);
       }
@@ -484,7 +478,7 @@ export default function SongManagePage() {
     setLoading(true);
     setError("");
     try {
-      const data = await songApi.weekReport(seasonId, isoYear, isoWeek);
+      const data = await songApi.queueReport(seasonId, isoYear, isoWeek);
       setReport(data.report);
       setReportWeeks(data.weeks);
     } catch (err) {
@@ -580,6 +574,7 @@ export default function SongManagePage() {
           end_date: season.end_date,
           run_weekdays: season.run_weekdays,
           status: season.status,
+          queue_target_size: season.queue_target_size,
         },
         grades: activePayload,
         rule: {
@@ -815,15 +810,14 @@ export default function SongManagePage() {
     }
   }
 
-  async function undoRedraw(id: number) {
-    if (!window.confirm("撤销重抽？新曲会回到待播池，原班 / 原曲恢复。")) return;
+  async function undoQueueRedraw(itemId: number) {
+    if (!window.confirm("撤销重抽？新曲会回到待播池，原曲恢复待播。")) return;
     setLoading(true);
     setError("");
     setNotice("");
     try {
-      await songApi.undoRedraw(id);
+      setQueueState(await songApi.queueUndoRedraw(itemId));
       setNotice("已撤销重抽。");
-      await loadTab("week", seasonId);
     } catch (err) {
       setError(errMessage(err));
     } finally {
@@ -831,13 +825,13 @@ export default function SongManagePage() {
     }
   }
 
-  async function redraw(id: number) {
-    if (!window.confirm("确认重抽这一条？原曲会回到待播池。")) return;
+  async function redrawQueueItem(itemId: number) {
+    if (!window.confirm("确认重抽这一条？原曲会回到待播池，同位置同年级另抽一首。")) return;
     setLoading(true);
     setError("");
     try {
-      await songApi.redraw(id);
-      await loadTab("week", seasonId);
+      setQueueState(await songApi.queueRedraw(itemId));
+      setNotice("已重抽。");
     } catch (err) {
       setError(errMessage(err));
     } finally {
@@ -845,30 +839,13 @@ export default function SongManagePage() {
     }
   }
 
-  async function exportSchedule() {
-    setError("");
-    try {
-      const url = songApi.exportScheduleUrl({
-        season: seasonId,
-        iso_year: weekInfo?.iso_year,
-        iso_week: weekInfo?.iso_week,
-      });
-      const suffix = weekInfo ? `${weekInfo.iso_year}-W${String(weekInfo.iso_week).padStart(2, "0")}` : "latest";
-      await songDownload(url, `跑操点歌-排期-${suffix}.xlsx`);
-      setNotice("排期 Excel 已开始下载。");
-    } catch (err) {
-      setError(errMessage(err));
-    }
-  }
-
-  async function generateNextWeek() {
-    if (!window.confirm("确认提前生成下周排期？生成后下周每天的排期就固定，不再随机；本周还有跑操日时不能生成。")) return;
+  async function refillQueue() {
     setLoading(true);
     setError("");
     try {
-      const result = await songApi.generateNextWeek({ season: seasonId });
-      setNotice(`已生成下周排期 ${result.iso_year}-W${String(result.iso_week).padStart(2, "0")}：共 ${result.count} 首。`);
-      await loadTab("week", seasonId);
+      const data = await songApi.queueRefill(seasonId);
+      setQueueState(data);
+      setNotice(`已补到水位：当前 ${data.queued_count} / ${data.target_size} 首。`);
     } catch (err) {
       setError(errMessage(err));
     } finally {
@@ -876,14 +853,26 @@ export default function SongManagePage() {
     }
   }
 
-  async function exportNextWeek() {
+  async function enqueueOne() {
+    setLoading(true);
     setError("");
     try {
-      await songDownload(
-        songApi.exportNextWeekUrl({ season: seasonId }),
-        "跑操点歌-次周准备歌单.xlsx",
-      );
-      setNotice("次周准备歌单已开始下载（含导出时间与清单版本）。");
+      const data = await songApi.queueEnqueue(seasonId);
+      setQueueState(data);
+      setNotice("已追加一首到队尾。");
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function exportQueue() {
+    setError("");
+    try {
+      await songDownload(songApi.queueExportUrl(seasonId), "跑操点歌-待播歌单.xlsx");
+      setNotice("待播歌单已开始下载（并记录导出快照）。");
+      await loadTab("queue", seasonId);
     } catch (err) {
       setError(errMessage(err));
     }
@@ -1072,6 +1061,15 @@ export default function SongManagePage() {
                       <option value="active">进行中</option>
                       <option value="archived">已归档</option>
                     </select>
+                  </label>
+                  <label className="field">
+                    <span>待播水位 K（1~30）</span>
+                    <input className="input" type="number" min={1} max={30}
+                      value={season.queue_target_size}
+                      onChange={(e) => setSeason({
+                        ...season,
+                        queue_target_size: Math.max(1, Math.min(30, Number(e.target.value) || 8)),
+                      })} />
                   </label>
                 </div>
                 <div className="field">
@@ -1376,66 +1374,101 @@ export default function SongManagePage() {
             </div>
           )}
 
-          {tab === "week" && (
+          {tab === "queue" && (
             <div className="card card-pad">
               <div className="song-form-foot">
                 <h3>
-                  本周排期
-                  {weekInfo ? ` · ${weekInfo.iso_year}-W${String(weekInfo.iso_week).padStart(2, "0")}` : ""}
+                  待播队列
+                  {queueState ? ` · ${queueState.queued_count} / ${queueState.target_size} 首` : ""}
                 </h3>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <button className="btn btn-secondary btn-sm" type="button" onClick={exportSchedule}>
-                    导出排期 Excel
+                  <button className="btn btn-secondary btn-sm" type="button" disabled={loading || !writable}
+                    onClick={() => void refillQueue()}>
+                    补满到水位
                   </button>
-                  <button className="btn btn-secondary btn-sm" type="button" disabled={loading} onClick={generateNextWeek}>
-                    提前生成下周排期
+                  <button className="btn btn-secondary btn-sm" type="button" disabled={loading || !writable}
+                    onClick={() => void enqueueOne()}>
+                    手动再抽一首
                   </button>
-                  <button className="btn btn-secondary btn-sm" type="button" onClick={exportNextWeek}>
-                    导出次周准备歌单
+                  <button className="btn btn-secondary btn-sm" type="button" onClick={() => void exportQueue()}>
+                    导出待播歌单 Excel
                   </button>
                 </div>
               </div>
-              {weekGradeLabels.length > 0 && (
-                <p className="muted">本周年级顺序：{weekGradeLabels.join(" → ")}</p>
+              {queueState?.export_changed && (
+                <p className="song-alert song-alert-warn">
+                  导出后队列里还没播的部分已变化（补位 / 撤回 / 失效），请重新导出并补齐离线文件。
+                </p>
               )}
-              {week.draws.length === 0 && <p className="muted">本周还没有名额。</p>}
-              <div className="song-draw-list">
-                {week.draws.map((row) => (
-                  <div className="song-draw" key={row.id}>
-                    <div className="song-draw-when">
-                      <span>{row.grade}</span>
-                      <span className="muted">{row.class_name || "—"}</span>
+              {queueState && (
+                <p className="muted">
+                  上次入列年级：{queueState.last_queued_grade || "—"} · 待播池候选 {queueState.pool_count} 首
+                  {queueState.last_export_at
+                    ? ` · 上次导出 ${queueState.last_export_at.slice(0, 16).replace("T", " ")}`
+                    : " · 尚未导出"}
+                </p>
+              )}
+              {!queueState || queueState.queue.length === 0 ? (
+                <p className="muted">待播队列为空。点「补满到水位」从待播池抽歌。</p>
+              ) : (
+                <div className="song-draw-list">
+                  {queueState.queue.map((row) => (
+                    <div className="song-draw" key={row.id}>
+                      <div className="song-draw-when">
+                        <span>#{row.position}</span>
+                        <span>{row.grade}</span>
+                        <span className="muted">{row.class_name || "—"}</span>
+                      </div>
+                      <div className="song-draw-song">
+                        {row.song ? (
+                          <>
+                            <b>{row.song.title}</b>
+                            <span className="muted"> — {row.song.artist}</span>
+                            {row.song.student_name ? (
+                              <span className="muted"> · {row.song.student_name}</span>
+                            ) : null}
+                          </>
+                        ) : (
+                          <span className="muted">无歌曲</span>
+                        )}
+                        <span className="muted"> · {row.status_label}</span>
+                      </div>
+                      {canManage && writable && (
+                        <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
+                          onClick={() => void redrawQueueItem(row.id)}>重抽</button>
+                      )}
+                      {canManage && writable && row.can_undo_redraw && (
+                        <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
+                          onClick={() => void undoQueueRedraw(row.id)}>撤销重抽</button>
+                      )}
                     </div>
-                    <div className="song-draw-song">
-                      {row.song ? (
-                        <><b>{row.song.title}</b><span className="muted"> — {row.song.artist}</span></>
-                      ) : <span className="muted">无候选 / 未排期</span>}
-                      <span className="muted"> · {row.scheduled_date || "待排期"} · {row.status_label}</span>
-                    </div>
-                    {canManage && writable && row.status !== "played" && row.status !== "invalid" && (
-                      <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
-                        onClick={() => redraw(row.id)}>重抽</button>
-                    )}
-                    {canManage && writable && row.status !== "played" && row.undo_action === "redraw" && (
-                      <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
-                        onClick={() => void undoRedraw(row.id)}>撤销重抽</button>
-                    )}
-                  </div>
-                ))}
-              </div>
-              {week.carry.length > 0 && (
+                  ))}
+                </div>
+              )}
+              {queueState && queueState.recent.length > 0 && (
                 <>
-                  <h4>顺延件</h4>
+                  <h4>最近处理</h4>
                   <div className="song-draw-list">
-                    {week.carry.map((row) => (
-                      <div className="song-draw" key={row.id}>
+                    {queueState.recent.map((row) => (
+                      <div className="song-draw" key={`recent-${row.id}`}>
                         <div className="song-draw-when">
+                          <span>#{row.position}</span>
                           <span>{row.grade}</span>
                           <span className="muted">{row.class_name || "—"}</span>
                         </div>
                         <div className="song-draw-song">
-                          {row.song ? <><b>{row.song.title}</b><span className="muted"> — {row.song.artist}</span></> : <span className="muted">无候选</span>}
-                          <span className="muted"> · 原 {row.deferred_from || "—"}</span>
+                          {row.song ? (
+                            <>
+                              <b>{row.song.title}</b>
+                              <span className="muted"> — {row.song.artist}</span>
+                            </>
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                          <span className="muted">
+                            {" · "}{row.status_label}
+                            {row.note ? ` · ${row.note}` : ""}
+                          </span>
                         </div>
                       </div>
                     ))}
@@ -1448,7 +1481,7 @@ export default function SongManagePage() {
           {tab === "report" && canManage && (
             <div className="card card-pad">
               <div className="song-form-foot">
-                <h3>入选名单{report ? ` · ${report.week.label}` : ""}</h3>
+                <h3>周报{report ? ` · ${report.week.label}` : ""}</h3>
                 <div className="song-report-tools">
                   {reportWeeks.length > 0 && (
                     <select
@@ -1475,48 +1508,55 @@ export default function SongManagePage() {
               </div>
               {!report && (
                 <p className="muted">
-                  还没有已结束的周。周结束后会自动生成入选名单，并发站内通知给管理员。
+                  还没有已结束的周。周结束后会自动生成周报，并发站内通知给管理员。
                 </p>
               )}
               {report && (
                 <>
                   <p className="muted">
                     {report.week.start_date} — {report.week.end_date}
-                    {" · "}名额 {report.counts.slots}
-                    {" · "}入选 {report.counts.selected}
                     {" · "}已播放 {report.counts.played}
-                    {report.counts.deferred > 0 && ` · 顺延 ${report.counts.deferred}`}
                     {report.counts.invalid > 0 && ` · 失效 ${report.counts.invalid}`}
+                    {report.counts.withdrawn > 0 && ` · 撤回 ${report.counts.withdrawn}`}
+                    {report.counts.replaced > 0 && ` · 替换 ${report.counts.replaced}`}
                     {report.reported_at ? " · 通知已发送" : " · 通知待发送"}
                   </p>
-                  <div className="song-table-wrap">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th>年级</th><th>班级</th><th>学生</th><th>歌名</th>
-                          <th>演唱者</th><th>平台</th><th>状态</th><th>链接</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {report.rows.map((row) => (
-                          <tr key={row.draw_id}>
-                            <td>{row.grade}</td>
-                            <td>{row.class_name || "—"}</td>
-                            <td>{row.student_name || "—"}</td>
-                            <td>{row.title || "—"}</td>
-                            <td>{row.artist || "—"}</td>
-                            <td>{row.platform_label || "—"}</td>
-                            <td>{row.status_label}</td>
-                            <td>
-                              {row.url
-                                ? <a href={row.url} target="_blank" rel="noopener noreferrer">打开</a>
-                                : "—"}
-                            </td>
+                  {report.rows.length === 0 ? (
+                    <p className="muted">这一周没有播放记录。</p>
+                  ) : (
+                    <div className="song-table-wrap">
+                      <table className="table">
+                        <thead>
+                          <tr>
+                            <th>年级</th><th>班级</th><th>学生</th><th>歌名</th>
+                            <th>演唱者</th><th>平台</th><th>播放时间</th><th>链接</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody>
+                          {report.rows.map((row) => (
+                            <tr key={row.item_id}>
+                              <td>{row.grade}</td>
+                              <td>{row.class_name || "—"}</td>
+                              <td>{row.student_name || "—"}</td>
+                              <td>{row.title || "—"}</td>
+                              <td>{row.artist || "—"}</td>
+                              <td>{row.platform_label || "—"}</td>
+                              <td>
+                                {row.played_at
+                                  ? new Date(row.played_at).toLocaleString("zh-CN")
+                                  : "—"}
+                              </td>
+                              <td>
+                                {row.url
+                                  ? <a href={row.url} target="_blank" rel="noopener noreferrer">打开</a>
+                                  : "—"}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </>
               )}
             </div>

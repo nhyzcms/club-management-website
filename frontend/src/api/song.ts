@@ -143,6 +143,82 @@ export interface SongDraw {
   } | null;
 }
 
+/** 待播队列条目（新模型：水位 K + 年级轮转 + 原位补位）。 */
+export interface SongQueueItem {
+  id: number;
+  position: number;
+  grade: string;
+  class_name: string;
+  status: string;
+  status_label: string;
+  note: string;
+  replaces: number | null;
+  created_at: string | null;
+  played_at: string | null;
+  decided_at: string | null;
+  can_undo_redraw?: boolean;
+  can_undo_invalid?: boolean;
+  can_undo_played?: boolean;
+  song: {
+    id: number;
+    title: string;
+    artist: string;
+    platform: string;
+    platform_label: string;
+    url: string;
+    student_name?: string;
+  } | null;
+}
+
+export interface SongQueueState {
+  season: SongSeasonInfo | null;
+  target_size: number;
+  queued_count: number;
+  queue: SongQueueItem[];
+  recent: SongQueueItem[];
+  export_changed: boolean;
+  last_export_at: string | null;
+  last_queued_grade: string;
+  pool_count: number;
+}
+
+export interface SongBroadcastQueue {
+  season: SongSeasonInfo | null;
+  date: string;
+  running: boolean;
+  queue: SongQueueItem[];
+  played_today: SongQueueItem[];
+  recent_invalid: SongQueueItem[];
+  export_changed: boolean;
+}
+
+export interface SongQueueReportRow {
+  item_id: number;
+  position: number;
+  grade: string;
+  class_name: string;
+  student_name: string;
+  title: string;
+  artist: string;
+  platform: string;
+  platform_label: string;
+  url: string;
+  played_at: string | null;
+}
+
+export interface SongQueueReport {
+  week: { iso_year: number; iso_week: number; label: string; start_date: string; end_date: string };
+  rows: SongQueueReportRow[];
+  counts: { played: number; invalid: number; withdrawn: number; replaced: number };
+  reported_at: string | null;
+}
+
+export interface SongQueueReportResponse {
+  season: SongSeasonInfo | null;
+  report: SongQueueReport | null;
+  weeks: { iso_year: number; iso_week: number; label: string; reported: boolean }[];
+}
+
 export interface SongPortal {
   authenticated: boolean;
   /** 当前登录用户 id；用于按用户记住「已读的驳回弹窗」。 */
@@ -161,6 +237,8 @@ export interface SongPortal {
   grades: SongGradeOption[];
   rule: SongRuleInfo | null;
   me: SongQuotas | null;
+  /** 待播队列（新模型；学生页展示用）。 */
+  queue?: SongQueueItem[];
   week: SongDraw[];
   today: SongDraw[];
   /** 服务端判定的参与资格：已认证 + 身份为在校生 / 教师（超管放行）。 */
@@ -178,6 +256,8 @@ export interface SongPortal {
 export interface SongConfig {
   season: SongSeasonInfo | null;
   writable?: boolean;
+  /** 待播队列水位 K（默认 8）。 */
+  queue_target_size?: number;
   announcement?: SongAnnouncement | null;
   grades: SongGradeOption[];
   rule: {
@@ -671,4 +751,38 @@ export const songApi = {
     request("/broadcast/stop/", { method: "POST" }),
   broadcastResume: (): Promise<{ count: number; stopped: boolean }> =>
     request("/broadcast/resume/", { method: "POST" }),
+
+  // —— 待播队列（新模型） ——
+  queue: (seasonId?: number | null): Promise<SongQueueState> =>
+    request(withQuery("/admin/queue/", { season: seasonId })),
+  queueRefill: (seasonId?: number | null): Promise<SongQueueState> =>
+    request(withQuery("/admin/queue/refill/", { season: seasonId }), { method: "POST" }),
+  queueEnqueue: (seasonId?: number | null): Promise<SongQueueState> =>
+    request(withQuery("/admin/queue/enqueue/", { season: seasonId }), { method: "POST" }),
+  queueRedraw: (itemId: number): Promise<SongQueueState> =>
+    request(`/admin/queue/${itemId}/redraw/`, { method: "POST" }),
+  queueUndoRedraw: (itemId: number): Promise<SongQueueState> =>
+    request(`/admin/queue/${itemId}/undo-redraw/`, { method: "POST" }),
+  queueExportUrl: (seasonId?: number | null): string =>
+    `/events/song${withQuery("/admin/queue/export.xlsx", { season: seasonId })}`,
+  queueReport: (
+    seasonId?: number | null,
+    isoYear?: number,
+    isoWeek?: number,
+  ): Promise<SongQueueReportResponse> => {
+    const params: Record<string, unknown> = { season: seasonId };
+    if (isoYear && isoWeek) {
+      params.iso_year = isoYear;
+      params.iso_week = isoWeek;
+    }
+    return request(withQuery("/admin/queue/report/", params));
+  },
+  broadcastQueue: (): Promise<SongBroadcastQueue> => request("/broadcast/queue/"),
+  broadcastQueueAction: (itemId: number, action: "played" | "invalid", note = "") =>
+    request(`/broadcast/queue/${itemId}/${action}/`, {
+      method: "POST",
+      body: JSON.stringify({ note }),
+    }),
+  broadcastQueueUndo: (itemId: number, action: "played" | "invalid") =>
+    request(`/broadcast/queue/${itemId}/undo/${action}/`, { method: "POST" }),
 };
