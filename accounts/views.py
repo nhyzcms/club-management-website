@@ -1426,6 +1426,8 @@ def register_view(request):
 
     if not username:
         errors.append("用户名不能为空")
+    elif is_phone_like_username(username):
+        errors.append("用户名不能使用手机号，请改用姓名或昵称")
     if not password:
         errors.append("密码不能为空")
     if password != password2:
@@ -1733,17 +1735,53 @@ def _role_for(user):
 
 #: 用户名开头的学号段（4–12 位数字，可带空格）。只用于展示层脱敏，不改库。
 _STUDENT_NO_PREFIX = re.compile(r"^\s*\d{4,12}\s*")
+#: 号码型用户名（手机号等）：整串只有数字与常见分隔符（+ 空格 - ( ) .）。
+NUMBER_LIKE_USERNAME_RE = re.compile(r"^\+?[\d\s\-().]{6,}$")
+
+
+def _mask_number_like(username: str) -> str:
+    """号码型用户名脱敏：整串打码，只保留末 4 位数字（issue #539）。"""
+    digits = re.sub(r"\D", "", username or "")
+    if not digits:
+        return "***"
+    return f"***{digits[-4:]}" if len(digits) > 4 else "***"
+
+
+def is_phone_like_username(username: str) -> bool:
+    """用户名是否像手机号（11 位大陆手机号 / 带 + 或 00 国际区号 / 86 开头 13 位）。
+
+    注册时拒收这类用户名（issue #539）；展示层另有 :func:`public_username` 兜底。
+    """
+    raw = (username or "").strip()
+    if not NUMBER_LIKE_USERNAME_RE.match(raw):
+        return False
+    digits = re.sub(r"\D", "", raw)
+    if not (7 <= len(digits) <= 15):
+        return False
+    if raw.startswith("+") or raw.startswith("00"):
+        return True
+    if len(digits) == 11 and digits.startswith("1"):
+        return True
+    return len(digits) == 13 and digits.startswith("861")
 
 
 def public_username(username: str) -> str:
-    """用户目录对非管理员展示的用户名：去掉开头的学号段（issue #379）。
+    """用户目录对非管理员展示的用户名：剥学号前缀 / 号码型整串打码（#379 / #539）。
 
-    学号是个人信息，用户名却常形如 ``26xxxxx 姓名``；整串批量下发等于把
-    学号名册交给任何登录用户。姓名本身在本站是公开的（关于页联系人），
-    所以只剥学号、保留可读部分；剥空时回退原文，避免界面出现空行。
+    学号是个人信息，用户名却常形如 ``26xxxxx 姓名``；手机号格式（``+86 1**
+    **** **81``）此前不匹配学号正则、原样下发（issue #539）。规则：
+    - 号码型（整串只有数字与 + 空格 - 等分隔符）→ 整串打码，只留末 4 位；
+    - 否则剥掉开头的学号段，保留姓名；剥空（纯数字学号）同样打码，**不回退原文**。
     """
-    cleaned = _STUDENT_NO_PREFIX.sub("", (username or "").strip()).strip()
-    return cleaned or (username or "").strip()
+    raw = (username or "").strip()
+    if not raw:
+        return raw
+    if NUMBER_LIKE_USERNAME_RE.match(raw):
+        return _mask_number_like(raw)
+    cleaned = _STUDENT_NO_PREFIX.sub("", raw).strip()
+    if cleaned:
+        return cleaned
+    return _mask_number_like(raw)
 
 
 def _public_role_for(viewed, viewer):
@@ -2124,8 +2162,14 @@ def users_view(request):
     """
     qs = User.objects.select_related("profile").filter(is_active=True).order_by("username", "id")
     search = (request.GET.get("search") or "").strip()
+    show_full = is_admin_viewer(request.user)
     if search:
-        qs = qs.filter(Q(username__icontains=search) | Q(profile__nickname__icontains=search))
+        username_match = Q(username__icontains=search)
+        if not show_full:
+            # issue #539：号码型用户名（手机号等）不参与非管理员的原始 username 模糊匹配，
+            # 否则 ?search=<数字片段> 仍可当 oracle 用；昵称匹配不受影响。
+            username_match &= ~Q(username__regex=r"^\+?[0-9\s\-().]+$")
+        qs = qs.filter(Q(profile__nickname__icontains=search) | username_match)
 
     paginator = PageNumberPagination()
     try:
@@ -2137,7 +2181,6 @@ def users_view(request):
     # 用户名里常带学号（`26xxxxx 姓名`）。学号属个人信息，不该在用户目录里
     # 批量下发（issue #379）：非管理员视角只保留学号之后的部分（姓名/昵称），
     # 管理员仍看到完整用户名（后台处置需要）。
-    show_full = is_admin_viewer(request.user)
     data = []
     for u in page:
         profile = getattr(u, "profile", None)
@@ -2191,10 +2234,15 @@ def user_profile_view(request, id):
 
     visibility = profile_view_for(request.user, viewed)
 
+    username = (
+        viewed.username
+        if (visibility.is_owner or visibility.is_admin)
+        else public_username(viewed.username)
+    )
     data = {
         "user": {
             "id": viewed.id,
-            "username": viewed.username,
+            "username": username,
             "date_joined": viewed.date_joined.isoformat(),
         },
         "profile": {
