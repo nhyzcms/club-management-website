@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import io
 import os
+import struct
 import tempfile
+import zlib
 from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlparse
@@ -72,6 +74,64 @@ def _psnr(a_bytes: bytes, b_bytes: bytes) -> float:
     if sse == 0:
         return 99.0
     return 10 * math.log10(255 * 255 * count / sse)
+
+
+def _mae(a_bytes: bytes, b_bytes: bytes) -> float:
+    a = Image.open(io.BytesIO(a_bytes)).convert("RGB")
+    b = Image.open(io.BytesIO(b_bytes)).convert("RGB")
+    if a.size != b.size:
+        return 255.0
+    pa, pb = a.tobytes(), b.tobytes()
+    return sum(abs(pa[i] - pb[i]) for i in range(len(pa))) / len(pa)
+
+
+def _make_asym_rgb(width: int, height: int) -> Image.Image:
+    """带方向不对称色块的测试图，用来抓镜像/转置方向错误（EXIF 2/4/5/7 极易互换）。"""
+    im = Image.new("RGB", (width, height), (30, 60, 120))
+    px = im.load()
+    for y in range(height):
+        for x in range(width):
+            px[x, y] = (int(200 * x / max(1, width - 1)), int(180 * y / max(1, height - 1)), 70)
+    rw, rh = max(4, width // 12), max(4, height // 12)
+    for y in range(rh):
+        for x in range(rw):
+            px[x, y] = (255, 0, 0)  # 左上：纯红
+    for y in range(rh):
+        for x in range(width - rw, width):
+            px[x, y] = (0, 255, 0)  # 右上：纯绿
+    return im
+
+
+def _make_png16(color_type: int, width: int, height: int) -> bytes:
+    """构造 16-bit PNG：color_type=0 灰度、2 真彩、6 灰度外的 RGBA（4 通道）。"""
+    channels = {0: 1, 2: 3, 6: 4}[color_type]
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)  # filter None
+        for x in range(width):
+            for c in range(channels):
+                sample = 1200 + ((x * 1500 + y * 997 + c * 7777) % 48000)
+                rows.extend(struct.pack(">H", sample))
+
+    def chunk(tag: bytes, payload: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(payload))
+            + tag
+            + payload
+            + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+        )
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 16, color_type, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(bytes(rows)))
+        + chunk(b"IEND", b"")
+    )
+
+
+class _SimulatedRustPanic(BaseException):
+    """模拟 PyO3 的 `PanicException`（继承 BaseException 而非 Exception）。"""
 
 
 class JpegMarkerAndSwitchTest(TestCase):
@@ -158,6 +218,99 @@ class JpegMarkerAndSwitchTest(TestCase):
                 self.assertTrue(ok)
                 fake_mod.legacy_jpeg_bytes.assert_not_called()
 
+    def test_base_exception_panic_falls_back_for_legacy_and_panorama(self):
+        """PyO3 的 PanicException 是 BaseException 子类，绝不能穿透回退层让请求失败或卡 processing。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            src = tmp_path / "src.jpg"
+            src.write_bytes(_make_jpeg_bytes(1600, 1000))
+
+            # 1) legacy _convert：原生抛 BaseException 子类时回退 Pillow 并产出正确 JPEG
+            with override_settings(DATA_DIR=tmp_path / "data"), \
+                    mock.patch.object(native_image, "_club_native") as fake_mod, \
+                    mock.patch.dict(os.environ, {"NATIVE_IMAGE_ENABLED": "1"}):
+                fake_mod.legacy_jpeg_bytes.side_effect = _SimulatedRustPanic("boom in jpeg")
+                dst = legacy_images.cache_dir() / "ok.jpg"
+                legacy_images.cache_dir().mkdir(parents=True, exist_ok=True)
+                self.assertTrue(legacy_images._convert(src, dst, size=None, fit_width=700))
+                with Image.open(dst) as im:
+                    self.assertEqual(im.size, (700, 438))
+                self.assertTrue(native_image.is_baseline_jpeg(dst.read_bytes()))
+
+                # 2) panorama：原生抛 BaseException 子类时 native_image.panorama_jpegs 返回 None
+                fake_mod.panorama_jpegs_bytes.side_effect = _SimulatedRustPanic("boom in pano")
+                self.assertIsNone(
+                    native_image.panorama_jpegs(
+                        _make_jpeg_bytes(2048, 1024),
+                        level_widths=(1024, 2048),
+                        preview_width=1024,
+                        thumb_width=640,
+                        max_pixels=200_000_000,
+                        quality=82,
+                    )
+                )
+
+            # 3) 全景整链路 process_panorama：原生 panic 不卡在 STATUS_PROCESSING，最终 READY 且层级正确
+            mroot = tmp_path / "media_pano"
+            mroot.mkdir()
+            raw_2k = _make_jpeg_bytes(2048, 1024)
+            with override_settings(MEDIA_ROOT=mroot, DATA_DIR=tmp_path / "data_pano"), \
+                    mock.patch.object(native_image, "_club_native") as fake_mod, \
+                    mock.patch.dict(os.environ, {"NATIVE_IMAGE_ENABLED": "1"}):
+                fake_mod.panorama_jpegs_bytes.side_effect = _SimulatedRustPanic("panic inside pano native")
+                p = Panorama.objects.create(
+                    title="panic_fallback", source_name="s.jpg", status=Panorama.STATUS_PROCESSING,
+                )
+                p.source.save("s.jpg", ContentFile(raw_2k), save=False)
+                p.save(update_fields=["source"])
+                process_panorama(p)
+                p.refresh_from_db()
+                self.assertEqual(p.status, Panorama.STATUS_READY, p.error)
+                self.assertEqual(p.error, "")
+                self.assertEqual([lv["z"] for lv in p.tile_levels], [0, 1])
+                self.assertEqual([lv["width"] for lv in p.tile_levels], [1024, 2048])
+
+    def test_keyboard_interrupt_and_system_exit_are_not_swallowed(self):
+        """运维中断与进程退出信号必须照常向上抛，不能被原生兜底吞掉。"""
+        for signal_exc in (KeyboardInterrupt(), SystemExit(0)):
+            with mock.patch.object(native_image, "_club_native") as fake_mod, \
+                    mock.patch.dict(os.environ, {"NATIVE_IMAGE_ENABLED": "1"}):
+                fake_mod.legacy_jpeg_bytes.side_effect = signal_exc
+                with self.assertRaises(type(signal_exc)):
+                    native_image.legacy_jpeg_bytes(
+                        b"x", size=None, fit_width=700, max_edge=1600, max_pixels=40_000_000, quality=82,
+                    )
+                fake_mod.panorama_jpegs_bytes.side_effect = signal_exc
+                with self.assertRaises(type(signal_exc)):
+                    native_image.panorama_jpegs(
+                        b"x", level_widths=(1024,), preview_width=1024, thumb_width=640,
+                        max_pixels=200_000_000, quality=82,
+                    )
+
+    def test_wrapper_rejects_sof_dimensions_mismatching_reported_dims(self):
+        """Rust 报告的宽高若与真实 JPEG SOF 帧头像素宽高不一致，必须拒绝并回退。"""
+        jpg_40_30 = _make_jpeg_bytes(40, 30, progressive=False)
+        prog_20_10 = _make_jpeg_bytes(20, 10, progressive=True)
+        prog_1024_512 = _make_jpeg_bytes(1024, 512, progressive=True)
+
+        with mock.patch.object(native_image, "_club_native") as fake_mod, \
+                mock.patch.dict(os.environ, {"NATIVE_IMAGE_ENABLED": "1"}):
+            fake_mod.legacy_jpeg_bytes.return_value = (jpg_40_30, 41, 30)
+            self.assertIsNone(
+                native_image.legacy_jpeg_bytes(
+                    b"input", size=None, fit_width=700, max_edge=1600, max_pixels=40_000_000, quality=82,
+                )
+            )
+            fake_mod.panorama_jpegs_bytes.return_value = (
+                [(0, 21, 10, prog_20_10)], prog_1024_512, prog_20_10,
+            )
+            self.assertIsNone(
+                native_image.panorama_jpegs(
+                    b"input", level_widths=(1024,), preview_width=1024, thumb_width=640,
+                    max_pixels=200_000_000, quality=82,
+                )
+            )
+
 
 class NativeExtensionRealTest(TestCase):
     """真实 Rust 扩展与 Pillow 的端到端对拍（无扩展时 skip；CI 设 REQUIRE_NATIVE_IMAGE=1 强制要求）。"""
@@ -167,6 +320,10 @@ class NativeExtensionRealTest(TestCase):
             self.fail("REQUIRE_NATIVE_IMAGE=1 但 club_native 扩展未能导入——拒绝静默回退 Pillow")
         if not native_image.native_available():
             self.skipTest("club_native 扩展未安装，跳过真实 Rust 对拍")
+        # 真实内核测试始终测「原生开启」路径；开关关闭的回退语义由 JpegMarkerAndSwitchTest 覆盖。
+        _env_patcher = mock.patch.dict(os.environ, {"NATIVE_IMAGE_ENABLED": "1"})
+        _env_patcher.start()
+        self.addCleanup(_env_patcher.stop)
 
     def _convert_both(self, src: Path, size=None, fit_width=0):
         out = {}
@@ -350,3 +507,70 @@ class NativeExtensionRealTest(TestCase):
                 records[label] = (p.tile_levels, tile_files, preview_img.size, thumb_img.size)
         self.assertEqual(records["py"], records["rs"])
         self.assertEqual([x["z"] for x in records["rs"][0]], [0, 1, 2])
+
+    def test_16bit_png_falls_back_to_pillow_identical_output(self):
+        """16-bit PNG 值域在 Pillow 与 Rust 中映射不同，原生必须主动让给 Pillow 使产物字节一致。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            for color_type in (0, 2, 6):
+                src = tmp_path / f"png16_{color_type}.png"
+                src.write_bytes(_make_png16(color_type, 240, 120))
+                with override_settings(DATA_DIR=tmp_path / f"data_{color_type}"), \
+                        mock.patch.object(
+                            native_image._club_native,
+                            "legacy_jpeg_bytes",
+                            wraps=native_image._club_native.legacy_jpeg_bytes,
+                        ) as native_fn:
+                    legacy_images.cache_dir().mkdir(parents=True, exist_ok=True)
+                    dst_rs = tmp_path / f"rs_{color_type}.jpg"
+                    self.assertTrue(legacy_images._convert(src, dst_rs, size=None, fit_width=700))
+                    # 原生被调用过但返回 None，随后由 Pillow 接管
+                    native_fn.assert_called_once()
+
+                with override_settings(DATA_DIR=tmp_path / f"data_py_{color_type}"):
+                    legacy_images.cache_dir().mkdir(parents=True, exist_ok=True)
+                    dst_py = tmp_path / f"py_{color_type}.jpg"
+                    self.assertTrue(legacy_images._convert_pillow(src, dst_py, size=None, fit_width=700))
+
+                self.assertEqual(dst_rs.read_bytes(), dst_py.read_bytes())
+
+    def test_exif_orientations_one_to_eight_match_pillow_layout(self):
+        """EXIF 1..8（含最容易翻转错的 2/4/5/7）尺寸与像素布局必须与 Pillow exif_transpose 一致。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            for orient in range(1, 9):
+                im = _make_asym_rgb(800, 500)
+                exif = Image.Exif()
+                exif[274] = orient
+                src = tmp_path / f"exif_{orient}.jpg"
+                im.save(src, "JPEG", quality=92, exif=exif)
+
+                (ok_py, dst_py), (ok_rs, dst_rs) = self._convert_both(src, size=None, fit_width=400)
+                self.assertTrue(ok_py and ok_rs)
+                with Image.open(dst_py) as a, Image.open(dst_rs) as b:
+                    self.assertEqual(a.size, b.size, f"EXIF {orient} dims mismatch")
+                self.assertLess(
+                    _mae(dst_py.read_bytes(), dst_rs.read_bytes()), 5.0,
+                    f"EXIF {orient} pixel orientation differs from Pillow",
+                )
+
+    def test_cover_crop_boundary_roundtrip_never_returns_none(self):
+        """极端长宽比 cover 时未裁边直接取原尺寸，不能因浮点 +1e-13 越界误回退 Pillow。"""
+        cases = [
+            (1839, 1827, (110, 277)),
+            (1839, 1827, (277, 110)),
+            (1839, 1827, (50, 800)),
+            (1839, 1827, (800, 50)),
+            (4099, 2051, (320, 180)),
+            (4099, 2051, (180, 320)),
+            (2400, 1601, (160, 160)),
+        ]
+        for w0, h0, size in cases:
+            raw = _make_jpeg_bytes(w0, h0)
+            out = native_image.legacy_jpeg_bytes(
+                raw, size=size, fit_width=0, max_edge=1600, max_pixels=40_000_000, quality=82,
+            )
+            self.assertIsNotNone(out, f"cover {size} on {w0}x{h0} unexpectedly returned None")
+            self.assertTrue(native_image.is_baseline_jpeg(out))
+            with Image.open(io.BytesIO(out)) as im:
+                self.assertEqual(im.size, size)
