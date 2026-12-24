@@ -116,8 +116,9 @@ jobs:
             test -x /app/.venv/bin/gunicorn
             test -x /app/.venv/bin/python
             test ! -d /app/native || { echo "native rust source leaked into image"; exit 1; }
-            /app/.venv/bin/python -c "from common import native_image; import club_native; assert native_image.native_available(), 'club_native missing'; print('club_native', club_native.api_version())"
           '
+          # 单独起一次 docker run 跑 python，避免在 sh -c '...' 单引号串里再嵌套单引号。
+          docker run --rm "$IMAGE" /app/.venv/bin/python -c "from common import native_image; import club_native; assert native_image.native_available(); print('club_native', club_native.api_version())"
           echo "镜像大小：$(docker image inspect "$IMAGE" --format '{{.Size}}' | awk '{printf "%.0f MB", $1/1024/1024}')"
 
       - name: Boot smoke test
