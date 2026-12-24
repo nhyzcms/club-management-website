@@ -484,6 +484,65 @@ def _prune():
 
 
 def _convert(source, target, size=None, fit_width=0):
+    """优先尝试原生 Rust 图像内核；未启用、不支持格式或失败时原样回退 Pillow。
+
+    两种实现的输出尺寸、token、缓存文件名完全一致（同一 `ENCODER_VERSION`），
+    因此 `NATIVE_IMAGE_ENABLED` 开关可在运行期任意切换而不需要清理缓存。
+    """
+    if _convert_native(source, target, size=size, fit_width=fit_width):
+        return True
+    return _convert_pillow(source, target, size=size, fit_width=fit_width)
+
+
+def _convert_native(source, target, size=None, fit_width=0):
+    """用 Rust 原生内核生成 legacy 兜底 JPEG（强制 baseline SOF0）。
+
+    返回 True 表示已原子写入 target；False 表示未接管（交回 `_convert_pillow`）。
+    原生转码前先读原始文件字节并检查 `MAX_SOURCE_BYTES`，解码前在 Rust 侧再查
+    `MAX_PIXELS`，转码结束释放 GIL（在扩展内部 `py.detach`）。
+    """
+    try:
+        from common import native_image
+
+        if not native_image.is_native_enabled():
+            return False
+        source_path = Path(os.fspath(source))
+        st_size = source_path.stat().st_size
+        if st_size <= 0 or st_size > MAX_SOURCE_BYTES:
+            return False
+        data = source_path.read_bytes()
+        jpg = native_image.legacy_jpeg_bytes(
+            data,
+            size=size,
+            fit_width=fit_width,
+            max_edge=MAX_EDGE,
+            max_pixels=MAX_PIXELS,
+            quality=JPEG_QUALITY,
+        )
+    except Exception:  # noqa: BLE001 - 原生路径的任何异常都不允许影响原有 Pillow 兜底
+        return False
+    if not jpg:
+        return False
+
+    tmp = None
+    try:
+        cache_dir().mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=str(cache_dir()), suffix=".tmp")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(jpg)
+        os.chmod(tmp, 0o644)
+    except OSError:
+        _discard(tmp)
+        return False
+    try:
+        os.replace(tmp, str(target))
+    except OSError:
+        _discard(tmp)
+        return False
+    return True
+
+
+def _convert_pillow(source, target, size=None, fit_width=0):
     """把任意 Pillow 能读的图转成 JPEG。
 
     - size 给 (宽, 高)：cover 裁切（等比盖满后从中心裁掉多余）；

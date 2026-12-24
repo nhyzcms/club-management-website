@@ -13,6 +13,7 @@
 ARG PYTHON_VERSION=3.14
 ARG NODE_VERSION=22
 ARG UV_VERSION=0.11.28
+ARG RUST_VERSION=1.100.1
 
 # ── 0. uv 二进制 ───────────────────────────────────────────────────────
 # 单独一个 stage：`COPY --from=<image>` 不会展开 ARG（只有 FROM 行会），
@@ -47,6 +48,23 @@ COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-install-project
 
+# ── 2b. 原生图像扩展（Rust abi3-py314）─────────────────────────────────
+# rust:${RUST_VERSION}-slim-trixie 与 python:3.14-slim 同为 debian:trixie-slim（glibc 2.41），
+# 无需额外 apt 依赖（镜像自带 gcc / libc6-dev），也无需在 builder 内安装 Python：
+# PyO3 abi3-py314 走 stable ABI；PYO3_NO_PYTHON=1 不探测解释器，
+# PYO3_BUILD_EXTENSION_MODULE=1 告知 pyo3 这是扩展模块（Linux 下不链接 libpython）。
+FROM rust:${RUST_VERSION}-slim-trixie AS rust-builder
+ENV PYO3_NO_PYTHON=1 \
+    PYO3_BUILD_EXTENSION_MODULE=1
+WORKDIR /build/native/club_native
+COPY native/club_native/Cargo.toml native/club_native/Cargo.lock ./
+COPY native/club_native/src ./src
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    mkdir -p /out \
+    && cargo build --release --locked --manifest-path Cargo.toml \
+    && cp target/release/libclub_native.so /out/libclub_native.so
+
 # ── 3. 源码修剪 ────────────────────────────────────────────────────────
 # 构建期才需要的东西（node_modules / src / vendor / .git）必须在这一层删掉。
 # 直接在 runtime 里 COPY 再 rm 没用：rm 只产生 whiteout，被删的字节仍留在
@@ -64,6 +82,7 @@ RUN rm -rf \
         frontend/test-results \
         .git .github docs .venv \
         data media private_media staticfiles backups run tmp \
+        native \
     && find . -name '__pycache__' -type d -prune -exec rm -rf {} + \
     && find . -name '*.py[cod]' -delete
 
@@ -81,6 +100,12 @@ WORKDIR /app
 COPY --from=deps /app/.venv /app/.venv
 COPY --from=source /src /app
 COPY --from=frontend /build/frontend/dist /app/frontend/dist
+COPY --from=rust-builder /out/libclub_native.so /tmp/libclub_native.so
+# 从 venv 的 sysconfig 查真实 site-packages（不依赖全局 ARG PYTHON_VERSION 在 stage 内重新声明），
+# 并在构建期就加载一次扩展：链接/glibc/ABI 一旦不匹配，docker build 当场失败。
+RUN SITE_PACKAGES="$(/app/.venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \
+    && mv /tmp/libclub_native.so "$SITE_PACKAGES/club_native.abi3.so" \
+    && /app/.venv/bin/python -c "import club_native; from common import native_image; assert native_image.native_available() and club_native.api_version() >= 1"
 COPY --from=source /src/scripts/entrypoint.sh /usr/local/bin/club-entrypoint
 RUN chmod +x /usr/local/bin/club-entrypoint /app/start.sh
 
