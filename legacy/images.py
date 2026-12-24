@@ -489,8 +489,13 @@ def _convert(source, target, size=None, fit_width=0):
     两种实现的输出尺寸、token、缓存文件名完全一致（同一 `ENCODER_VERSION`），
     因此 `NATIVE_IMAGE_ENABLED` 开关可在运行期任意切换而不需要清理缓存。
     """
-    if _convert_native(source, target, size=size, fit_width=fit_width):
-        return True
+    try:
+        if _convert_native(source, target, size=size, fit_width=fit_width):
+            return True
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException:  # noqa: BLE001 - 原生转码的任何意外都不允许打穿到请求层
+        pass
     return _convert_pillow(source, target, size=size, fit_width=fit_width)
 
 
@@ -519,7 +524,9 @@ def _convert_native(source, target, size=None, fit_width=0):
             max_pixels=MAX_PIXELS,
             quality=JPEG_QUALITY,
         )
-    except Exception:  # noqa: BLE001 - 原生路径的任何异常都不允许影响原有 Pillow 兜底
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException:  # noqa: BLE001 - 含 PyO3 PanicException，任何原生意外都回退 Pillow
         return False
     if not jpg:
         return False

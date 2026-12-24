@@ -12,7 +12,9 @@ import os
 
 try:
     import club_native as _club_native
-except Exception:  # noqa: BLE001 - 本机未编译 Rust 扩展或动态库 ABI 不匹配时直接走 Pillow
+except (KeyboardInterrupt, SystemExit):
+    raise
+except BaseException:  # noqa: BLE001 - 含动态库 ABI 不符或 PyO3 初始化 PanicException
     _club_native = None
 
 
@@ -35,14 +37,15 @@ def is_native_enabled() -> bool:
     return _club_native is not None and flag not in ("0", "false", "off", "no")
 
 
-def jpeg_sof_marker(data: bytes) -> int | None:
-    """解析 JPEG 第一个 SOF（Start Of Frame）标记字节；不是有效 JPEG 返回 None。
+def _jpeg_sof_info(data: bytes) -> tuple[int, int, int] | None:
+    """返回 JPEG 第一个 SOF 段的 ``(marker, width, height)``；不是有效 JPEG 返回 None。
 
     按 JPEG 标记段长度逐段跳过，绝不在压缩数据里做 `b"\\xff\\xc2" in data` 这种会误判的子串匹配。
     入口只扫到 SOS（0xDA）即停——SOF 一定出现在扫描数据之前。
     """
-    if len(data) < 4 or data[:2] != b"\xff\xd8":
+    if not isinstance(data, (bytes, bytearray, memoryview)) or len(data) < 4 or bytes(data[:2]) != b"\xff\xd8":
         return None
+    data = bytes(data) if not isinstance(data, bytes) else data
     pos = 2
     n = len(data)
     while pos + 1 < n:
@@ -57,6 +60,8 @@ def jpeg_sof_marker(data: bytes) -> int | None:
         pos += 1
         if marker == 0xDA:  # SOS：后续是熵编码流，不再有帧头
             return None
+        if marker == 0x00:  # 字节填充
+            continue
         if marker == 0xD9 or marker == 0x01 or 0xD0 <= marker <= 0xD7:
             continue  # 无长度段标记（EOI / RSTn / TEM）
         if pos + 2 > n:
@@ -65,9 +70,34 @@ def jpeg_sof_marker(data: bytes) -> int | None:
         if seg_len < 2 or pos + seg_len > n:
             return None
         if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB):
-            return marker
+            if seg_len < 7:
+                return None
+            height = int.from_bytes(data[pos + 3:pos + 5], "big")
+            width = int.from_bytes(data[pos + 5:pos + 7], "big")
+            return marker, width, height
         pos += seg_len
     return None
+
+
+def jpeg_sof_marker(data: bytes) -> int | None:
+    """解析 JPEG 第一个 SOF（Start Of Frame）标记字节；不是有效 JPEG 返回 None。"""
+    info = _jpeg_sof_info(data)
+    return info[0] if info is not None else None
+
+
+def _call_native(func, *args, **kwargs):
+    """调用 Rust 扩展；把任何原生错误（含 PyO3 ``PanicException``）统一归一为未接管。
+
+    PyO3 把 Rust ``panic!`` 转成 ``PanicException``，它继承 ``BaseException`` 而非 ``Exception``，
+    普通 ``except Exception`` 接不住。这里除了 ``KeyboardInterrupt`` / ``SystemExit``（进程关闭
+    与键盘中断信号必须继续向上传播）外一律返回 ``None``，由调用方回退 Pillow。
+    """
+    try:
+        return func(*args, **kwargs)
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException:  # noqa: BLE001 - 故意兜底 BaseException，防 PanicException 逃逸
+        return None
 
 
 def is_baseline_jpeg(data: bytes) -> bool:
@@ -95,22 +125,27 @@ def legacy_jpeg_bytes(
     """
     if not is_native_enabled() or not data:
         return None
+    result = _call_native(
+        _club_native.legacy_jpeg_bytes,
+        data,
+        size=size,
+        fit_width=int(fit_width),
+        max_edge=int(max_edge),
+        max_pixels=int(max_pixels),
+        quality=int(quality),
+        use_dct_scale=True,
+    )
+    if not result or not isinstance(result, (tuple, list)) or len(result) != 3:
+        return None
     try:
-        result = _club_native.legacy_jpeg_bytes(
-            data,
-            size=size,
-            fit_width=int(fit_width),
-            max_edge=int(max_edge),
-            max_pixels=int(max_pixels),
-            quality=int(quality),
-            use_dct_scale=True,
-        )
-    except Exception:  # noqa: BLE001 - 原生扩展任何意外都不允许外溢成页面 500
+        jpg, out_w, out_h = bytes(result[0]), int(result[1]), int(result[2])
+    except (TypeError, ValueError, MemoryError):
         return None
-    if not result:
+    info = _jpeg_sof_info(jpg)
+    if out_w <= 0 or out_h <= 0 or info is None or info[0] != JPEG_SOF0_BASELINE:
         return None
-    jpg, out_w, out_h = result
-    if out_w <= 0 or out_h <= 0 or not is_baseline_jpeg(jpg):
+    # 报告尺寸必须与 JPEG SOF 帧头里实际编码的像素尺寸一致（防元数据与文件不一致）
+    if info[1] != out_w or info[2] != out_h:
         return None
     if size is not None and (out_w != size[0] or out_h != size[1]):
         return None
@@ -136,29 +171,46 @@ def panorama_jpegs(
     """
     if not is_native_enabled() or not data:
         return None
+    result = _call_native(
+        _club_native.panorama_jpegs_bytes,
+        data,
+        level_widths=[int(w) for w in level_widths],
+        preview_width=int(preview_width),
+        thumb_width=int(thumb_width),
+        max_pixels=int(max_pixels),
+        quality=int(quality),
+    )
+    if not result or not isinstance(result, (tuple, list)) or len(result) != 3:
+        return None
     try:
-        result = _club_native.panorama_jpegs_bytes(
-            data,
-            level_widths=[int(w) for w in level_widths],
-            preview_width=int(preview_width),
-            thumb_width=int(thumb_width),
-            max_pixels=int(max_pixels),
-            quality=int(quality),
-        )
-    except Exception:  # noqa: BLE001
+        raw_levels, preview_raw, thumb_raw = result
+        preview_bytes, thumb_bytes = bytes(preview_raw), bytes(thumb_raw)
+        raw_levels = list(raw_levels)
+    except (TypeError, ValueError, MemoryError):
         return None
-    if not result:
+    prev_info = _jpeg_sof_info(preview_bytes)
+    th_info = _jpeg_sof_info(thumb_bytes)
+    if not prev_info or prev_info[0] != JPEG_SOF2_PROGRESSIVE or prev_info[1] <= 0 or prev_info[2] <= 0:
         return None
-    raw_levels, preview_bytes, thumb_bytes = result
-    if not is_progressive_jpeg(preview_bytes) or not is_progressive_jpeg(thumb_bytes):
+    if not th_info or th_info[0] != JPEG_SOF2_PROGRESSIVE or th_info[1] <= 0 or th_info[2] <= 0:
         return None
-    expected_zs = list(range(len(raw_levels)))
-    actual_zs = [int(z) for z, _, _, _ in raw_levels]
-    if actual_zs != expected_zs or not expected_zs:
+    if prev_info[1] > int(preview_width) or th_info[1] > int(thumb_width):
+        return None
+    if not raw_levels:
         return None
     levels: list[tuple[int, int, int, bytes]] = []
-    for z, w, h, jpg in raw_levels:
-        if w <= 0 or h <= 0 or not is_progressive_jpeg(jpg):
+    for expected_z, item in enumerate(raw_levels):
+        if not isinstance(item, (tuple, list)) or len(item) != 4:
             return None
-        levels.append((int(z), int(w), int(h), jpg))
+        try:
+            z, w, h = int(item[0]), int(item[1]), int(item[2])
+            jpg = bytes(item[3])
+        except (TypeError, ValueError, MemoryError):
+            return None
+        info = _jpeg_sof_info(jpg)
+        if z != expected_z or w <= 0 or h <= 0 or info is None:
+            return None
+        if info[0] != JPEG_SOF2_PROGRESSIVE or info[1] != w or info[2] != h:
+            return None
+        levels.append((z, w, h, jpg))
     return levels, preview_bytes, thumb_bytes

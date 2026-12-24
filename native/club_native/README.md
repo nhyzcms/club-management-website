@@ -11,14 +11,20 @@
 | `club_native.legacy_jpeg_bytes(data, size, fit_width, max_edge, max_pixels, quality, use_dct_scale)` | `legacy/images.py::_convert` | **强制 baseline JPEG（SOF0，非 progressive）**，`quality=82`、`optimize=True`（优化 Huffman） | JPEG（支持 DCT/IDCT 预缩放）、PNG、WebP |
 | `club_native.panorama_jpegs_bytes(data, level_widths, preview_width, thumb_width, max_pixels, quality)` | `panorama/tiling.py::build_native_tiles` | **强制 progressive JPEG（SOF2）**，`quality=82`、`optimize=True` | JPEG、PNG、WebP（与 `process_panorama` 一致不做 EXIF 旋转） |
 
-AVIF / BMP / TIFF / GIF / SVG / 坏文件一律返回 `None`，由 Python 侧无感回退到原 Pillow 实现。
+AVIF / BMP / TIFF / GIF / SVG / 坏文件，以及**非 8-bit 位深的 PNG**（如 16-bit 灰度 `I;16` 在 Pillow 与 Rust
+下的值域映射不同）一律返回 `None`，由 Python 侧无感回退到原 Pillow 实现。
 不引入 `rav1d` / `mp4parse`（避免 MPL-2.0 依赖），传递依赖全部为 MIT / Apache-2.0 / BSD / Zlib 等宽松许可证。
 
-## 契约保证（由 `common/native_image.py` 二次校验，不合规即回退 Pillow）
+## Panic 安全与契约保证
 
-- `legacy_jpeg_bytes` 返回值必须非空且解析 JPEG 段标记确认为 `0xFFC0`（SOF0 baseline），
-  cover 尺寸严格等于 `size`、限宽不超 `fit_width`、兜底不超 `max_edge`；EXIF 摆正后不写回 EXIF 方向标签。
-- `panorama_jpegs_bytes` 返回值与预览/缩略图必须全部是 `0xFFC2`（SOF2 progressive），
+- **Rust panic 不逃逸**：两个 PyO3 入口在 `py.detach()` 闭包内用 `std::panic::catch_unwind` 就地包住像素计算，
+  panic 转成 `None` 回退 Pillow（不会变成继承 `BaseException` 的 PyO3 `PanicException` 打穿 `except Exception`）；
+  默认 panic hook 仍向 stderr 打印现场供容器日志排查。
+- **Python 双层兜底**：`common/native_image.py` 与 `legacy/images.py::_convert_native` 的异常捕获放行
+  `KeyboardInterrupt` / `SystemExit`，其余 `BaseException`（含任何意外的 `PanicException`）一律回退 Pillow。
+- `legacy_jpeg_bytes` 返回值必须非空且解析 JPEG 段标记确认为 `0xFFC0`（SOF0 baseline），SOF 帧头宽高与报告宽高
+  完全一致；cover 尺寸严格等于 `size`、限宽不超 `fit_width`、兜底不超 `max_edge`；EXIF 摆正后不写回 EXIF 方向标签。
+- `panorama_jpegs_bytes` 返回值与预览/缩略图必须全部是 `0xFFC2`（SOF2 progressive），SOF 帧头宽高与报告宽高一致，
   `z` 严格按 `0..len(levels)-1`（z=0 最小层）升序。
 - 像素上限（legacy 40MP、panorama 200MP）在**读头阶段**、分配像素缓冲之前检查。
 
