@@ -46,6 +46,7 @@ from .images import (
     scaled_fallback,
     scaled_url,
     source_exists,
+    source_path_scope,
     source_type,
 )
 
@@ -77,8 +78,11 @@ MAX_HTML_CHARS = 256 * 1024
 
 # 清洗结果缓存：同一篇正文每个请求都要重跑一遍 bleach + 属性改写，
 # 而它是纯函数（正文 + 本站主机名 → HTML），结果按内容哈希复用。
-# 只缓存 4KB 以上的正文——小块内容重算比查缓存还便宜。
-CACHE_MIN_CHARS = 4096
+# 缓存 1KB 以上的正文：低于 1KB 的单段短文重算 bleach 只要零点几毫秒，确实比查缓存便宜；
+# 但 1KB–4KB 带几张图的段落实测重算要 1–3ms（还占着 GIL），而一次缓存读只要几十微秒。
+# 缓存键每个只有几百字节到几 KB、TTL 与图片缓存同为 7 天，内存代价极小。
+# 缓存值与 key 格式都没变，因此不需要改 CACHE_TAG。
+CACHE_MIN_CHARS = 1024
 # 和图片缓存同一个寿命：HTML 里引用的 /legacy/img/ 文件也活这么久，
 # 两边漂移就会出现「页面还在、图已被清」的 404。
 CACHE_SECONDS = CACHE_TTL_SECONDS
@@ -460,15 +464,28 @@ class _ImageRewriter(HTMLParser):
 
 
 def _rewrite_images(cleaned, hosts, ie3=False):
+    # HTMLParser 只会从字面 <img（不分大小写）解析出 img 标签；bleach 输出里全是转义文本时
+    # 没必要再起一趟解析器。用大小写不敏感的子串做超集预判，绝不会漏掉真正的标签。
+    if "<img" not in cleaned.lower():
+        return cleaned, 0, 0
     rewriter = _ImageRewriter(cleaned, hosts, ie3=ie3)
     try:
-        rewriter.feed(cleaned)
-        rewriter.close()
+        with source_path_scope():
+            rewriter.feed(cleaned)
+            rewriter.close()
     except Exception:  # noqa: BLE001 - 解析器不该抛，抛了也绝不能把原图放出去
         return re.sub(r"<img\b[^>]*>", "", cleaned), 0, 0
     text = cleaned
-    for start, end, replacement in sorted(rewriter.edits, reverse=True):
-        text = text[:start] + replacement + text[end:]
+    if rewriter.edits:
+        # edits 是不重叠的标签区间；一次性正序拼接与逐条倒序切片结果完全相同，但只分配一次。
+        parts = []
+        pos = 0
+        for start, end, replacement in sorted(rewriter.edits):
+            parts.append(text[pos:start])
+            parts.append(replacement)
+            pos = end
+        parts.append(text[pos:])
+        text = "".join(parts)
     return text, rewriter.external, rewriter.unsupported
 
 
@@ -489,6 +506,23 @@ def _tag_name(raw):
     return match.group(1).lower() if match else ""
 
 
+def _last_nonspace_before(text, end):
+    """等价于 text[:end].rstrip() 后最后一个字符的下标；全空白返回 -1（零字符串切片）。"""
+    pos = end - 1
+    while pos >= 0 and text[pos].isspace():
+        pos -= 1
+    return pos
+
+
+def _first_nonspace_after(text, start):
+    """等价于 text[start:].lstrip() 后第一个字符的下标；全空白返回 len(text)（零切片）。"""
+    pos = start
+    n = len(text)
+    while pos < n and text[pos].isspace():
+        pos += 1
+    return pos
+
+
 def _retro_break_images(html):
     """retro 没有可用的 CSS 块级图片规则，用 <br> 把内联图片分行。
 
@@ -502,31 +536,56 @@ def _retro_break_images(html):
     edits = []
     for match in _RETRO_MEDIA_RE.finditer(html):
         start, end = match.span()
-        before = html[:start].rstrip()
-        after = html[end:].lstrip()
+        # 旧实现每张图都复制 html[:start].rstrip() 与 html[end:].lstrip()，
+        # K 张图就是 O(K×N) 的整串拷贝；这里只按下标回看相邻字符与邻近标签边界，
+        # 相邻两次 media 匹配之间夹着前一张图自己的 '>'，切片互不相交，总复杂度 O(N)。
         break_before = False
-        if before:
-            last = re.search(r"<([^>]*)>$", before)
-            if last is None:
+        before_end = _last_nonspace_before(html, start) + 1  # before 去尾空白后的长度
+        if before_end > 0:
+            # 原逻辑 re.search(r"<([^>]*)>$", before)：before 已 rstrip，不会以 \n 结尾，
+            # 所以 $ 只锚在末尾。注意 [^>]* 允许再含 '<'，而 re.search 从左往右找首个可匹配起点：
+            # 因此匹配起点是「上一个 '>' 之后最左边的那个 '<'」，而不是最右边那个 '<'。
+            inner_name = None
+            if html[before_end - 1] == ">":
+                gt_before = html.rfind(">", 0, before_end - 1)
+                lt_before = html.find("<", gt_before + 1, before_end - 1)
+                if lt_before != -1:
+                    inner_name = _tag_name(html[lt_before + 1:before_end - 1])
+            if inner_name is None:
                 break_before = True
             else:
-                break_before = _tag_name(last.group(1)) not in _LAYOUT_BLOCK_TAGS
+                break_before = inner_name not in _LAYOUT_BLOCK_TAGS
         break_after = False
-        if after:
-            first = re.match(r"<([^>]*)>", after)
-            if first is None:
+        after_start = _first_nonspace_after(html, end)
+        if after_start < len(html):
+            # 原逻辑 re.match(r"<([^>]*)>", after)：以 '<' 开头且后面有 '>' 才匹配。
+            first_name = None
+            matched_after = False
+            if html[after_start] == "<":
+                gt_after = html.find(">", after_start + 1)
+                if gt_after != -1:
+                    matched_after = True
+                    first_name = _tag_name(html[after_start + 1:gt_after])
+            if not matched_after:
                 break_after = True
             else:
-                name = _tag_name(first.group(1))
-                if name not in ("img", "picture"):
-                    break_after = name not in _LAYOUT_BLOCK_TAGS
+                if first_name not in ("img", "picture"):
+                    break_after = first_name not in _LAYOUT_BLOCK_TAGS
         if break_before:
             edits.append((start, start, "<br>"))
         if break_after:
             edits.append((end, end, "<br>"))
-    for start, end, replacement in sorted(edits, reverse=True):
-        html = html[:start] + replacement + html[end:]
-    return html
+    if not edits:
+        return html
+    # 全部是互不重叠的点插入，正序拼接与旧版 sorted(..., reverse=True) 逐次切片完全等价。
+    parts = []
+    pos = 0
+    for start, end, replacement in sorted(edits):
+        parts.append(html[pos:start])
+        parts.append(replacement)
+        pos = end
+    parts.append(html[pos:])
+    return "".join(parts)
 
 
 def _clip(text):
