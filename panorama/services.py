@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import os
 import shutil
 import tempfile
@@ -37,6 +38,7 @@ from .models import Panorama, new_tile_dir
 from .tiling import (
     MAX_SOURCE_PIXELS,
     build_level_images,
+    build_native_tiles,
     build_preview_and_thumb,
 )
 
@@ -253,9 +255,15 @@ def process_panorama(panorama: Panorama) -> Panorama:
 
     panorama.delete_assets()
     with default_storage.open(panorama.source.name, "rb") as handle:
-        with Image.open(handle) as img:
+        raw_bytes = handle.read()
+
+    tile_dir = new_tile_dir()
+    native = build_native_tiles(raw_bytes, tile_dir)
+    if native is not None:
+        levels, preview_bytes, thumb_bytes = native
+    else:
+        with Image.open(io.BytesIO(raw_bytes)) as img:
             rgb = img.convert("RGB")
-            tile_dir = new_tile_dir()
             levels = build_level_images(rgb, tile_dir)
             preview_bytes, thumb_bytes = build_preview_and_thumb(rgb)
 

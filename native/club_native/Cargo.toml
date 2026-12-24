@@ -1,0 +1,21 @@
+[package]
+name = "club_native"
+version = "0.1.0"
+edition = "2021"
+description = "Native image transcoding kernel (PyO3 abi3-py314) for panorama tiling and legacy JPEG variants."
+license = "MIT"
+
+[lib]
+name = "club_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "=0.29.3", features = ["abi3-py314"] }
+image = { version = "=0.25.10", default-features = false, features = ["png", "webp", "jpeg"] }
+zune-jpeg = "=0.5.19"
+fast_image_resize = "=6.2.0"
+jpeg-encoder = "=0.7.1"
+kamadak-exif = "=0.6.2"
+
+[profile.release]
+opt-level = 3

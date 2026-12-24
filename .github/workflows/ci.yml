@@ -85,7 +85,30 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
+      # 构建 Rust 原生图像扩展装进 .venv，并用 REQUIRE_NATIVE_IMAGE=1 确保下面的
+      # 测试套件真的测到原生路径（而不是静默回退 Pillow 后报绿）。
+      - name: Build native image extension
+        env:
+          PYO3_BUILD_EXTENSION_MODULE: "1"
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          rustup run 1.100.1 cargo build --release --locked --manifest-path native/club_native/Cargo.toml
+          uv run --no-sync python - <<'PY'
+          import pathlib, shutil, sysconfig
+          src = pathlib.Path("native/club_native/target/release/libclub_native.so")
+          assert src.is_file(), f"cargo release artifact missing: {src.resolve()}"
+          dst = pathlib.Path(sysconfig.get_paths()["purelib"]) / "club_native.abi3.so"
+          shutil.copyfile(src, dst)
+          print("native extension installed:", dst)
+          import club_native
+          assert club_native.api_version() >= 1
+          print("native extension import OK, api_version =", club_native.api_version())
+          PY
+
       - name: Test
+        env:
+          REQUIRE_NATIVE_IMAGE: "1"
         run: |
           set -o pipefail
           uv run python manage.py test 2>&1 | tee "$RUNNER_TEMP/backend-test.log"

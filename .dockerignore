@@ -17,6 +17,9 @@ docs
 db.sqlite3
 db.sqlite3-journal
 
+# Rust 本地构建产物（镜像在 rust-builder stage 内重新编译）
+**/target
+
 # 前端：依赖与产物都在镜像里现装现建
 frontend/node_modules
 frontend/dist
