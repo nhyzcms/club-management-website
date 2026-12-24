@@ -51,9 +51,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # ── 2b. 原生图像扩展（Rust abi3-py314）─────────────────────────────────
 # rust:${RUST_VERSION}-slim-trixie 与 python:3.14-slim 同为 debian:trixie-slim（glibc 2.41），
 # 无需额外 apt 依赖（镜像自带 gcc / libc6-dev），也无需在 builder 内安装 Python：
-# PyO3 abi3-py314 走 stable ABI，PYO3_NO_PYTHON=1 不探测解释器。
+# PyO3 abi3-py314 走 stable ABI；PYO3_NO_PYTHON=1 不探测解释器，
+# PYO3_BUILD_EXTENSION_MODULE=1 告知 pyo3 这是扩展模块（Linux 下不链接 libpython）。
 FROM rust:${RUST_VERSION}-slim-trixie AS rust-builder
-ENV PYO3_NO_PYTHON=1
+ENV PYO3_NO_PYTHON=1 \
+    PYO3_BUILD_EXTENSION_MODULE=1
 WORKDIR /build/native/club_native
 COPY native/club_native/Cargo.toml native/club_native/Cargo.lock ./
 COPY native/club_native/src ./src
