@@ -120,7 +120,11 @@ fn decode_jpeg_legacy(
 }
 
 /// 非 JPEG（PNG / WebP）：先用 image 头解析查宽高，确认不超过 max_pixels 再全量解码，
-/// 并在解码后复核一次实际像素尺寸。
+/// 并在解码后复核一次实际像素尺寸与 8-bit 位深。
+///
+/// 位深必须是 8-bit：16-bit 灰度 PNG 在 Pillow 里以 `I;16` 打开，`convert("RGB")` 会把
+/// >255 的样本直接截成 255（白），而 `image` crate 的 `to_rgb8()` 会按 1/257 缩放成正常灰度，
+/// 两者产物完全不同。非 8-bit 一律返回 `None` 回退 Pillow，保证两种实现产物一致。
 fn decode_png_webp_pixels(data: &[u8], max_pixels: u64) -> Option<(u32, u32, DynamicImage)> {
     if !is_native_container(data) {
         return None;
@@ -134,7 +138,13 @@ fn decode_png_webp_pixels(data: &[u8], max_pixels: u64) -> Option<(u32, u32, Dyn
     if !within_pixel_limit(img.width() as u64, img.height() as u64, max_pixels) {
         return None;
     }
-    Some((img.width(), img.height(), img))
+    match img {
+        DynamicImage::ImageLuma8(_)
+        | DynamicImage::ImageLumaA8(_)
+        | DynamicImage::ImageRgb8(_)
+        | DynamicImage::ImageRgba8(_) => Some((img.width(), img.height(), img)),
+        _ => None,
+    }
 }
 
 fn rgba_to_white_rgb(rgba: &image::RgbaImage) -> Vec<u8> {
@@ -250,17 +260,29 @@ fn lanczos_resize_to(
     let mut resizer = fir::Resizer::new();
     let opts;
     if crop_cover {
-        let scale = ((tw as f64) / (sw as f64)).max((th as f64) / (sh as f64));
-        if scale <= 0.0 {
-            return None;
-        }
-        let box_w = (tw as f64) / scale;
-        let box_h = (th as f64) / scale;
-        let left = ((sw as f64) - box_w) * 0.5;
-        let top = ((sh as f64) - box_h) * 0.5;
+        // 与 Pillow ImageOps.fit / FIR CropBox::fit_src_into_dst_size 一致：未裁的那条边直接
+        // 取精确原尺寸，不做 tw/(th/sh) 二次除法——否则 IEEE-754 舍入会让 box_h 比 sh 大 1e-13，
+        // 触发 fast_image_resize 的 SizeIsOutOfImageBoundaries 误回退。
+        let sw_f = sw as f64;
+        let sh_f = sh as f64;
+        let tw_f = tw as f64;
+        let th_f = th as f64;
+        let src_ratio = sw_f / sh_f;
+        let dst_ratio = tw_f / th_f;
+        let (raw_w, raw_h) = if (src_ratio - dst_ratio).abs() < f64::EPSILON {
+            (sw_f, sh_f)
+        } else if src_ratio >= dst_ratio {
+            (dst_ratio * sh_f, sh_f)
+        } else {
+            (sw_f, sw_f / dst_ratio)
+        };
+        let left = ((sw_f - raw_w) * 0.5).clamp(0.0, sw_f);
+        let top = ((sh_f - raw_h) * 0.5).clamp(0.0, sh_f);
+        let box_w = (raw_w.min(sw_f - left)).max(1.0);
+        let box_h = (raw_h.min(sh_f - top)).max(1.0);
         opts = fir::ResizeOptions::new()
             .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3))
-            .crop(left.max(0.0), top.max(0.0), box_w, box_h);
+            .crop(left, top, box_w, box_h);
     } else {
         opts = fir::ResizeOptions::new()
             .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3));
@@ -383,6 +405,20 @@ fn legacy_jpeg_impl(
     Some((jpeg, tw, th))
 }
 
+/// 在释放 GIL 的闭包内就地捕获 Rust panic 并转成 `None`（交回 Python 回退 Pillow）。
+///
+/// 如果不在这里接住，PyO3 的 `#[pyfunction]` trampoline 会把 panic 转成 `PanicException`
+/// —— 它继承 `PyBaseException` 而不是 `Exception`，会穿透普通 `except Exception` 让请求失败。
+/// 默认 panic hook 在 unwind 前仍会向 stderr 输出位置与原因（容器内 `docker logs` 可见）。
+fn guarded<F, T>(f: F) -> Option<T>
+where
+    F: FnOnce() -> Option<T>,
+{
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .ok()
+        .flatten()
+}
+
 #[pyfunction]
 #[pyo3(signature = (data, size=None, fit_width=0, max_edge=1600, max_pixels=40_000_000, quality=82, use_dct_scale=true))]
 fn legacy_jpeg_bytes(
@@ -397,15 +433,17 @@ fn legacy_jpeg_bytes(
 ) -> Option<(Vec<u8>, u32, u32)> {
     let owned = data.to_vec();
     py.detach(move || {
-        legacy_jpeg_impl(
-            &owned,
-            size,
-            fit_width,
-            max_edge,
-            max_pixels,
-            quality,
-            use_dct_scale,
-        )
+        guarded(|| {
+            legacy_jpeg_impl(
+                &owned,
+                size,
+                fit_width,
+                max_edge,
+                max_pixels,
+                quality,
+                use_dct_scale,
+            )
+        })
     })
 }
 
@@ -523,14 +561,16 @@ fn panorama_jpegs_bytes(
 ) -> Option<(Vec<(u32, u32, u32, Vec<u8>)>, Vec<u8>, Vec<u8>)> {
     let owned = data.to_vec();
     py.detach(move || {
-        panorama_jpegs_impl(
-            &owned,
-            &level_widths,
-            preview_width,
-            thumb_width,
-            max_pixels,
-            quality,
-        )
+        guarded(|| {
+            panorama_jpegs_impl(
+                &owned,
+                &level_widths,
+                preview_width,
+                thumb_width,
+                max_pixels,
+                quality,
+            )
+        })
     })
 }
 
@@ -540,4 +580,23 @@ fn club_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(legacy_jpeg_bytes, m)?)?;
     m.add_function(wrap_pyfunction!(panorama_jpegs_bytes, m)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::guarded;
+
+    #[test]
+    fn guarded_returns_none_on_panic_without_unwinding_out() {
+        let out: Option<u32> = guarded(|| -> Option<u32> {
+            panic!("simulated native decoder panic");
+        });
+        assert_eq!(out, None);
+    }
+
+    #[test]
+    fn guarded_propagates_normal_some_and_none() {
+        assert_eq!(guarded(|| Some(42u32)), Some(42));
+        assert_eq!(guarded(|| None::<u32>), None);
+    }
 }
