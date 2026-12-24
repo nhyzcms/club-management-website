@@ -6,6 +6,7 @@ Playwright 没有 IE 引擎，旧浏览器只能用「给定 UA → 断言 HTML 
 
 import io
 import os
+import random
 import re
 import shutil
 import time
@@ -2777,3 +2778,426 @@ class IntrinsicSizeTest(TestCase):
         self.assertRegex(body, r'src="/legacy/img/[0-9a-f]{40}\.jpg\?[^"]*"')
         # 现代浏览器宽屏仍能取到原图（srcset 指回原路径 + 原始宽）。
         self.assertIn('srcset="/media/news/wide.jpg 1600w"', body)
+
+
+class _FastpathTempDirTestCase(TestCase):
+    """性能改写的公共隔离基类：临时 MEDIA_ROOT / DATA_DIR + 前后清缓存，不碰仓库 media。"""
+
+    def setUp(self):
+        super().setUp()
+        from . import images
+
+        self.tmp = Path(settings.BASE_DIR) / (
+            ".tmp-legacy-fastpath-%s-%s" % (self.__class__.__name__, self._testMethodName)
+        )
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.media = self.tmp / "media"
+        (self.media / "news").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.overridden = override_settings(MEDIA_ROOT=self.media, DATA_DIR=self.tmp)
+        self.overridden.enable()
+        self.addCleanup(self.overridden.disable)
+        cache.clear()
+        self.addCleanup(cache.clear)
+        images._intrinsic_size_cached.cache_clear()
+        self.addCleanup(images._intrinsic_size_cached.cache_clear)
+        images._PRUNE_LAST_SWEEP.clear()
+        self.addCleanup(images._PRUNE_LAST_SWEEP.clear)
+
+    def _save_image(self, rel, size=(800, 600), fmt="JPEG"):
+        from . import images
+
+        path = self.media / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", size, (30, 90, 150)).save(path, fmt)
+        images._intrinsic_size_cached.cache_clear()
+        return path
+
+
+class PruneSweepThrottleTest(_FastpathTempDirTestCase):
+    """_prune 只对过渡期后的全目录扫描做间隔节流，不动 marker 与过渡期保护。"""
+
+    def _make_expired(self, name="expired.jpg"):
+        from . import images
+
+        cache_dir = Path(settings.DATA_DIR) / "legacy-cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        path = cache_dir / name
+        path.write_bytes(b"jpeg")
+        stamp = time.time() - (images.CACHE_TTL_SECONDS + images.PRUNE_GRACE_SECONDS + 3600)
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def _mark_past_transition(self):
+        from . import images
+
+        cache_dir = Path(settings.DATA_DIR) / "legacy-cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        (cache_dir / images.PRUNE_MARKER).write_text(
+            str(int(time.time() - images.CACHE_TTL_SECONDS - 60)), encoding="utf-8",
+        )
+
+    def test_second_sweep_within_interval_is_skipped(self):
+        from . import images
+
+        self._mark_past_transition()
+        first = self._make_expired("first.jpg")
+        images._prune()
+        self.assertFalse(first.exists(), "过渡期后的第一轮应当照常清理过期文件")
+
+        second = self._make_expired("second.jpg")
+        images._prune()
+        self.assertTrue(second.exists(), "60 秒间隔内的重复扫描应被节流")
+
+        with mock.patch.object(images, "PRUNE_SWEEP_INTERVAL_SECONDS", 0):
+            images._prune()
+        self.assertFalse(second.exists(), "超过节流间隔后必须恢复清理")
+
+    def test_monotonic_clock_controls_throttle(self):
+        from . import images
+
+        self._mark_past_transition()
+        with mock.patch("time.monotonic", return_value=1000.0):
+            first = self._make_expired("a.jpg")
+            images._prune()
+            self.assertFalse(first.exists())
+        with mock.patch("time.monotonic", return_value=1000.0 + images.PRUNE_SWEEP_INTERVAL_SECONDS - 1):
+            second = self._make_expired("b.jpg")
+            images._prune()
+            self.assertTrue(second.exists())
+        with mock.patch("time.monotonic", return_value=1000.0 + images.PRUNE_SWEEP_INTERVAL_SECONDS + 1):
+            images._prune()
+            self.assertFalse(second.exists())
+
+    def test_marker_creation_and_transition_are_not_throttled(self):
+        from . import images
+
+        # 先让目录跑过一次全量扫描，使节流表里有记录。
+        self._mark_past_transition()
+        expired_old = self._make_expired("old.jpg")
+        images._prune()
+        self.assertFalse(expired_old.exists())
+
+        # 换 DATA_DIR 后节流表对它是陌生的；先把表塞满模拟刚扫完别的目录。
+        with override_settings(DATA_DIR=self.tmp / "second"):
+            images._PRUNE_LAST_SWEEP[str(images.cache_dir())] = time.monotonic()
+            # 没有 marker：仍然立即写 marker 保留过渡期，且不被节流跳过。
+            images._prune()
+            self.assertTrue((images.cache_dir() / images.PRUNE_MARKER).is_file())
+            # 仍在过渡期内：即使节流表显示刚扫过，也不删任何文件。
+            expired_during = self._make_expired("during.jpg")
+            images._prune()
+            self.assertTrue(expired_during.exists())
+
+    def test_prune_throttle_is_per_cache_directory(self):
+        from . import images
+
+        self._mark_past_transition()
+        images._prune()
+
+        with override_settings(DATA_DIR=self.tmp / "other-data"):
+            other_dir = images.cache_dir()
+            other_dir.mkdir(parents=True, exist_ok=True)
+            (other_dir / images.PRUNE_MARKER).write_text(
+                str(int(time.time() - images.CACHE_TTL_SECONDS - 60)), encoding="utf-8",
+            )
+            other_file = other_dir / "other-expired.jpg"
+            other_file.write_bytes(b"jpeg")
+            stamp = time.time() - (images.CACHE_TTL_SECONDS + images.PRUNE_GRACE_SECONDS + 3600)
+            os.utime(other_file, (stamp, stamp))
+            images._prune()
+            self.assertFalse(other_file.exists(), "另一个缓存目录不能被前一个目录的节流连坐")
+
+
+def _reference_retro_break_images(html):
+    """优化前的 O(K×N) 实现原样保留作测试 oracle：用于逐字节差分证明新实现等价。"""
+    from . import sanitize
+
+    lowered = html.lower()
+    if "<img" not in lowered and "<picture" not in lowered:
+        return html
+    edits = []
+    for match in sanitize._RETRO_MEDIA_RE.finditer(html):
+        start, end = match.span()
+        before = html[:start].rstrip()
+        after = html[end:].lstrip()
+        break_before = False
+        if before:
+            last = re.search(r"<([^>]*)>$", before)
+            if last is None:
+                break_before = True
+            else:
+                break_before = sanitize._tag_name(last.group(1)) not in sanitize._LAYOUT_BLOCK_TAGS
+        break_after = False
+        if after:
+            first = re.match(r"<([^>]*)>", after)
+            if first is None:
+                break_after = True
+            else:
+                name = sanitize._tag_name(first.group(1))
+                if name not in ("img", "picture"):
+                    break_after = name not in sanitize._LAYOUT_BLOCK_TAGS
+        if break_before:
+            edits.append((start, start, "<br>"))
+        if break_after:
+            edits.append((end, end, "<br>"))
+    for start, end, replacement in sorted(edits, reverse=True):
+        html = html[:start] + replacement + html[end:]
+    return html
+
+
+class RetroBreakEquivalenceTest(TestCase):
+    """_retro_break_images 线性化后必须与旧实现逐字节相同（IE1–4 分行行为不动）。"""
+
+    def test_fixed_edge_cases_match_reference(self):
+        from .sanitize import _retro_break_images
+
+        cases = [
+            "",
+            "纯文本没有图片",
+            "<p>段落</p><br><img src='/media/a.jpg'><br>",
+            "<IMG SRC='/media/a.jpg'>",
+            "前文 <img src='/media/a.jpg'> 后文",
+            "前文<img src='/media/a.jpg'><img src='/media/b.jpg'>后文",
+            "<picture><source type='image/webp' srcset='/a.webp'><img src='/a.jpg'></picture>",
+            "<p>前</p><picture><img src='/a.jpg'></picture><img src='/b.jpg'>后",
+            "<picture><img src='/a.jpg'></picture><picture><img src='/b.jpg'></picture>",
+            "\u3000\t\n\r\f\v\u00a0<img src='/a.jpg'>\u3000\u00a0 ",
+            "<span><img src='/a.jpg'></span><strong>x</strong><img src='/b.jpg'>",
+            "<div><blockquote><pre><table><tr><td><img src='/a.jpg'>",
+            "</p></div><br><hr><img src='/a.jpg'>",
+            "<a title='x>y'>链接</a><img src='/a.jpg'><a href='1'>尾</a>",
+            "<img alt='未闭合><img src='/b.jpg'>",
+            "<picture 未闭合中间 <img src='/a.jpg'> 没有闭合 picture",
+            "<PICTURE><IMG SRC='/a.jpg'></PICTURE><P>尾</P>",
+            "<img src='/a.jpg'><>><img src='/b.jpg'><>",
+            "<><</td><<div><img src='/a.jpg'>",
+            "<p<span><img src='/a.jpg'><span<b>",
+            "a</td><<div><img src='/a.jpg'",
+            "   <img src='/a.jpg'>   ",
+            "\n\n<p>换行</p>\n<img src='/a.jpg'>\n<p>下段</p>\n",
+        ]
+        for html in cases:
+            with self.subTest(html=html):
+                self.assertEqual(_retro_break_images(html), _reference_retro_break_images(html))
+
+    def test_randomized_soup_matches_reference(self):
+        from .sanitize import _retro_break_images
+
+        tokens = [
+            "<img src='/a.jpg'>", "<IMG SRC='/b.jpg'>", '<img alt="x>y" src="/c.jpg">',
+            "<picture><img src='/d.jpg'></picture>", "</picture>", "<picture>",
+            "<p>", "</p>", "<div>", "</div>", "<br>", "<hr>", "<span>", "</span>",
+            "<td>", "</td>", "正文", " ", "\t", "\n", "\u3000", "\u00a0", "<>", "<", ">",
+            "<a href='1'>", "</a>", "\x00",
+        ]
+        rng = random.Random(20261224)
+        for i in range(3000):
+            html = "".join(rng.choice(tokens) for _ in range(rng.randint(1, 36)))
+            self.assertEqual(
+                _retro_break_images(html), _reference_retro_break_images(html),
+                msg="第 %d 组随机输入不一致: %r" % (i, html),
+            )
+
+
+class SanitizeCacheAndScopeTest(_FastpathTempDirTestCase):
+    """CACHE_MIN_CHARS=1024 缓存策略、缓存模式隔离、单渲染源路径作用域与并发安全。"""
+
+    def _mid_html(self):
+        return (
+            "<p>前文中文标点，带·间隔号。<img src=\"/media/news/shot.jpg\" alt=\"图\">"
+            '<img src="/media/news/shot.jpg" alt="图2">'
+            '<img src="https://evil.example/ext.png" alt="外">'
+            + ("补充说明文字。" * 130)
+            + "</p>"
+        )
+
+    def test_threshold_is_1024_chars(self):
+        from . import sanitize
+
+        self.assertEqual(sanitize.CACHE_MIN_CHARS, 1024)
+        self._save_image("news/shot.jpg")
+        # 1KB–4KB 之间：应当进缓存，第二次调用不再触碰 bleach 或文件系统。
+        html_mid = "<p>" + ("中" * 1100) + '<img src="/media/news/shot.jpg"></p>'
+        self.assertTrue(1024 <= len(html_mid) < 4096)
+        cache.clear()
+        first = sanitize_legacy_html(html_mid, ["testserver"])
+        with mock.patch("legacy.sanitize.bleach.clean", side_effect=AssertionError("缓存命中不应重跑 bleach")):
+            with mock.patch("legacy.images._source_path", side_effect=AssertionError("缓存命中不应查磁盘")):
+                second = sanitize_legacy_html(html_mid, ["testserver"])
+        self.assertEqual(first, second)
+
+        # 不足 1KB：仍按原设计不缓存，第二次照常重新算。
+        html_small = '<p><img src="/media/news/shot.jpg">' + ("短" * 100) + "</p>"
+        self.assertLess(len(html_small), 1024)
+        cache.clear()
+        first_small = sanitize_legacy_html(html_small, ["testserver"])
+        from . import images
+
+        with mock.patch("legacy.sanitize.source_exists", wraps=images.source_exists) as spy:
+            second_small = sanitize_legacy_html(html_small, ["testserver"])
+        self.assertGreaterEqual(spy.call_count, 1, "小于 1KB 的正文不应走缓存")
+        self.assertEqual(first_small, second_small)
+
+    def test_cache_isolates_ie3_retro_and_hosts_and_matches_uncached(self):
+        from . import sanitize
+
+        self._save_image("news/shot.jpg")
+        html = self._mid_html()
+        self.assertGreaterEqual(len(html), sanitize.CACHE_MIN_CHARS)
+        combinations = [
+            (False, False, ["testserver"]),
+            (False, True, ["testserver"]),
+            (True, False, ["testserver"]),
+            (True, True, ["testserver"]),
+            (False, False, ["other.example"]),
+        ]
+        uncached = {}
+        for ie3, retro, hosts in combinations:
+            with mock.patch.object(sanitize, "CACHE_MIN_CHARS", 10**9):
+                uncached[(ie3, retro, tuple(hosts))] = sanitize_legacy_html(html, hosts, ie3=ie3, retro=retro)
+
+        cache.clear()
+        for ie3, retro, hosts in combinations:
+            with self.subTest(ie3=ie3, retro=retro, hosts=hosts):
+                expected = uncached[(ie3, retro, tuple(hosts))]
+                miss = sanitize_legacy_html(html, hosts, ie3=ie3, retro=retro)
+                self.assertEqual(miss, expected, "首次 miss 结果与无缓存结果不一致")
+                with mock.patch("legacy.sanitize.bleach.clean", side_effect=AssertionError("不应重算")):
+                    hit = sanitize_legacy_html(html, hosts, ie3=ie3, retro=retro)
+                self.assertEqual(hit, expected, "缓存命中结果或标志隔离被破坏")
+                # 反复交错调用（模拟同一页被现代 IE、IE3、retro 同时读）也必须全部命中各自正确的键。
+                again = sanitize_legacy_html(html, hosts, ie3=ie3, retro=retro)
+                self.assertEqual(again, expected)
+
+        # 反序再取一遍，确保后写入的模式没有覆盖先写入的键。
+        for ie3, retro, hosts in reversed(combinations):
+            expected = uncached[(ie3, retro, tuple(hosts))]
+            self.assertEqual(sanitize_legacy_html(html, hosts, ie3=ie3, retro=retro), expected)
+
+    def test_source_path_scope_resets_between_renders(self):
+        from . import images
+
+        url = "/media/news/fresh.jpg"
+        html = "<p>" + ("字" * 1050) + "".join(
+            '<img src="%s" alt="第%d张">' % (url, i) for i in range(5)
+        ) + "</p>"
+
+        # 第一轮：文件不存在 → 缺图占位。
+        with mock.patch.object(images, "_media_root", wraps=images._media_root) as root_spy:
+            out1 = sanitize_legacy_html(html, ["testserver"], ie3=True)[0]
+        self.assertIn("原图已丢失", out1)
+        # 同一轮里 5 张相同图片的多次 _source_path 查询共享了一次 _media_root 解析。
+        self.assertLessEqual(root_spy.call_count, 3, "同一轮渲染内没有复用源路径解析缓存")
+
+        # 文件落盘后清掉整页 HTML 缓存再渲染，立刻看到新文件（源路径作用域没有跨请求残留）。
+        self._save_image("news/fresh.jpg", size=(1200, 800))
+        cache.clear()
+        out2 = sanitize_legacy_html(html, ["testserver"], ie3=True)[0]
+        self.assertNotIn("原图已丢失", out2)
+        self.assertIn("<img", out2)
+
+        # 删掉文件后再渲染，也立即回到缺图占位。
+        (self.media / "news" / "fresh.jpg").unlink()
+        cache.clear()
+        out3 = sanitize_legacy_html(html, ["testserver"], ie3=True)[0]
+        self.assertIn("原图已丢失", out3)
+
+    def test_concurrent_mixed_mode_renders_match_single_thread(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from . import sanitize
+
+        self._save_image("news/shot.jpg")
+        htmls = [
+            self._mid_html(),
+            "<p>" + ("无图正文" * 300) + '<a href="/legacy/news/1/">看</a></p>',
+            "<p>" + ("混合" * 300) + '<img src="/media/news/missing.webp" alt="缺">'
+            '<img src="/media/news/shot.jpg" width="200" height="150"></p>',
+        ]
+        jobs = []
+        for idx in range(36):
+            h = htmls[idx % len(htmls)]
+            jobs.append((h, ["testserver"], idx % 2 == 0, (idx // 2) % 2 == 1))
+        expected = []
+        with mock.patch.object(sanitize, "CACHE_MIN_CHARS", 10**9):
+            for job in jobs:
+                expected.append(sanitize_legacy_html(*job))
+        cache.clear()
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            actual = list(pool.map(lambda j: sanitize_legacy_html(*j), jobs * 2))
+        self.assertEqual(actual, expected + expected)
+
+
+class BrowserCompatRenderCacheViewTest(LegacyTestCase):
+    """端到端钉住老浏览器输出契约：缓存阈值调整后，缓存命中/未命中页面字节一致。"""
+
+    def setUp(self):
+        super().setUp()
+        from . import images
+
+        self.tmp = Path(settings.BASE_DIR) / (".tmp-legacy-viewcompat-" + self._testMethodName)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        self.media = self.tmp / "media"
+        (self.media / "news").mkdir(parents=True)
+        Image.new("RGB", (1200, 800), (40, 100, 160)).save(self.media / "news" / "pic.jpg", "JPEG")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.overridden = override_settings(MEDIA_ROOT=self.media, DATA_DIR=self.tmp)
+        self.overridden.enable()
+        self.addCleanup(self.overridden.disable)
+        cache.clear()
+        self.addCleanup(cache.clear)
+        images._intrinsic_size_cached.cache_clear()
+        self.addCleanup(images._intrinsic_size_cached.cache_clear)
+        self.approved.content = (
+            "<p>简介·正文"
+            '<img src="/media/news/pic.jpg" alt="配图">'
+            '<img src="/media/news/pic.jpg" alt="配图二">'
+            '<img src="https://outside.example/x.png" alt="外链">'
+            "</p><p>" + ("补充正文" * 300) + "</p>"
+        )
+        self.approved.save(update_fields=["content"])
+
+    def test_legacy_ie6_cache_hit_matches_miss_and_keeps_image_attrs(self):
+        url = "/legacy/news/%d/" % self.approved.pk
+        first = self.client.get(url, headers={"user-agent": IE6_UA})
+        self.assertEqual(first.status_code, 200)
+        self.assertIn("charset=utf-8", first["Content-Type"].lower())
+        self.assertIn("user-agent", (first["Vary"] or "").lower())
+        body1 = first.content.decode("utf-8")
+        self.assertNotIn("<script", body1.lower())
+        self.assertRegex(body1, r'<img [^>]*width="700"[^>]*height="467"|width="700"')
+        # 触发缓存命中的第二次请求：禁止重算 bleach 也必须给出逐字节相同的响应。
+        with mock.patch("legacy.sanitize.bleach.clean", side_effect=AssertionError("应命中缓存")):
+            second = self.client.get(url, headers={"user-agent": IE6_UA})
+        self.assertEqual(first.content, second.content)
+        self.assertIn('srcset="/media/news/pic.jpg 1200w"', body1)
+        self.assertIn("外链图片未自动加载", body1)
+
+    def test_retro_ie3_gbk_output_and_legacy_are_not_cross_contaminated(self):
+        url = "/legacy-retro/news/%d/" % self.approved.pk
+        ie3_first = self.client.get(url, headers={"user-agent": IE3_UA})
+        self.assertEqual(ie3_first.status_code, 200)
+        self.assertIn("charset=gb2312", ie3_first["Content-Type"].lower())
+        self.assertIn("user-agent", (ie3_first["Vary"] or "").lower())
+        text3 = ie3_first.content.decode("gbk")
+        self.assertNotIn("<script", text3.lower())
+        self.assertIn("·", text3, "GBK 直接编码的中文间隔号应在 retro 中完整保留")
+        # IE3 在 retro 下同样走缓存（ie3=True + retro=True 键），命中后与首次字节一致。
+        with mock.patch("legacy.sanitize.bleach.clean", side_effect=AssertionError("应命中 retro/ie3 缓存")):
+            ie3_second = self.client.get(url, headers={"user-agent": IE3_UA})
+        self.assertEqual(ie3_first.content, ie3_second.content)
+
+        # 穿插读取其它模式：IE8 直达 retro（ie3=False, retro=True）与 IE6 legacy（ie3=False, retro=False）。
+        ie8_retro = self.client.get(url, headers={"user-agent": IE8_UA})
+        self.assertEqual(ie8_retro.status_code, 200)
+        text8 = ie8_retro.content.decode("utf-8")
+        self.assertIn('width="700"', text8)
+
+        legacy_ie6 = self.client.get("/legacy/news/%d/" % self.approved.pk, headers={"user-agent": IE6_UA})
+        self.assertEqual(legacy_ie6.status_code, 200)
+        text6 = legacy_ie6.content.decode("utf-8")
+        self.assertNotEqual(text6, text8)
+        # 再回来取 IE3，仍然与最开始完全一致。
+        ie3_third = self.client.get(url, headers={"user-agent": IE3_UA})
+        self.assertEqual(ie3_first.content, ie3_third.content)
