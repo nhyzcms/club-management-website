@@ -32,6 +32,7 @@
 | 角色 | 现行精简版：IE5+ 及其它到达 `/legacy/` 的浏览器 | IE1–4 的真实落点；任意浏览器的隐藏入口；legacy 的备用前端 |
 
 - 两套共用 `legacy/views.py`、`legacy/queries.py`、`legacy/images.py`、`legacy/sanitize.py`、`legacy/tests.py`；`_render()` 按 `request.legacy_retro` 切换模板目录与样式版本号。
+- 图片转码 `images._convert` 优先调用原生扩展 `club_native`（经 `common/native_image.py` 校验为 SOF0 baseline JPEG 后才落盘），未安装扩展、AVIF 等不支持格式或设 `NATIVE_IMAGE_ENABLED=0` 时自动回退 Pillow；token、缓存文件名与签名完全一致，切换实现无需清缓存。
 - retro 走同一套只读/限流/缓存/安全响应头；IE3 访问 retro 时 `_render()` 仍按 GBK（`charset=gb2312`）输出。
 
 ## 代码地图
