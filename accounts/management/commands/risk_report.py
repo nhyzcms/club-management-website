@@ -37,6 +37,7 @@ _BASE_METRICS = (
     ("crawler_verified", "已验证爬虫"),
     ("challenge_shown", "挑战页"),
     ("challenge_pass", "挑战通过"),
+    ("write_burst", "写突发"),
 )
 #: 封禁计数项从规则清单派生（加规则不用再来改这里）。
 METRICS = _BASE_METRICS + tuple(
