@@ -266,6 +266,16 @@ class UaFamilyFlagTest(TestCase):
         flags = device_token.assess_request(self._req(self.UA_FIREFOX), "c" * 32)
         self.assertNotIn("ua_mismatch", flags)
 
+    def test_family_stored_in_dedicated_column_not_risk_flags(self):
+        token_id = "d" * 32
+        device_token.record_issue(token_id, self._req(self.UA_CHROME))
+        token = DeviceToken.objects.get(token_id=token_id)
+        self.assertTrue(token.issued_ua_family)
+        self.assertNotIn("ua_family", token.risk_flags or {})
+        # 缓存 miss 时从列读回
+        cache.delete(device_token.UA_FAMILY_CACHE_KEY.format(token=token_id))
+        self.assertEqual(device_token.ua_family_of(token_id), token.issued_ua_family)
+
 
 class ActivationAndPurgeTest(TestCase):
     """激活（last_seen_at）与未激活回收（2026-12-25）。"""
