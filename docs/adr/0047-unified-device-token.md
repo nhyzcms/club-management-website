@@ -126,3 +126,17 @@ cookie 总长 49 字符
 - `accounts/tests_device_token.py`：格式 / 验签 / 篡改 / 密钥轮换 / 台账 / 配额 / 硬上限
 - 反证：删掉 `DeviceTokenMiddleware` 的 `request.device_token` 赋值 → 匿名写端点的稳定性检查与设备判重用例变红
 - 全量：`manage.py test`（2331 条）
+
+## 补充（2026-12-25）：「激活」与未激活令牌回收
+
+**问题**：发号台账里绝大多数是一次性垃圾——扫描器 / 不留 Cookie 的爬虫每个请求都被发一个新令牌、每个都落一行台账。2026-12-25 生产实测：自 11-29 起 6415 行，只有 125 个 token_id 在 `UserSession` / `AccountDevice` 里出现过（下限），98% 从未被用过；`last_seen_at` 字段从建成起没人写（全 NULL）。
+
+**决策**：
+
+1. **激活**：`DeviceTokenMiddleware` 在 Cookie 验签通过（且不是本次新签发）时调 `device_token.note_used(token_id)` → 把 `last_seen_at` 写为当前时间（`last_seen_at IS NULL` 才写，只记首次）。用 `cache.add("devtok:used:<id>")`（30 天）做一次性闸门，避免每请求 UPDATE。
+2. **回收**：`device_token.purge_unactivated()` 删除 `last_seen_at IS NULL AND revoked_at IS NULL AND issued_at < now - 1h` 的行，单批 500 行（`GC_BATCH`）。**惰性触发**：挂在 `record_issue()` 上（发号正是表增长的那条路径），`cache.add("devtok:unact:gc")` 每小时最多扫一轮，不新增 cron。
+3. 封禁台账行（`revoked_at` 非空）不删；`over_limit` 行照删。1 小时窗口：正常浏览器拿到 Cookie 后同页 XHR 秒级回访，激活无延迟；落在窗口外的「只抓一页不跑 JS」本来也是机器。
+4. 管理命令 `manage.py device_token_gc [--all] [--dry-run] [--backfill-used]`：上线一次性清存量 / 手动补跑；`--backfill-used` 先把被 `UserSession` / `AccountDevice` 引用过的令牌回填 `last_seen_at` 再清。
+5. Admin 的 `DeviceToken` 列表加 `last_seen_at` 列与「空 / 非空」过滤。
+
+**边界**：删台账行不影响验签（HMAC 自洽）、不影响 `AccountDevice` 信任判定（独立行）、`ua_family` 缺失时 R6 只是不报；丢的只是一条签发审计。**不做**：不按 UA 豁免扫描器（会漏），不删除封禁行。
