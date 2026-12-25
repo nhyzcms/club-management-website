@@ -393,11 +393,25 @@ class DeviceFlagContext:
 def _flag_new_token_burst(ctx: DeviceFlagContext) -> None:
     """R5 信号：同 IP 新令牌爆发 → 只统计，不封 IP（校园 NAT 开学季会误伤）。"""
     note_stat("flag_token_burst")
+    try:
+        from . import risk_score
+        from .utils import get_client_ip
+
+        risk_score.note_signal(ip_prefix(get_client_ip(ctx.request) or ""), "new_token_burst")
+    except Exception:  # pragma: no cover
+        pass
 
 
 def _flag_ip_hop(ctx: DeviceFlagContext) -> None:
     """R4 信号：同 token 一天内跳 N 个 IP → **作废令牌**，不封 IP。"""
     note_stat("flag_ip_hop")
+    try:
+        from . import risk_score
+        from .utils import get_client_ip
+
+        risk_score.note_signal(ip_prefix(get_client_ip(ctx.request) or ""), "ip_hop")
+    except Exception:  # pragma: no cover
+        pass
     if not (enforce() and ctx.token_id):
         return
     from .device_token import mark_revoked
@@ -423,6 +437,13 @@ def _flag_ua_mismatch(ctx: DeviceFlagContext) -> None:
     * 够阈值（同 IP 60 分钟内 ``UA_MISMATCH_THRESHOLD`` 枚令牌）→ 封该 IP。
     """
     note_stat("flag_ua_mismatch")
+    try:
+        from . import risk_score
+        from .utils import get_client_ip
+
+        risk_score.note_signal(ip_prefix(get_client_ip(ctx.request) or ""), "ua_mismatch")
+    except Exception:  # pragma: no cover
+        pass
     if not (enforce() and ctx.token_id):
         return
     from .device_token import mark_revoked
@@ -518,6 +539,12 @@ def create_ban(prefix: str, rule: str, *, scope: str | None = None, evidence: di
     """
     if not enabled() or not prefix:
         return None
+    try:
+        from . import risk_score
+
+        risk_score.note_signal(prefix, rule)  # 影子分：硬规则命中同样记进评分层
+    except Exception:  # pragma: no cover
+        pass
     from .models import RiskBan
 
     try:
