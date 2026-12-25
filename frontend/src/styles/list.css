@@ -73,6 +73,14 @@ a.prop-card { color: inherit; }
 .pc-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2); margin-top: 8px; font-size: 12.5px; color: var(--faint); }
 .pc-meta .badge { font-size: 11.5px; padding: 1px 8px; }
 .pc-meta-right { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--s-2); margin-left: auto; }
+/* 通知详情（2026-12-25）：摘要一行 + 可展开的字段清单 */
+.pc-summary { margin: 6px 0 0; font-size: 13px; color: var(--muted); line-height: 1.55; overflow-wrap: anywhere; }
+.nt-toggle { margin-left: auto; border: 0; background: none; padding: 0; font-size: 12.5px; color: var(--brand-600); cursor: pointer; }
+.nt-toggle:hover { text-decoration: underline; }
+.pc-detail { margin: 10px 0 0; padding: 10px 12px; border-radius: var(--r-sm); background: var(--surface-2); display: grid; gap: 6px; }
+.pc-detail-row { display: flex; gap: 10px; font-size: 13px; line-height: 1.5; }
+.pc-detail-row dt { flex: none; min-width: 64px; color: var(--muted); }
+.pc-detail-row dd { margin: 0; color: var(--ink-700); overflow-wrap: anywhere; }
 .type-tag { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: var(--r-xs); font-size: 11.5px; font-weight: 600; background: var(--surface-2); color: var(--ink-700); }
 .type-tag.fb { background: var(--warning-bg); color: var(--warning); }
 .remain { color: var(--warning); font-weight: 600; font-family: var(--font-mono); }

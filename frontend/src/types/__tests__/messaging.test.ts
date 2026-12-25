@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   hostQuery,
   NOTIFICATION_CATEGORY_LABELS,
+  notificationDetails,
   notificationHref,
+  notificationSummary,
   notificationTitle,
   withinRetractWindow,
 } from "../messaging";
@@ -67,5 +69,39 @@ describe("notificationHref / notificationTitle", () => {
   it("分类文案：私信与身份有效期有徽标文案", () => {
     expect(NOTIFICATION_CATEGORY_LABELS.dm).toBe("私信");
     expect(NOTIFICATION_CATEGORY_LABELS.validity).toBe("身份有效期");
+  });
+});
+
+describe("notificationSummary / notificationDetails", () => {
+  const n = (payload: Record<string, unknown>, rest: Record<string, unknown> = {}) =>
+    ({ event: "approved", category: "review", payload, ...rest }) as any;
+
+  it("摘要优先 note / reason / comment，再 title / username", () => {
+    expect(notificationSummary(n({ note: "请补充材料" }))).toBe("请补充材料");
+    expect(notificationSummary(n({ reason: "内容违规" }))).toBe("内容违规");
+    expect(notificationSummary(n({ title: "活动名" }))).toBe("活动名");
+    expect(notificationSummary(n({ username: "student1" }))).toBe("student1");
+    expect(notificationSummary(n({}))).toBe("");
+  });
+
+  it("摘要处理 counts / count / old→new", () => {
+    expect(notificationSummary(n({ counts: { played: 3, selected: 2 } }))).toBe("played 3，selected 2");
+    expect(notificationSummary(n({ count: 4 }))).toBe("共 4 条");
+    expect(notificationSummary(n({ old: "在校生", new: "毕业生" }))).toBe("在校生 → 毕业生");
+  });
+
+  it("详情跳过内部字段并按已知顺序排列", () => {
+    const rows = notificationDetails(
+      n({ type: "identity", id: 3, url: "/profile", result: "approved", username: "e2e" }),
+    );
+    expect(rows).toEqual([
+      { label: "用户", value: "e2e" },
+      { label: "结果", value: "通过" },
+    ]);
+  });
+
+  it("详情里对象值可读、空值不出现", () => {
+    const rows = notificationDetails(n({ counts: { played: 3 }, note: "", empty: null }));
+    expect(rows).toEqual([{ label: "统计", value: "played: 3" }]);
   });
 });
