@@ -4,6 +4,51 @@
 
 _（下个版本待归类；发版时整段移到版本小节下。）_
 
+## [1.9.5] - 2026-12-25
+
+### Added
+
+- **risk**: 埋点候选规则 #2/#4/#5（只记分不封 IP） (042a2e5)
+- **risk**: 自学习取数——分位数定阈建议 / 信号罕见度 / 挑战通过率 + risk_report 影子层输出 (922d6c8)
+- **risk**: 8 个原 Turnstile 入口共用自研 PoW（CHALLENGE_MODE=pow） (103f318)
+- **risk**: 风控评分影子层 + 自研 PoW 挑战页（默认为关，影子优先） (7e7fb5b)
+- **accounts**: 解构邮箱绑定与邮箱认证（绑定归安全中心，认证只用已绑定邮箱） (3498d76)
+- **notifications**: 通知页展示摘要 + 可展开的详情（桌面 + 手机版） (b8fe540)
+- **crawler**: 已验证搜索引擎爬虫的有限豁免（FCrDNS + 开关，默认只观察） (2163e72)
+- **device-token**: 令牌激活（last_seen_at）+ 未激活 1h 回收（惰性） (432719c)
+- **exam-board**: 参考 time.is 重排播报舞台布局 (d6d83fd)
+- **song**: 每周任务改为惰性触发（不再依赖 cron） (2c98eaa)
+- **song**: 前端切到待播队列（管理端 / 广播台 / 学生页） (59a4d14)
+- **song**: 队列接口 + 周报 + 每周自动任务（点歌重构第 2 步） (57bb9bf)
+- **song**: 待播队列数据模型 + 队列核心逻辑（点歌重构第 1 步） (7859ddf)
+
+### Fixed
+
+- **settings**: 新风控开关接线（RISK_SCORE / RISK_CHALLENGE / CHALLENGE_MODE） (7e83b6f)
+- **common**: 公开策略契约补 challenge_mode / pow_challenge_enabled（CI backend 唯一失败） (d47b079)
+- **security**: 设备列表提示去掉「清除浏览器数据会变成新设备」半句 (a1a4fa1)
+- **image**: 修复原生图像内核 panic 逃逸与两处像素差异 (c3006bb)
+- **ci**: 修正镜像冒烟守卫中嵌套引号导致的 shell 解析错误 (6dea1d1)
+- **build**: 原生扩展编译禁用 Linux libpython 链接 (f156eac)
+- **legacy**: reject stale image cache tokens (4ee1dc8)
+- **accounts**: 手机号格式用户名脱敏 / 搜索 oracle / 注册拦截（#539） (91e0d06)
+- **risk**: 旧版只读页纳入风控并预取新闻作者 (6b92404)
+
+### Performance
+
+- **image**: 新增 PyO3 原生图像内核加速 legacy 转码与全景切片 (3e9891b)
+- **legacy**: 缩短短正文清洗与缓存清理的匿名请求耗时 (23dce55)
+
+### Changed
+
+- **about**: 把 panorama 应用并入 about（表名不变，权限迁到 about.manage_panoramas） (a51499c)
+- **reviews**: 移除举报模块（前端入口 + 后端 API/模型/权限/测试，旧数据随迁移删除） (ea9a07c)
+- **device-token**: UA 家族独立成列 issued_ua_family；删除无消费方的 issued_ua_hash (4b1f48c)
+
+### Docs
+
+- **legacy**: 重写 legacy 与明文入口运维文档 (cac212b)
+
 ## [1.9.4] - 2026-12-21
 
 > 点歌管理台的「提前生成下周排期」修好了，可以正常抽取下一周的歌单。
