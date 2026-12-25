@@ -171,7 +171,6 @@ INSTALLED_APPS = [
     'common',
     'accounts',
     'about',
-    'panorama',
     'announcements',
     'tasks',
     'messaging',

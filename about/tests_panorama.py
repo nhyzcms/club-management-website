@@ -249,7 +249,7 @@ class PanoramaApiTest(_MediaRootMixin, TestCase):
         self.manager = User.objects.create_user(username="manager", password="pw-12345")
         self.manager.user_permissions.add(
             Permission.objects.get(
-                codename="manage_panoramas", content_type__app_label="panorama",
+                codename="manage_panoramas", content_type__app_label="about",
             )
         )
         self.plain = User.objects.create_user(username="plain", password="pw-12345")
@@ -358,7 +358,7 @@ class PanoramaMetadataPrivacyTest(_MediaRootMixin, TestCase):
         self.manager = User.objects.create_user(username="pano_mgr", password="pw-12345")
         self.manager.user_permissions.add(
             Permission.objects.get(
-                codename="manage_panoramas", content_type__app_label="panorama",
+                codename="manage_panoramas", content_type__app_label="about",
             )
         )
         self.pano = Panorama.objects.create(
