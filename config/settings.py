@@ -417,6 +417,9 @@ RISK_BAN_ENABLED = (
 RISK_SCORE_ENABLED = os.environ.get("RISK_SCORE", "0") != "0"
 RISK_CHALLENGE_ENABLED = os.environ.get("RISK_CHALLENGE", "0") != "0"
 RISK_CHALLENGE_DIFFICULTY = int(os.environ.get("RISK_CHALLENGE_DIFFICULTY", "16"))
+# 评分 band 的处置开关：throttle（80–99 → 429）/ ban（≥100 → RiskBan r9_score 阶梯）；默认关
+RISK_THROTTLE_ENABLED = os.environ.get("RISK_THROTTLE", "0") != "0"
+RISK_SCORE_BAN_ENABLED = os.environ.get("RISK_SCORE_BAN", "0") != "0"
 # 8 个原 Turnstile 入口用哪套人机校验：turnstile（默认）/ pow（自研）/ off
 CHALLENGE_MODE = os.environ.get("CHALLENGE_MODE", "turnstile")
 
