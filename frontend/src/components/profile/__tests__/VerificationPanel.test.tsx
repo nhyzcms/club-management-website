@@ -52,7 +52,7 @@ describe("VerificationPanel（认证方式单一化）", () => {
     expect(screen.queryByPlaceholderText("输入认证码")).toBeNull();
   });
 
-  it("已认证但未绑邮箱：仍保留折叠的绑定入口（仅用于登录 / 找回密码）", async () => {
+  it("已认证但未绑邮箱：引导去安全中心绑定（认证面板不再收邮箱）", async () => {
     statusMock.mockResolvedValueOnce({
       is_verified: true,
       channels: [
@@ -64,13 +64,8 @@ describe("VerificationPanel（认证方式单一化）", () => {
     });
     render(<VerificationPanel />);
 
-    const bindButton = await screen.findByRole("button", {
-      name: "绑定邮箱（仅用于登录 / 找回密码）",
-    });
+    expect(await screen.findByRole("link", { name: "去安全中心绑定邮箱" })).toBeInTheDocument();
     expect(screen.queryByPlaceholderText("email@example.com")).toBeNull();
-    fireEvent.click(bindButton);
-    expect(await screen.findByPlaceholderText("email@example.com")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "绑定邮箱" })).toBeInTheDocument();
   });
 
   it("未认证：不出现「无需再次认证」，各通道表单照常可用", async () => {

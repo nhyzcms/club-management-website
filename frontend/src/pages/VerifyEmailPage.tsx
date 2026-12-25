@@ -15,6 +15,10 @@ export default function VerifyEmailPage() {
   const [searchParams] = useSearchParams();
   const uid = searchParams.get("uid") || "";
   const token = searchParams.get("token") || "";
+  // 2026-12-25 解构：同一落地页两条链 —— 安全中心「绑定 / 改绑邮箱确认」(action=bind&email=)
+  // 与「认证通道 · 邮箱认证」(默认)。
+  const isBind = (searchParams.get("action") || "") === "bind";
+  const bindEmail = searchParams.get("email") || "";
 
   // 认证 token 只用于本次请求；立刻从地址栏与历史记录抹掉（审计 L-1）。
   useEffect(() => {
@@ -32,9 +36,13 @@ export default function VerifyEmailPage() {
       setStatus("error");
       return;
     }
+    if (isBind && !bindEmail) {
+      setStatus("error");
+      return;
+    }
     let cancelled = false;
-    api
-      .verifyEmail(uid, token)
+    const call = isBind ? api.verifyEmailBind(uid, token, bindEmail) : api.verifyEmail(uid, token);
+    call
       .then(() => {
         if (!cancelled) {
           setStatus("success");
@@ -49,7 +57,7 @@ export default function VerifyEmailPage() {
     return () => {
       cancelled = true;
     };
-  }, [uid, token]);
+  }, [uid, token, isBind, bindEmail]);
 
   const goLogin = () => {
     navigate("/");
@@ -60,15 +68,15 @@ export default function VerifyEmailPage() {
     <>
               {status === "loading" && (
                 <>
-                  <h2 style={{ marginBottom: "var(--s-4)" }}>正在认证邮箱…</h2>
+                  <h2 style={{ marginBottom: "var(--s-4)" }}>{isBind ? "正在确认邮箱…" : "正在认证邮箱…"}</h2>
                   <p className="muted">请稍候。</p>
                 </>
               )}
               {status === "success" && (
                 <>
-                  <h2 style={{ marginBottom: "var(--s-4)" }}>邮箱认证成功</h2>
+                  <h2 style={{ marginBottom: "var(--s-4)" }}>{isBind ? "邮箱绑定成功" : "邮箱认证成功"}</h2>
                   <p className="muted" style={{ marginBottom: "var(--s-5)" }}>
-                    你的邮箱已认证，现在可以登录了。
+                    {isBind ? "邮箱已绑定到你的账号。如需把它作为认证通道，请到个人中心发起邮箱认证。" : "你的邮箱已认证，现在可以登录了。"}
                   </p>
                   <button className="btn btn-primary btn-block" type="button" onClick={goLogin}>
                     去登录
@@ -77,9 +85,9 @@ export default function VerifyEmailPage() {
               )}
               {status === "error" && (
                 <>
-                  <h2 style={{ marginBottom: "var(--s-4)" }}>认证失败</h2>
+                  <h2 style={{ marginBottom: "var(--s-4)" }}>{isBind ? "绑定失败" : "认证失败"}</h2>
                   <p className="muted" style={{ marginBottom: "var(--s-5)" }}>
-                    该认证链接无效或已过期。可以重新发送一封认证邮件。
+                    {isBind ? "该绑定链接无效或已过期。请到「账号与安全」重新发送确认邮件。" : "该认证链接无效或已过期。可以重新发送一封认证邮件。"}
                   </p>
                   <button
                     className="btn btn-primary btn-block"

@@ -58,17 +58,26 @@ class VerificationClosedTest(_PolicyTestCase):
         c.force_login(self.user)
         return c
 
-    def test_bind_forbidden(self):
-        # 邮箱用白名单内域名：确保 403 来自「通道关闭」而非后缀白名单
+    def test_bind_allowed_when_verification_closed(self):
+        """2026-12-25 解构：绑定 / 改绑邮箱归安全中心，不随「认证通道总闸」关闭。"""
+        from accounts import stepup
+
+        grant = stepup.issue_grant(self.user, "change_email")
         resp = self._client().post(
             "/auth/verification/email/bind/",
             data=json.dumps({"email": "new@163.com"}),
             content_type="application/json",
+            HTTP_X_STEPUP_GRANT=grant,
         )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        v = Verification.objects.get(user=self.user, channel=Verification.CHANNEL_EMAIL)
+        self.assertEqual(v.identifier, "u@163.com")  # 绑定动作不动通道
+
+    def test_verification_email_send_forbidden(self):
+        """认证通道的「邮箱认证」入口受总闸约束。"""
+        resp = self._client().post("/auth/verification/email/send/")
         self.assertEqual(resp.status_code, 403)
         self.assertEqual(resp.json()["reason"], "verification_closed")
-        v = Verification.objects.get(user=self.user, channel=Verification.CHANNEL_EMAIL)
-        self.assertEqual(v.identifier, "u@163.com")  # unchanged
 
     def test_resend_forbidden(self):
         resp = Client().post(
