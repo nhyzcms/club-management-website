@@ -9,7 +9,6 @@ const CAP_LABELS: Record<string, string> = {
   can_manage_tags: "管理标签",
   can_change_activity: "管理活动",
   can_view_feedback: "查看并了结反馈",
-  can_handle_reports: "处理举报案",
   can_review_collections: "复审征集",
   can_edit_about: "编辑关于",
   can_manage_panoramas: "管理校园全景图",
@@ -80,14 +79,6 @@ const CAP_ICONS: Record<string, ReactNode> = {
   can_view_feedback: (
     <Svg>
       <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-    </Svg>
-  ),
-  can_handle_reports: (
-    <Svg>
-      <path d="M6 4h9l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z" />
-      <path d="M14 4v6h6" />
-      <path d="M8 14h8" />
-      <path d="M8 17h5" />
     </Svg>
   ),
   can_edit_about: (

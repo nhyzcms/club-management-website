@@ -24,7 +24,6 @@ interface MeResponse {
       can_review_content?: boolean;
       can_review_identity?: boolean;
       can_view_feedback?: boolean;
-      can_handle_reports?: boolean;
       can_review_password_reset?: boolean;
       can_manage_exam?: boolean;
     };
@@ -47,7 +46,7 @@ interface Entry {
  *
  * 2026-10-18：新增「工作」分组，把桌面端的工作台功能（审核台、待办、任务、
  * 通知）接到手机版。权限派生与桌面 AppShell 一致：
- * - 审核台：任一审核能力（内容/身份/反馈/举报）即可见；
+ * - 审核台：任一审核能力（内容/身份/反馈）即可见；
  * - 待办：需已认证（与 /auth/inbox/ 的门禁一致）；
  * - 任务与通知：登录即可。
  */
@@ -77,7 +76,6 @@ export default function MobileMePage() {
     permissions.can_review_content ||
     permissions.can_review_identity ||
     permissions.can_view_feedback ||
-    permissions.can_handle_reports ||
     permissions.can_review_password_reset
   );
   // 「进入后台管理」指向 Django admin（其门禁只认 is_staff），与桌面顶栏菜单同一判定
@@ -106,7 +104,7 @@ export default function MobileMePage() {
 
   const work: Entry[] = [
     ...(showReview
-      ? [{ to: "/m/review", label: "审核台", hint: "身份 / 内容 / 反馈 / 举报 / 密码重置" }]
+      ? [{ to: "/m/review", label: "审核台", hint: "身份 / 内容 / 反馈 / 密码重置" }]
       : []),
     ...(canManageExam
       ? [{ to: "/exam", label: "考试日程编辑", hint: "批次、科目与考试时间" }]

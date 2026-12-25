@@ -21,7 +21,6 @@ import SecurityPanel from "../components/profile/SecurityPanel";
 import MuteUserPanel from "../components/profile/MuteUserPanel";
 import NotificationPreferencesPanel from "../components/profile/NotificationPreferencesPanel";
 import AccountDeletionPanel from "../components/profile/AccountDeletionPanel";
-import ReportButton from "../components/ReportButton";
 import { messagingApi } from "../api/messaging";
 import { ROLE_BADGE, type UserProfileData } from "../types/profile";
 import "../styles/profile.css";
@@ -247,7 +246,6 @@ export default function UserProfile() {
             <button className="mw-btn mw-btn-primary" type="button" onClick={startDm} disabled={dmBusy}>
               {dmBusy ? "打开中…" : "发私信"}
             </button>
-            <ReportButton targetType="user" targetId={uid} isOwn={false} compact />
           </div>
         )}
 
@@ -318,7 +316,6 @@ export default function UserProfile() {
                   <button className="btn btn-secondary btn-sm" type="button" onClick={startDm} disabled={dmBusy}>
                     {dmBusy ? "打开中…" : "发私信"}
                   </button>
-                  <ReportButton targetType="user" targetId={uid} isOwn={false} compact />
                 </div>
               )}
               {canMute && <MuteUserPanel userId={uid} />}

@@ -13,7 +13,6 @@ describe("reviewDesk.deskTabs", () => {
         canContent: false,
         canIdentity: false,
         canFeedback: false,
-        canReports: false,
       }),
     ).toEqual([]);
   });
@@ -36,12 +35,11 @@ describe("reviewDesk.deskTabs", () => {
     ]);
   });
 
-  it("全部权限时顺序固定：身份 → 密码重置 → 内容三桌 → 意见反馈 → 举报案", () => {
+  it("全部权限时顺序固定：身份 → 密码重置 → 内容三桌 → 意见反馈", () => {
     const tabs = deskTabs({
       canContent: true,
       canIdentity: true,
       canFeedback: true,
-      canReports: true,
       canPasswordReset: true,
     });
     expect(tabs).toEqual([
@@ -51,7 +49,6 @@ describe("reviewDesk.deskTabs", () => {
       { kind: "activity", label: "活动" },
       { kind: "tutorial", label: "教程" },
       { kind: "feedback", label: "意见反馈" },
-      { kind: "reports", label: "举报案" },
     ]);
   });
 

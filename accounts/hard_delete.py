@@ -95,8 +95,6 @@ _OWNED_FIELDS = (
     ("exam_board", "ExamErrata", "created_by"),
     ("panorama", "Panorama", "created_by"),
     ("reviews", "Feedback", "creator"),
-    ("reviews", "ReportFiling", "reporter"),
-    ("reviews", "ReportCase", "reported_user"),
     ("reviews", "UserMute", "muted_by"),
 )
 

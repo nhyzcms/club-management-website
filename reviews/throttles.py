@@ -24,12 +24,3 @@ class FeedbackUserThrottle(UserRateThrottle):
 
     scope = "feedback_user"
     rate = "10/hour"
-
-
-class ReportDailyThrottle(UserRateThrottle):
-    """已认证成员举报节流：每用户每天 N 条（N 来自 get_policy()）。"""
-
-    scope = "reports_user"
-
-    def get_rate(self):
-        return f"{get_policy().reports_per_user_per_day}/day"

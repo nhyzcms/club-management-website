@@ -167,7 +167,6 @@ class MeViewTest(TestCase):
         perms = self.client.get("/auth/me/").json()["user"]["permissions"]
         self.assertTrue(perms["can_manage_tasks"])
         self.assertTrue(perms["can_view_feedback"])
-        self.assertTrue(perms["can_handle_reports"])
         self.assertFalse(perms["can_manage_news"])
         self.assertTrue(perms["can_manage_comment_thread"])
         self.assertTrue(perms["can_mute_user"])
@@ -965,7 +964,6 @@ class CapabilityKeysContractTest(TestCase):
             "can_manage_tags",
             "can_change_activity",
             "can_view_feedback",
-            "can_handle_reports",
             "can_review_collections",
             "can_edit_about",
             "can_manage_panoramas",
