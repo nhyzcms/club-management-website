@@ -10,7 +10,7 @@ import time
 from django.core.cache import cache
 from django.test import RequestFactory, TestCase, override_settings
 
-from accounts import challenge, risk_score
+from accounts import challenge, risk_score, turnstile
 
 
 class RiskScoreTest(TestCase):
@@ -57,16 +57,17 @@ class RiskScoreTest(TestCase):
         self.assertEqual(risk_score.histogram().get("40"), 1)
 
 
+def _solve(salt: str, difficulty: int) -> str:
+    for nonce in range(2_000_000):
+        digest = hashlib.sha256(f"{salt}:{nonce}".encode()).digest()
+        if int.from_bytes(digest, "big") >> (256 - difficulty) == 0:
+            return str(nonce)
+    raise AssertionError("no nonce")
+
+
 class ChallengeTest(TestCase):
     def setUp(self):
         cache.clear()
-
-    def _solve(self, salt: str, difficulty: int) -> str:
-        for nonce in range(2_000_000):
-            digest = hashlib.sha256(f"{salt}:{nonce}".encode()).digest()
-            if int.from_bytes(digest, "big") >> (256 - difficulty) == 0:
-                return str(nonce)
-        self.fail("no nonce found")
 
     def test_page_renders_self_contained(self):
         resp = self.client.get("/auth/risk-challenge/")
@@ -81,7 +82,7 @@ class ChallengeTest(TestCase):
         difficulty = 8
         expires = int(time.time()) + 100
         sig = challenge._sign(f"{salt}|{difficulty}|{expires}")
-        nonce = self._solve(salt, difficulty)
+        nonce = _solve(salt, difficulty)
         resp = self.client.post(
             "/auth/risk-challenge/verify/",
             data=json.dumps({
@@ -139,3 +140,46 @@ class ChallengeTest(TestCase):
             content_type="application/json",
         )
         self.assertEqual(resp.status_code, 400)
+
+
+class PowChallengeModeTest(TestCase):
+    """8 个 Turnstile 入口的「共用自研 PoW」模式（CHALLENGE_MODE=pow）。"""
+
+    def setUp(self):
+        cache.clear()
+
+    def _issue(self):
+        resp = self.client.get("/auth/pow-challenge/")
+        self.assertEqual(resp.status_code, 200)
+        return resp.json()
+
+    @override_settings(CHALLENGE_MODE="pow", RISK_CHALLENGE_DIFFICULTY=8)
+    def test_issue_then_verify_token(self):
+        q = self._issue()
+        nonce = _solve(q["salt"], q["difficulty"])
+        token = json.dumps({**q, "nonce": nonce})
+        self.assertTrue(turnstile.passes_turnstile(None, token))
+        # 一次性：同 token 再验不通过
+        self.assertFalse(turnstile.passes_turnstile(None, token))
+
+    @override_settings(CHALLENGE_MODE="pow", RISK_CHALLENGE_DIFFICULTY=8)
+    def test_rejects_bad_or_empty(self):
+        self.assertFalse(turnstile.passes_turnstile(None, ""))
+        self.assertFalse(turnstile.passes_turnstile(None, "not-json"))
+        q = self._issue()
+        self.assertFalse(turnstile.passes_turnstile(None, json.dumps({**q, "nonce": "1", "sig": "0" * 32})))
+
+    @override_settings(CHALLENGE_MODE="pow", TURNSTILE_SITE_KEY="k", TURNSTILE_SECRET_KEY="s")
+    def test_public_fields_switch_to_pow(self):
+        fields = turnstile.public_turnstile_fields()
+        self.assertEqual(fields["challenge_mode"], "pow")
+        self.assertTrue(fields["pow_challenge_enabled"])
+        self.assertFalse(fields["turnstile_enabled"])
+        self.assertEqual(fields["turnstile_site_key"], "")
+
+    @override_settings(CHALLENGE_MODE="off", TURNSTILE_SITE_KEY="k", TURNSTILE_SECRET_KEY="s")
+    def test_off_mode_passes(self):
+        self.assertTrue(turnstile.passes_turnstile(None, ""))
+        fields = turnstile.public_turnstile_fields()
+        self.assertEqual(fields["challenge_mode"], "off")
+        self.assertFalse(fields["turnstile_enabled"])

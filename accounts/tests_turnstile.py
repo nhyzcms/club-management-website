@@ -33,7 +33,10 @@ class TurnstileGateTest(SimpleTestCase):
         self.assertFalse(is_turnstile_enabled())
         self.assertEqual(
             public_turnstile_fields(),
-            {"turnstile_enabled": False, "turnstile_site_key": ""},
+            {
+                "turnstile_enabled": False, "turnstile_site_key": "",
+                "challenge_mode": "turnstile", "pow_challenge_enabled": False,
+            },
         )
         self.assertTrue(verify_turnstile(""))
 
@@ -47,7 +50,10 @@ class TurnstileGateTest(SimpleTestCase):
         self.assertFalse(is_turnstile_enabled())
         self.assertEqual(
             public_turnstile_fields(),
-            {"turnstile_enabled": False, "turnstile_site_key": ""},
+            {
+                "turnstile_enabled": False, "turnstile_site_key": "",
+                "challenge_mode": "turnstile", "pow_challenge_enabled": False,
+            },
         )
         self.assertTrue(verify_turnstile(""))
 
@@ -61,7 +67,10 @@ class TurnstileGateTest(SimpleTestCase):
         self.assertTrue(is_turnstile_enabled())
         self.assertEqual(
             public_turnstile_fields(),
-            {"turnstile_enabled": True, "turnstile_site_key": "site"},
+            {
+                "turnstile_enabled": True, "turnstile_site_key": "site",
+                "challenge_mode": "turnstile", "pow_challenge_enabled": False,
+            },
         )
 
     @override_settings(TURNSTILE_SITE_KEY="site", TURNSTILE_SECRET_KEY="secret")

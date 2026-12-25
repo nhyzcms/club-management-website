@@ -172,6 +172,62 @@ def challenge_response(request, status: int = 429):
                         content_type="text/html; charset=utf-8")
 
 
+def issue_view(request):
+    """GET /auth/pow-challenge/ —— 给前端小部件签发 PoW 参数（JSON，不设 cookie）。"""
+    cached = request.GET.get("_")  # 背景：防缓存由前端加时间戳
+    del cached
+    salt = hashlib.sha256(
+        f"{time.time()}-{request.META.get('REMOTE_ADDR', '')}-{time.monotonic_ns()}".encode()
+    ).hexdigest()[:32]
+    difficulty = _difficulty()
+    expires = int(time.time()) + CHALLENGE_TTL
+    return JsonResponse({
+        "salt": salt, "difficulty": difficulty, "expires": expires,
+        "sig": _sign(f"{salt}|{difficulty}|{expires}"),
+    })
+
+
+def verify_pow_token(token: str) -> bool:
+    """校验前端小部件提交的 PoW 凭据（JSON：salt/nonce/difficulty/expires/sig）。
+
+    用于 8 个原 Turnstile 入口（CHALLENGE_MODE=pow）。一次性：同 (salt, nonce) 只认一次。
+    """
+    if not token:
+        return False
+    try:
+        data = json.loads(token)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    salt = str(data.get("salt") or "")
+    nonce = str(data.get("nonce") or "")
+    sig = str(data.get("sig") or "")
+    try:
+        difficulty = int(data.get("difficulty") or 0)
+        expires = int(data.get("expires") or 0)
+    except (TypeError, ValueError):
+        return False
+    if not salt or not sig:
+        return False
+    if expires <= int(time.time()):
+        return False
+    if not hmac.compare_digest(sig, _sign(f"{salt}|{difficulty}|{expires}")):
+        return False
+    if difficulty < 8 or difficulty > 24:
+        return False
+    if not _pow_ok(salt, nonce, difficulty):
+        return False
+    try:
+        from django.core.cache import cache
+
+        if not cache.add(f"rk:pow:{salt}:{nonce}", 1, timeout=CHALLENGE_TTL * 2):
+            return False
+    except Exception:  # pragma: no cover
+        pass
+    return True
+
+
 def challenge_view(request):
     """GET /auth/risk-challenge/ —— 手动打开挑战页（通常由中间件自动返回）。"""
     return challenge_response(request, status=200)
