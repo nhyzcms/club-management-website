@@ -8,7 +8,7 @@ from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.urls import reverse
 from django.utils.html import escape
 
-from . import device_token
+from . import crawler, device_token
 from .devices import session_device_label, session_device_type, session_ip
 from .models import Profile, UserSession
 from .queries import must_change_password_q
@@ -238,6 +238,19 @@ class DeviceTokenMiddleware:
         )
         issued = False
         if not token_id:
+            # 已验证搜索引擎爬虫的公开只读请求：豁免开关打开时跳过发号
+            # （不发 Cookie、不写 DeviceToken 台账、不计风控标记）。
+            crawler_name = crawler.exempt_for(request)
+            if crawler_name and crawler.exempt_active():
+                request.device_token = ""
+                request.device_token_issued = False
+                request.device_token_over_limit = False
+                request.device_token_revoked = False
+                request.device_risk_flags = []
+                response = self.get_response(request)
+                if device_token.LEGACY_COOKIE_NAME in request.COOKIES:
+                    response.delete_cookie(device_token.LEGACY_COOKIE_NAME, path="/")
+                return response
             token_id = device_token.new_token_id()
             issued = True
             device_token.note_issue_burst(request)
@@ -245,6 +258,9 @@ class DeviceTokenMiddleware:
 
         request.device_token = token_id
         request.device_token_issued = issued
+        if not issued:
+            # 带着验签通过的 Cookie 回来 = 这个令牌被真正用过（激活）。
+            device_token.note_used(token_id)
         if not hasattr(request, "device_token_over_limit"):
             request.device_token_over_limit = False
         request.device_token_revoked = device_token.is_revoked(token_id)
