@@ -8,7 +8,33 @@
 """
 from __future__ import annotations
 
+import logging
 import os
+import threading
+import time
+
+logger = logging.getLogger(__name__)
+_WARNING_LOCK = threading.Lock()
+_LAST_WARNING: dict[tuple[str, str], float] = {}
+
+
+def _warn_fallback(operation: str, reason: str, error_type: str = "") -> None:
+    """Log at most once per minute per operation and reason in each worker."""
+    key = (operation, reason)
+    with _WARNING_LOCK:
+        now = time.monotonic()
+        previous = _LAST_WARNING.get(key)
+        if previous is not None and now - previous < 60:
+            return
+        _LAST_WARNING[key] = now
+    logger.warning(
+        "Native image fallback: operation=%s reason=%s exception=%s",
+        operation, reason, error_type or "-",
+    )
+
+
+def _invalid_output(operation: str) -> None:
+    _warn_fallback(operation, "invalid_output")
 
 try:
     import club_native as _club_native
@@ -85,7 +111,7 @@ def jpeg_sof_marker(data: bytes) -> int | None:
     return info[0] if info is not None else None
 
 
-def _call_native(func, *args, **kwargs):
+def _call_native(operation, func, *args, **kwargs):
     """调用 Rust 扩展；把任何原生错误（含 PyO3 ``PanicException``）统一归一为未接管。
 
     PyO3 把 Rust ``panic!`` 转成 ``PanicException``，它继承 ``BaseException`` 而非 ``Exception``，
@@ -96,7 +122,8 @@ def _call_native(func, *args, **kwargs):
         return func(*args, **kwargs)
     except (KeyboardInterrupt, SystemExit):
         raise
-    except BaseException:  # noqa: BLE001 - 故意兜底 BaseException，防 PanicException 逃逸
+    except BaseException as exc:  # noqa: BLE001 - 防 PanicException 逃逸
+        _warn_fallback(operation, "exception", type(exc).__name__)
         return None
 
 
@@ -126,6 +153,7 @@ def legacy_jpeg_bytes(
     if not is_native_enabled() or not data:
         return None
     result = _call_native(
+        "legacy",
         _club_native.legacy_jpeg_bytes,
         data,
         size=size,
@@ -135,24 +163,26 @@ def legacy_jpeg_bytes(
         quality=int(quality),
         use_dct_scale=True,
     )
-    if not result or not isinstance(result, (tuple, list)) or len(result) != 3:
+    if result is None:
         return None
+    if not isinstance(result, (tuple, list)) or len(result) != 3:
+        return _invalid_output("legacy")
     try:
         jpg, out_w, out_h = bytes(result[0]), int(result[1]), int(result[2])
     except (TypeError, ValueError, MemoryError):
-        return None
+        return _invalid_output("legacy")
     info = _jpeg_sof_info(jpg)
     if out_w <= 0 or out_h <= 0 or info is None or info[0] != JPEG_SOF0_BASELINE:
-        return None
+        return _invalid_output("legacy")
     # 报告尺寸必须与 JPEG SOF 帧头里实际编码的像素尺寸一致（防元数据与文件不一致）
     if info[1] != out_w or info[2] != out_h:
-        return None
+        return _invalid_output("legacy")
     if size is not None and (out_w != size[0] or out_h != size[1]):
-        return None
+        return _invalid_output("legacy")
     if size is None and fit_width and out_w > fit_width:
-        return None
+        return _invalid_output("legacy")
     if size is None and not fit_width and (out_w > max_edge or out_h > max_edge):
-        return None
+        return _invalid_output("legacy")
     return jpg
 
 
@@ -172,6 +202,7 @@ def panorama_jpegs(
     if not is_native_enabled() or not data:
         return None
     result = _call_native(
+        "panorama",
         _club_native.panorama_jpegs_bytes,
         data,
         level_widths=[int(w) for w in level_widths],
@@ -180,37 +211,39 @@ def panorama_jpegs(
         max_pixels=int(max_pixels),
         quality=int(quality),
     )
-    if not result or not isinstance(result, (tuple, list)) or len(result) != 3:
+    if result is None:
         return None
+    if not isinstance(result, (tuple, list)) or len(result) != 3:
+        return _invalid_output("panorama")
     try:
         raw_levels, preview_raw, thumb_raw = result
         preview_bytes, thumb_bytes = bytes(preview_raw), bytes(thumb_raw)
         raw_levels = list(raw_levels)
     except (TypeError, ValueError, MemoryError):
-        return None
+        return _invalid_output("panorama")
     prev_info = _jpeg_sof_info(preview_bytes)
     th_info = _jpeg_sof_info(thumb_bytes)
     if not prev_info or prev_info[0] != JPEG_SOF2_PROGRESSIVE or prev_info[1] <= 0 or prev_info[2] <= 0:
-        return None
+        return _invalid_output("panorama")
     if not th_info or th_info[0] != JPEG_SOF2_PROGRESSIVE or th_info[1] <= 0 or th_info[2] <= 0:
-        return None
+        return _invalid_output("panorama")
     if prev_info[1] > int(preview_width) or th_info[1] > int(thumb_width):
-        return None
+        return _invalid_output("panorama")
     if not raw_levels:
-        return None
+        return _invalid_output("panorama")
     levels: list[tuple[int, int, int, bytes]] = []
     for expected_z, item in enumerate(raw_levels):
         if not isinstance(item, (tuple, list)) or len(item) != 4:
-            return None
+            return _invalid_output("panorama")
         try:
             z, w, h = int(item[0]), int(item[1]), int(item[2])
             jpg = bytes(item[3])
         except (TypeError, ValueError, MemoryError):
-            return None
+            return _invalid_output("panorama")
         info = _jpeg_sof_info(jpg)
         if z != expected_z or w <= 0 or h <= 0 or info is None:
-            return None
+            return _invalid_output("panorama")
         if info[0] != JPEG_SOF2_PROGRESSIVE or info[1] != w or info[2] != h:
-            return None
+            return _invalid_output("panorama")
         levels.append((z, w, h, jpg))
     return levels, preview_bytes, thumb_bytes
