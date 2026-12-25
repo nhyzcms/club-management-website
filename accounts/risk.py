@@ -30,6 +30,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import logging
 import re
@@ -71,6 +72,20 @@ FLOOD_MIN_SAMPLES = 20
 LOGIN_WINDOW = 900
 LOGIN_FAIL_THRESHOLD = 10
 LOGIN_USERNAME_THRESHOLD = 5
+
+#: 候选 #2：窗口内 404 的不同路径数（枚举扫描器 vs 正常死链）→ 只记分，不单独封
+DISTINCT_404_WINDOW = 600
+DISTINCT_404_THRESHOLD = 30
+
+#: 候选 #4：账号级登录失败跨 IP 聚合（账号被多 IP 试）→ 只记分，供 step-up/限流
+LOGIN_MULTI_IP_WINDOW = 3600
+LOGIN_MULTI_IP_THRESHOLD = 5
+
+#: 候选 #5：写操作突发且无前置读取（新 token/session 短时连续写且 GET 少）→ 只记分
+WRITE_BURST_WINDOW = 300
+WRITE_BURST_THRESHOLD = 25
+WRITE_BURST_READ_RATIO = 0.2
+WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 #: R6：设备令牌 UA 家族不符（先吊销令牌）；同 IP 窗口内多枚令牌触发就封 IP
 UA_MISMATCH_WINDOW = 3600
@@ -288,10 +303,37 @@ def _rule_r2_404_flood(ctx: ResponseContext) -> None:
         )
 
 
+def _rule_r404_distinct(ctx: ResponseContext) -> None:
+    """候选 #2（2026-12-25）：窗口内 404 的不同路径数 → 枚举扫描信号（只记分）。
+
+    正常站点的死链是零散、少量路径；扫描器是大量**不同**路径。只统计站内路径，
+    静态资源 404 不计。达阈只 ``note_signal``（probe 30），不直接封。
+    """
+    if ctx.status_code != 404:
+        return
+    path = ctx.path or ""
+    if path.startswith(("/static/", "/media/", "/favicon")):
+        return
+    try:
+        digest = hashlib.sha1(path.encode("utf-8", "replace")).hexdigest()[:16]
+        bucket = _bucket(DISTINCT_404_WINDOW)
+        seen = f"rk:r404p:{ctx.prefix}:{bucket}:{digest}"
+        if not cache.add(seen, 1, timeout=DISTINCT_404_WINDOW * 2):
+            return
+        n = _incr(f"rk:r404n:{ctx.prefix}:{bucket}", DISTINCT_404_WINDOW * 2)
+        if n >= DISTINCT_404_THRESHOLD:
+            from . import risk_score
+
+            risk_score.note_signal(ctx.prefix, "r404_distinct")
+    except Exception:  # pragma: no cover
+        logger.exception("r404_distinct 规则异常 prefix=%s", ctx.prefix)
+
+
 #: 响应期规则（拿到 status_code 之后跑）。加规则：写 handler + 加进这个元组。
 RESPONSE_HANDLERS: tuple[Callable[[ResponseContext], None], ...] = (
     _rule_r1_scan,
     _rule_r2_404_flood,
+    _rule_r404_distinct,
 )
 
 
@@ -310,6 +352,23 @@ def note_response(request, status_code: int) -> None:
     # ---- 分母：两个窗口各记一次总请求数（公共输入，不属于某条规则）----
     _incr(f"rk:rq:f:{prefix}:{_bucket(FLOOD_FAST_WINDOW)}", FLOOD_FAST_WINDOW * 2)
     _incr(f"rk:rq:s:{prefix}:{_bucket(FLOOD_SLOW_WINDOW)}", FLOOD_SLOW_WINDOW * 2)
+
+    # 候选 #5：写操作突发且无前置读取 → 只记分（behavior 25）。
+    try:
+        b = _bucket(WRITE_BURST_WINDOW)
+        if request.method in WRITE_METHODS:
+            writes = _incr(f"rk:wr:{prefix}:{b}", WRITE_BURST_WINDOW * 2)
+            if writes == WRITE_BURST_THRESHOLD:
+                reads = int(_get(f"rk:rd:{prefix}:{b}") or 0)
+                if reads <= writes * WRITE_BURST_READ_RATIO:
+                    from . import risk_score
+
+                    note_stat("write_burst")
+                    risk_score.note_signal(prefix, "write_burst")
+        else:
+            _incr(f"rk:rd:{prefix}:{b}", WRITE_BURST_WINDOW * 2)
+    except Exception:  # pragma: no cover
+        logger.exception("write_burst 规则异常 prefix=%s", prefix)
 
     ctx = ResponseContext(
         request=request, status_code=status_code, ip=ip, prefix=prefix, path=path,
@@ -350,6 +409,24 @@ def _rule_r3_login_spray(ctx: LoginFailureContext) -> None:
             cache.set(key, names, LOGIN_WINDOW * 2)
         except Exception:  # pragma: no cover
             pass
+
+    # 候选 #4：账号级登录失败跨 IP 聚合（同账号短时间内被多个 IP 试）→ 只记分
+    if username:
+        try:
+            from . import risk_score
+
+            ub = _bucket(LOGIN_MULTI_IP_WINDOW)
+            ukey = f"rk:lfp:{username}:{ub}"
+            ips = _get(ukey, [])
+            if not isinstance(ips, list):
+                ips = []
+            if ctx.prefix not in ips and len(ips) < 50:
+                ips.append(ctx.prefix)
+                cache.set(ukey, ips, LOGIN_MULTI_IP_WINDOW * 2)
+            if len(ips) >= LOGIN_MULTI_IP_THRESHOLD:
+                risk_score.note_signal(ctx.prefix, "login_fail_multi_ip")
+        except Exception:  # pragma: no cover
+            logger.exception("login_fail_multi_ip 规则异常")
 
     if fails < LOGIN_FAIL_THRESHOLD or len(names) < LOGIN_USERNAME_THRESHOLD:
         return
@@ -393,11 +470,25 @@ class DeviceFlagContext:
 def _flag_new_token_burst(ctx: DeviceFlagContext) -> None:
     """R5 信号：同 IP 新令牌爆发 → 只统计，不封 IP（校园 NAT 开学季会误伤）。"""
     note_stat("flag_token_burst")
+    try:
+        from . import risk_score
+        from .utils import get_client_ip
+
+        risk_score.note_signal(ip_prefix(get_client_ip(ctx.request) or ""), "new_token_burst")
+    except Exception:  # pragma: no cover
+        pass
 
 
 def _flag_ip_hop(ctx: DeviceFlagContext) -> None:
     """R4 信号：同 token 一天内跳 N 个 IP → **作废令牌**，不封 IP。"""
     note_stat("flag_ip_hop")
+    try:
+        from . import risk_score
+        from .utils import get_client_ip
+
+        risk_score.note_signal(ip_prefix(get_client_ip(ctx.request) or ""), "ip_hop")
+    except Exception:  # pragma: no cover
+        pass
     if not (enforce() and ctx.token_id):
         return
     from .device_token import mark_revoked
@@ -423,6 +514,13 @@ def _flag_ua_mismatch(ctx: DeviceFlagContext) -> None:
     * 够阈值（同 IP 60 分钟内 ``UA_MISMATCH_THRESHOLD`` 枚令牌）→ 封该 IP。
     """
     note_stat("flag_ua_mismatch")
+    try:
+        from . import risk_score
+        from .utils import get_client_ip
+
+        risk_score.note_signal(ip_prefix(get_client_ip(ctx.request) or ""), "ua_mismatch")
+    except Exception:  # pragma: no cover
+        pass
     if not (enforce() and ctx.token_id):
         return
     from .device_token import mark_revoked
@@ -518,6 +616,12 @@ def create_ban(prefix: str, rule: str, *, scope: str | None = None, evidence: di
     """
     if not enabled() or not prefix:
         return None
+    try:
+        from . import risk_score
+
+        risk_score.note_signal(prefix, rule)  # 影子分：硬规则命中同样记进评分层
+    except Exception:  # pragma: no cover
+        pass
     from .models import RiskBan
 
     try:

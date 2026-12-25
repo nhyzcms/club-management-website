@@ -66,6 +66,30 @@ export function renderTurnstile(
   });
 }
 
+/** 自研 PoW（2026-12-25 新风控）：找 nonce 使 sha256(salt:nonce) 前 difficulty bit 为 0。 */
+async function solvePow(salt: string, difficulty: number): Promise<string> {
+  const enc = new TextEncoder();
+  const fullBytes = Math.floor(difficulty / 8);
+  const rem = difficulty % 8;
+  const mask = rem ? (0xff << (8 - rem)) & 0xff : 0;
+  for (let nonce = 0; nonce < 2_000_000; nonce++) {
+    const buf = await crypto.subtle.digest("SHA-256", enc.encode(`${salt}:${nonce}`));
+    const bytes = new Uint8Array(buf);
+    let ok = true;
+    for (let i = 0; i < fullBytes; i++) {
+      if (bytes[i] !== 0) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok && rem) {
+      if ((bytes[fullBytes] & mask) !== 0) ok = false;
+    }
+    if (ok) return String(nonce);
+  }
+  throw new Error("pow");
+}
+
 export function useTurnstile(active = true): {
   containerRef: RefObject<HTMLDivElement | null>;
   token: string;
@@ -75,13 +99,47 @@ export function useTurnstile(active = true): {
 } {
   const policy = useSitePolicy();
   const policyReady = useSitePolicyReady();
-  const enabled = Boolean(active && policy.turnstile_enabled && policy.turnstile_site_key);
+  const powMode = Boolean(policy.pow_challenge_enabled);
+  const enabled = Boolean(
+    active && (powMode || (policy.turnstile_enabled && policy.turnstile_site_key))
+  );
   const [token, setToken] = useState("");
+  const [powGen, setPowGen] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
 
+  // 自研 PoW 模式（CHALLENGE_MODE=pow）：拉参数 → 浏览器算 nonce → token = JSON 凭据
   useEffect(() => {
-    if (!enabled) {
+    if (!powMode || !active) return;
+    let cancelled = false;
+    setToken("");
+    const run = async () => {
+      try {
+        const res = await fetch("/auth/pow-challenge/", {
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (!res.ok) throw new Error("pow issue");
+        const q = (await res.json()) as {
+          salt: string;
+          difficulty: number;
+          expires: number;
+          sig: string;
+        };
+        const nonce = await solvePow(q.salt, q.difficulty);
+        if (!cancelled) setToken(JSON.stringify({ ...q, nonce }));
+      } catch {
+        if (!cancelled) setToken("");
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [powMode, active, powGen]);
+
+  useEffect(() => {
+    if (!enabled || powMode) {
       setToken("");
       return;
     }
@@ -118,10 +176,14 @@ export function useTurnstile(active = true): {
       widgetIdRef.current = null;
       if (id && window.turnstile) window.turnstile.remove(id);
     };
-  }, [enabled, policy.turnstile_site_key]);
+  }, [enabled, powMode, policy.turnstile_site_key]);
 
   const reset = () => {
     setToken("");
+    if (powMode) {
+      setPowGen((g) => g + 1);
+      return;
+    }
     if (widgetIdRef.current && window.turnstile) {
       window.turnstile.reset(widgetIdRef.current);
     }
