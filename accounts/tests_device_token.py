@@ -4,10 +4,12 @@
 （业务侧的判重 / 限流在各自模块里测）。
 """
 import re
+from datetime import timedelta
 from unittest import mock
 
 from django.core.cache import cache
 from django.test import RequestFactory, TestCase, override_settings
+from django.utils import timezone
 
 from . import device_token
 from .device_token import (
@@ -263,3 +265,137 @@ class UaFamilyFlagTest(TestCase):
     def test_unknown_token_is_not_flagged(self):
         flags = device_token.assess_request(self._req(self.UA_FIREFOX), "c" * 32)
         self.assertNotIn("ua_mismatch", flags)
+
+
+class ActivationAndPurgeTest(TestCase):
+    """激活（last_seen_at）与未激活回收（2026-12-25）。"""
+
+    def setUp(self):
+        cache.clear()
+
+    def _make(self, token_id, *, hours_ago=0, **kw):
+        row = DeviceToken.objects.create(token_id=token_id, **kw)
+        if hours_ago:
+            DeviceToken.objects.filter(pk=row.pk).update(
+                issued_at=timezone.now() - timedelta(hours=hours_ago)
+            )
+            row.refresh_from_db()
+        return row
+
+    def test_cookie_request_activates_token(self):
+        row = self._make("a" * 32)
+        self.assertIsNone(row.last_seen_at)
+        set_device_token(self.client, "a" * 32)
+        self.client.get("/auth/csrf/")
+        row.refresh_from_db()
+        self.assertIsNotNone(row.last_seen_at)
+
+    def test_activation_written_only_once(self):
+        row = self._make("b" * 32)
+        set_device_token(self.client, "b" * 32)
+        self.client.get("/auth/csrf/")
+        row.refresh_from_db()
+        first = row.last_seen_at
+        self.assertIsNotNone(first)
+        self.client.get("/auth/csrf/")
+        row.refresh_from_db()
+        self.assertEqual(row.last_seen_at, first)
+
+    def test_issued_request_does_not_activate(self):
+        self.client.get("/auth/csrf/")
+        row = DeviceToken.objects.get()
+        self.assertIsNone(row.last_seen_at)
+
+    def test_purge_only_stale_unactivated(self):
+        self._make("a" * 32, hours_ago=2)              # 逾期待删
+        self._make("b" * 32)                           # 宽限期内
+        self._make("c" * 32, hours_ago=2,
+                   last_seen_at=timezone.now())        # 已激活
+        self._make("d" * 32, hours_ago=2,
+                   revoked_at=timezone.now())          # 封禁台账
+        removed = device_token.purge_unactivated()
+        self.assertEqual(removed, 1)
+        self.assertEqual(
+            set(DeviceToken.objects.values_list("token_id", flat=True)),
+            {"b" * 32, "c" * 32, "d" * 32},
+        )
+
+    def test_purge_batch_limit(self):
+        for i in range(3):
+            self._make(f"{i:032d}", hours_ago=2)
+        self.assertEqual(device_token.purge_unactivated(batch=2), 2)
+        self.assertEqual(device_token.purge_unactivated(batch=2), 1)
+
+    def test_lazy_purge_runs_on_issue_once_per_window(self):
+        self._make("a" * 32, hours_ago=2)
+        self.client.get("/auth/csrf/")               # 发号 → 惰性回收触发
+        self.assertFalse(DeviceToken.objects.filter(token_id="a" * 32).exists())
+
+        self._make("b" * 32, hours_ago=2)
+        self.client.cookies.pop(COOKIE_NAME, None)   # 再发号：闸门还在 → 不回收
+        self.client.get("/auth/csrf/")
+        self.assertTrue(DeviceToken.objects.filter(token_id="b" * 32).exists())
+
+        cache.delete(device_token.GC_CACHE_KEY)
+        self.client.cookies.pop(COOKIE_NAME, None)
+        self.client.get("/auth/csrf/")               # 闸门过期 → 再回收
+        self.assertFalse(DeviceToken.objects.filter(token_id="b" * 32).exists())
+
+    def test_activation_write_failure_does_not_break_request(self):
+        set_device_token(self.client, "e" * 32)
+        with mock.patch.object(DeviceToken.objects, "create", side_effect=RuntimeError("boom")):
+            resp = self.client.get("/auth/csrf/")
+        self.assertEqual(resp.status_code, 200)
+
+    def test_note_used_survives_cache_outage(self):
+        self._make("f" * 32)
+        with mock.patch("accounts.device_token.cache.add", side_effect=RuntimeError("down")):
+            device_token.note_used("f" * 32)
+        # 缓存故障时不记，但也不抛
+        self.assertIsNone(DeviceToken.objects.get(token_id="f" * 32).last_seen_at)
+
+
+class DeviceTokenGcCommandTest(TestCase):
+    def setUp(self):
+        cache.clear()
+
+    def test_dry_run_then_all(self):
+        from io import StringIO
+        from django.core.management import call_command
+
+        for i in range(2):
+            row = DeviceToken.objects.create(token_id=f"{i:032d}")
+            DeviceToken.objects.filter(pk=row.pk).update(
+                issued_at=timezone.now() - timedelta(hours=2)
+            )
+
+        out = StringIO()
+        call_command("device_token_gc", "--dry-run", stdout=out)
+        self.assertIn("2", out.getvalue())
+        self.assertEqual(DeviceToken.objects.count(), 2)
+
+        out = StringIO()
+        call_command("device_token_gc", "--all", stdout=out)
+        self.assertIn("2", out.getvalue())
+        self.assertEqual(DeviceToken.objects.count(), 0)
+
+    def test_backfill_used_marks_referenced_tokens(self):
+        from io import StringIO
+        from django.core.management import call_command
+        from .models import UserSession
+        from django.contrib.auth import get_user_model
+
+        user = get_user_model().objects.create(username="gc_backfill_user")
+        token_id = "c" * 32
+        row = DeviceToken.objects.create(token_id=token_id)
+        DeviceToken.objects.filter(pk=row.pk).update(
+            issued_at=timezone.now() - timedelta(hours=2)
+        )
+        UserSession.objects.create(
+            user=user, session_key="gcbackfillsession", device_id=token_id,
+        )
+
+        out = StringIO()
+        call_command("device_token_gc", "--backfill-used", "--all", stdout=out)
+        row.refresh_from_db()
+        self.assertIsNotNone(row.last_seen_at)   # 被引用过 → 回填、保留

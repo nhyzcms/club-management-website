@@ -1292,9 +1292,10 @@ class DeviceTokenAdmin(admin.ModelAdmin):
     """
 
     list_display = (
-        "token_id", "issued_at", "issued_ip", "over_limit", "risk_flags", "revoked_at",
+        "token_id", "issued_at", "issued_ip", "over_limit", "risk_flags",
+        "last_seen_at", "revoked_at",
     )
-    list_filter = ("over_limit", "revoked_at")
+    list_filter = ("over_limit", "revoked_at", ("last_seen_at", admin.EmptyFieldListFilter))
     search_fields = ("token_id", "issued_ip")
     date_hierarchy = "issued_at"
     ordering = ("-issued_at", "-id")
