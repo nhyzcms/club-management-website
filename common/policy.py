@@ -47,6 +47,9 @@ DEFAULT_DEVICE_IP_HOP_PER_DAY = 15
 # R2（404 洪水）单独开关：它是四条封禁规则里唯一可能误伤真人的一条（其余三条
 # 只对扫描器 / 撞库成立），2026-12-04 起默认开；误杀人工解封。
 DEFAULT_RISK_BAN_R2_ENABLED = True
+# 已验证搜索引擎爬虫的有限豁免（2026-12-25）：默认关 = 只记 crawler_verified
+# 计数观察；打开后已验证爬虫的公开只读请求免发设备令牌、免 R2 404 洪水计分。
+DEFAULT_CRAWLER_EXEMPT_ENABLED = False
 # 调研作答频控（issue #377）：「一人一份」由 dedupe_key 唯一约束保证；这一层防的是
 # 「换设备 / 换 IP 反复提交不同问卷」与「同一出口的脚本高频」。默认值足够一个班在
 # 同一 NAT 出口下填完，对脚本是硬上限。
@@ -96,6 +99,7 @@ class SitePolicy:
     new_token_burst_per_ip_per_hour: int
     device_ip_hop_per_day: int
     risk_ban_r2_enabled: bool
+    crawler_exempt_enabled: bool
     survey_respond_per_ip_per_hour: int
     survey_respond_per_device_per_hour: int
     survey_upload_daily_bytes: int
@@ -135,6 +139,7 @@ class SitePolicy:
             new_token_burst_per_ip_per_hour=DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR,
             device_ip_hop_per_day=DEFAULT_DEVICE_IP_HOP_PER_DAY,
             risk_ban_r2_enabled=DEFAULT_RISK_BAN_R2_ENABLED,
+            crawler_exempt_enabled=DEFAULT_CRAWLER_EXEMPT_ENABLED,
             survey_respond_per_ip_per_hour=DEFAULT_SURVEY_RESPOND_PER_IP_PER_HOUR,
             survey_respond_per_device_per_hour=DEFAULT_SURVEY_RESPOND_PER_DEVICE_PER_HOUR,
             survey_upload_daily_bytes=DEFAULT_SURVEY_UPLOAD_DAILY_BYTES,
@@ -259,6 +264,9 @@ def _snapshot(rows) -> SitePolicy:
         ),
         risk_ban_r2_enabled=pick(
             rate, "risk_ban_r2_enabled", DEFAULT_RISK_BAN_R2_ENABLED,
+        ),
+        crawler_exempt_enabled=pick(
+            rate, "crawler_exempt_enabled", DEFAULT_CRAWLER_EXEMPT_ENABLED,
         ),
         survey_respond_per_ip_per_hour=pick(
             rate, "survey_respond_per_ip_per_hour", DEFAULT_SURVEY_RESPOND_PER_IP_PER_HOUR,
