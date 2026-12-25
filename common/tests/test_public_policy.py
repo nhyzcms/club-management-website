@@ -25,6 +25,9 @@ PUBLIC_KEYS = {
     "sync_upload_max_bytes",
     "turnstile_enabled",
     "turnstile_site_key",
+    # 2026-12-25 新风控：8 入口人机校验模式（turnstile / pow / off）
+    "challenge_mode",
+    "pow_challenge_enabled",
 }
 
 
@@ -69,5 +72,9 @@ class PublicPolicySnapshotTest(TestCase):
         """字段集合本身冻结——扩公开面必须是一次显式改动。"""
         self.assertEqual(
             set(PUBLIC_POLICY_FIELDS),
-            PUBLIC_KEYS - {"turnstile_enabled", "turnstile_site_key"},
+            PUBLIC_KEYS
+            - {
+                "turnstile_enabled", "turnstile_site_key",
+                "challenge_mode", "pow_challenge_enabled",
+            },
         )
