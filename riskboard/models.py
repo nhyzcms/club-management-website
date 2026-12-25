@@ -1,0 +1,74 @@
+"""风控系统开关（2026-12-25 新风控 · 后台可配）。
+
+单例表（pk 恒为 1）；保存后自动清 ``common.policy`` 缓存，立即生效。
+读取入口统一走 ``common.policy.get_policy()``（见 SitePolicy 的 risk_* 字段）。
+"""
+from django.core.validators import MaxValueValidator, MinValueValidator
+from django.db import models
+
+from common.models import _SingletonPolicy
+
+CHALLENGE_MODE_CHOICES = (
+    ("turnstile", "Turnstile（Cloudflare）"),
+    ("pow", "自研 PoW"),
+    ("off", "关闭"),
+)
+
+
+class RiskPolicy(_SingletonPolicy):
+    """风控系统总开关与分档处置开关。"""
+
+    risk_score_enabled = models.BooleanField(
+        "启用评分系统",
+        default=False,
+        help_text=(
+            "总开关。开启后按 IP 前缀（IPv4 /32、IPv6 /64）在 1 小时窗口内累积信号分，"
+            "并写分数直方图；关闭则信号不再计分。"
+        ),
+    )
+    risk_challenge_enabled = models.BooleanField(
+        "启用挑战页（60–79 分）",
+        default=False,
+        help_text=(
+            "分数落 challenge 档、且该 IP 前缀没有有效 risk_pass 时："
+            "浏览器导航请求返回自研 PoW 挑战页。需先启用评分系统。"
+        ),
+    )
+    risk_throttle_enabled = models.BooleanField(
+        "启用限流 429（80–99 分）",
+        default=False,
+        help_text=(
+            "分数落 throttle 档时返回 429 + Retry-After（到当前小时桶结束，最长 1 小时）。"
+            "豁免 /auth/ /admin/ /static/ /media/ 与已登录用户。需先启用评分系统。"
+        ),
+    )
+    risk_score_ban_enabled = models.BooleanField(
+        "启用评分封禁（≥100 分）",
+        default=False,
+        help_text=(
+            "分数落 ban 档时落一条 RiskBan（规则 r9_score，阶梯 1h → 6h → 1d）并返回 403。"
+            "只作用于匿名请求（已登录用户豁免）。需先启用评分系统。"
+        ),
+    )
+    challenge_mode = models.CharField(
+        "人机校验模式（8 个入口）",
+        max_length=16,
+        choices=CHALLENGE_MODE_CHOICES,
+        default="turnstile",
+        help_text=(
+            "注册 / 密码重置 / 找回密码 / 重发认证邮件 / 游客投票 / 明信片登记 / "
+            "明信片建议 / 匿名反馈 这 8 个入口用哪套人机校验。"
+        ),
+    )
+    challenge_difficulty = models.PositiveSmallIntegerField(
+        "PoW 难度（bit）",
+        default=16,
+        validators=[MinValueValidator(8), MaxValueValidator(24)],
+        help_text=(
+            "仅自研 PoW 使用：浏览器要找 nonce 使 sha256(salt:nonce) 前 N bit 为 0。"
+            "16 bit 手机一般 <1 秒；越大越慢。"
+        ),
+    )
+    class Meta:
+        verbose_name = "风控开关"
+        verbose_name_plural = "风控开关"

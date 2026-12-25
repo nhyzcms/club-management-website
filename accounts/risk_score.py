@@ -4,9 +4,11 @@
 - 键：IP 前缀（IPv4 ``/32``、IPv6 ``/64``，与 ``accounts.risk.ip_prefix`` 同款）。
 - 信号按 1 小时桶累加：同一信号同一 prefix 每小时只记一次（防同一波刷满）。
 - 类别内收益递减：同 category 只取最高分，其余 ×0.5；总分截断 0–100。
-- 开关（env，默认关）：
-    ``RISK_SCORE_ENABLED``      — 算分 + 记直方图（影子，不做任何处置）
-    ``RISK_CHALLENGE_ENABLED``  — 分数到 challenge 档时真的出挑战页
+- 开关（后台「风控系统」→ RiskPolicy，默认全关）：
+    ``risk_score_enabled``      — 评分总开关（关 = 信号不计分）
+    ``risk_challenge_enabled``  — 分数到 challenge 档时出 PoW 挑战页
+    ``risk_throttle_enabled``   — 分数到 throttle 档时回 429 + Retry-After
+    ``risk_score_ban_enabled``  — 分数到 ban 档时落 RiskBan（r9_score）
 """
 from __future__ import annotations
 
@@ -51,24 +53,34 @@ SIGNALS: dict[str, tuple[str, int]] = {
 CATEGORIES = tuple(sorted({cat for cat, _ in SIGNALS.values()}))
 
 
+def _policy():
+    try:
+        from common.policy import get_policy
+
+        return get_policy()
+    except Exception:  # pragma: no cover - 策略读不到 = 全关（宁可少拦）
+        return None
+
+
 def enabled() -> bool:
-    """影子开关：算了分也没有任何处置，只写统计。"""
-    return bool(getattr(settings, "RISK_SCORE_ENABLED", False))
+    """评分系统总开关（后台「风控系统」→ risk_score_enabled）。关 = 信号不计分。"""
+    policy = _policy()
+    return bool(getattr(policy, "risk_score_enabled", False)) if policy else False
 
 
 def challenge_enabled() -> bool:
-    """真要出挑战页。必须先开 ``RISK_SCORE_ENABLED``。"""
-    return bool(getattr(settings, "RISK_CHALLENGE_ENABLED", False)) and enabled()
+    """真要出挑战页。必须先开评分总开关。"""
+    return enabled() and bool(getattr(_policy(), "risk_challenge_enabled", False))
 
 
 def throttle_enabled() -> bool:
-    """评分到 throttle 档（80–99）真的回 429 + Retry-After。必须先开 RISK_SCORE_ENABLED。"""
-    return bool(getattr(settings, "RISK_THROTTLE_ENABLED", False)) and enabled()
+    """评分到 throttle 档（80–99）真的回 429 + Retry-After。必须先开评分总开关。"""
+    return enabled() and bool(getattr(_policy(), "risk_throttle_enabled", False))
 
 
 def score_ban_enabled() -> bool:
-    """评分到 ban 档（≥100）真的落 RiskBan（r9_score 阶梯）。必须先开 RISK_SCORE_ENABLED。"""
-    return bool(getattr(settings, "RISK_SCORE_BAN_ENABLED", False)) and enabled()
+    """评分到 ban 档（≥100）真的落 RiskBan（r9_score 阶梯）。必须先开评分总开关。"""
+    return enabled() and bool(getattr(_policy(), "risk_score_ban_enabled", False))
 
 
 def _bucket(now: float | None = None) -> int:
@@ -94,7 +106,7 @@ def _hist_key(score: int) -> str:
 
 def note_signal(prefix: str, signal: str, *, points: int | None = None) -> int:
     """记一枚信号，返回当前分数（缓存故障返回 0，绝不抛）。"""
-    if not prefix:
+    if not prefix or not enabled():
         return 0
     cat, default_pts = SIGNALS.get(signal, ("misc", 10))
     pts = default_pts if points is None else int(points)

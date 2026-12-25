@@ -50,6 +50,13 @@ DEFAULT_RISK_BAN_R2_ENABLED = True
 # 已验证搜索引擎爬虫的有限豁免（2026-12-25）：默认关 = 只记 crawler_verified
 # 计数观察；打开后已验证爬虫的公开只读请求免发设备令牌、免 R2 404 洪水计分。
 DEFAULT_CRAWLER_EXEMPT_ENABLED = False
+# 新风控系统（2026-12-25）：评分/挑战/限流/封禁 四档 + 人机校验模式；在后台「风控系统」配置。
+DEFAULT_RISK_SCORE_ENABLED = False
+DEFAULT_RISK_CHALLENGE_ENABLED = False
+DEFAULT_RISK_THROTTLE_ENABLED = False
+DEFAULT_RISK_SCORE_BAN_ENABLED = False
+DEFAULT_CHALLENGE_MODE = "turnstile"
+DEFAULT_CHALLENGE_DIFFICULTY = 16
 # 调研作答频控（issue #377）：「一人一份」由 dedupe_key 唯一约束保证；这一层防的是
 # 「换设备 / 换 IP 反复提交不同问卷」与「同一出口的脚本高频」。默认值足够一个班在
 # 同一 NAT 出口下填完，对脚本是硬上限。
@@ -111,6 +118,13 @@ class SitePolicy:
     verification_valid_days: int
     admin_valid_days: int
     registration_verify_days: int
+    # 新风控（2026-12-25 · riskboard.RiskPolicy）
+    risk_score_enabled: bool
+    risk_challenge_enabled: bool
+    risk_throttle_enabled: bool
+    risk_score_ban_enabled: bool
+    challenge_mode: str
+    challenge_difficulty: int
 
     @classmethod
     def defaults(cls) -> SitePolicy:
@@ -151,6 +165,12 @@ class SitePolicy:
             verification_valid_days=DEFAULT_VERIFICATION_VALID_DAYS,
             admin_valid_days=DEFAULT_ADMIN_VALID_DAYS,
             registration_verify_days=DEFAULT_REGISTRATION_VERIFY_DAYS,
+            risk_score_enabled=DEFAULT_RISK_SCORE_ENABLED,
+            risk_challenge_enabled=DEFAULT_RISK_CHALLENGE_ENABLED,
+            risk_throttle_enabled=DEFAULT_RISK_THROTTLE_ENABLED,
+            risk_score_ban_enabled=DEFAULT_RISK_SCORE_BAN_ENABLED,
+            challenge_mode=DEFAULT_CHALLENGE_MODE,
+            challenge_difficulty=DEFAULT_CHALLENGE_DIFFICULTY,
         )
 
 
@@ -182,6 +202,7 @@ def _snapshot(rows) -> SitePolicy:
     rate = rows.get("rate")
     upload = rows.get("upload")
     content = rows.get("content")
+    risk = rows.get("risk")
 
     def pick(row, name, default):
         return getattr(row, name, default) if row is not None else default
@@ -294,6 +315,12 @@ def _snapshot(rows) -> SitePolicy:
         registration_verify_days=pick(
             auth, "registration_verify_days", DEFAULT_REGISTRATION_VERIFY_DAYS,
         ),
+        risk_score_enabled=pick(risk, "risk_score_enabled", DEFAULT_RISK_SCORE_ENABLED),
+        risk_challenge_enabled=pick(risk, "risk_challenge_enabled", DEFAULT_RISK_CHALLENGE_ENABLED),
+        risk_throttle_enabled=pick(risk, "risk_throttle_enabled", DEFAULT_RISK_THROTTLE_ENABLED),
+        risk_score_ban_enabled=pick(risk, "risk_score_ban_enabled", DEFAULT_RISK_SCORE_BAN_ENABLED),
+        challenge_mode=pick(risk, "challenge_mode", DEFAULT_CHALLENGE_MODE),
+        challenge_difficulty=pick(risk, "challenge_difficulty", DEFAULT_CHALLENGE_DIFFICULTY),
     )
 
 
@@ -314,11 +341,14 @@ def get_policy() -> SitePolicy:
     )
 
     try:
+        from riskboard.models import RiskPolicy
+
         rows = {
             "auth": AuthPolicy.objects.filter(pk=1).first(),
             "rate": RateLimitPolicy.objects.filter(pk=1).first(),
             "upload": UploadPolicy.objects.filter(pk=1).first(),
             "content": ContentPolicy.objects.filter(pk=1).first(),
+            "risk": RiskPolicy.objects.filter(pk=1).first(),
         }
     except (OperationalError, ProgrammingError):
         return SitePolicy.defaults()

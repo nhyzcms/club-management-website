@@ -1,0 +1,146 @@
+{% extends "admin/change_form.html" %}
+
+{% block content_title %}<h1>风控系统 · 总览与开关</h1>{% endblock %}
+
+{% block extrastyle %}{{ block.super }}
+<style>
+.rk-overview{margin:0 0 18px}
+.rk-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin:0 0 14px}
+.rk-card{border:1px solid var(--hairline-color,#d9d9d9);border-radius:8px;padding:10px 14px;background:var(--body-bg,#fff)}
+.rk-card .rk-k{font-size:12px;color:var(--body-quiet-color,#666);margin-bottom:4px}
+.rk-card .rk-v{font-size:18px;font-weight:600}
+.rk-on{color:#1a7f37}
+.rk-off{color:#9a6700}
+.rk-module{border:1px solid var(--hairline-color,#d9d9d9);border-radius:8px;margin:0 0 14px;overflow:hidden}
+.rk-module h2{margin:0;padding:8px 14px;font-size:14px;background:var(--darkened-bg,#f5f5f5)}
+.rk-module .rk-body{padding:10px 14px}
+table.rk-tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+table.rk-tbl th,table.rk-tbl td{padding:4px 6px;border-bottom:1px solid var(--hairline-color,#eee);text-align:left;vertical-align:middle}
+table.rk-tbl tr:last-child td{border-bottom:0}
+.rk-bar{background:#2a6fb8;height:9px;border-radius:3px;min-width:1px}
+.rk-muted{color:var(--body-quiet-color,#888);font-size:12px;margin:6px 0 0}
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="rk-overview">
+  {% with o=risk_overview %}
+  <div class="rk-cards">
+    <div class="rk-card">
+      <div class="rk-k">评分系统（总开关）</div>
+      <div class="rk-v {% if o.score_enabled %}rk-on{% else %}rk-off{% endif %}">
+        {% if o.score_enabled %}已开启{% else %}已关闭{% endif %}
+      </div>
+      <div class="rk-muted">人机校验：{{ o.challenge_mode }} · PoW 难度 {{ o.difficulty }} bit</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">挑战页（60–79 分）</div>
+      <div class="rk-v {% if o.challenge_enabled %}rk-on{% else %}rk-off{% endif %}">
+        {% if o.challenge_enabled %}生效中{% else %}未启用{% endif %}
+      </div>
+      <div class="rk-muted">挑战展示 {{ o.challenge.shown|default:"0" }} · 通过 {{ o.challenge.passed|default:"0" }}{% if o.challenge.pass_pct != None %}（{{ o.challenge.pass_pct }}%）{% endif %}</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">限流 429（80–99 分）</div>
+      <div class="rk-v {% if o.throttle_enabled %}rk-on{% else %}rk-off{% endif %}">
+        {% if o.throttle_enabled %}生效中{% else %}未启用{% endif %}
+      </div>
+      <div class="rk-muted">今日已限流 {{ o.throttled_today }} 次</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">评分封禁（≥100 分）</div>
+      <div class="rk-v {% if o.score_ban_enabled %}rk-on{% else %}rk-off{% endif %}">
+        {% if o.score_ban_enabled %}生效中{% else %}未启用{% endif %}
+      </div>
+      <div class="rk-muted">当前生效封禁 {{ o.active_bans }} 条</div>
+    </div>
+  </div>
+
+  <div class="rk-module">
+    <h2>档位与当前生效状态</h2>
+    <div class="rk-body">
+      <table class="rk-tbl">
+        <tr><th>档位</th><th>分数</th><th>动作</th><th>当前</th></tr>
+        {% for b in o.bands %}
+        <tr>
+          <td>{{ b.name }}</td><td>{{ b.range }}</td><td>{{ b.action }}</td>
+          <td>{% if b.enabled %}<span class="rk-on">生效</span>{% else %}<span class="rk-off">未启用</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </table>
+    </div>
+  </div>
+
+  <div class="rk-module">
+    <h2>今日 / 近 {{ o.days }} 日计数</h2>
+    <div class="rk-body">
+      <table class="rk-tbl">
+        <tr><th>指标</th><th>今日</th><th>{{ o.days }} 天合计</th></tr>
+        {% for m in o.metrics %}
+        <tr><td>{{ m.label }}</td><td>{{ m.today }}</td><td>{{ m.week }}</td></tr>
+        {% endfor %}
+      </table>
+    </div>
+  </div>
+
+  <div class="rk-module">
+    <h2>分数直方图（近 {{ o.days }} 天，共 {{ o.dist_total }} 次计分）</h2>
+    <div class="rk-body">
+      {% if o.dist %}
+      <table class="rk-tbl">
+        <tr><th style="width:80px">分数段</th><th style="width:60px">次数</th><th>分布</th></tr>
+        {% for d in o.dist %}
+        <tr>
+          <td>{{ d.label }}</td><td>{{ d.count }}</td>
+          <td><div class="rk-bar" style="width:{{ d.pct }}%"></div></td>
+        </tr>
+        {% endfor %}
+      </table>
+      {% else %}
+      <p class="rk-muted">暂无分数记录（评分关闭，或尚无信号命中）。</p>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="rk-module">
+    <h2>自学习建议（仅建议，不会自动生效）</h2>
+    <div class="rk-body">
+      <table class="rk-tbl">
+        <tr><th>样本</th><th>p95</th><th>p99</th><th>p99.9</th><th>建议 challenge 阈值</th></tr>
+        <tr>
+          <td>{{ o.hints.samples|default:"0" }}</td>
+          <td>{{ o.hints.p95|default_if_none:"—" }}</td>
+          <td>{{ o.hints.p99|default_if_none:"—" }}</td>
+          <td>{{ o.hints.p999|default_if_none:"—" }}</td>
+          <td>{{ o.hints.suggested_challenge|default_if_none:"—（样本不足）" }}</td>
+        </tr>
+      </table>
+      <p class="rk-muted">样本 ≥200 才给建议；周变动限 ±30%；人工确认后改代码常量（accounts/risk_score.py）。</p>
+    </div>
+  </div>
+
+  <div class="rk-module">
+    <h2>最近封禁（<a href="{{ o.ban_url }}">查看全部封禁台账 →</a>）</h2>
+    <div class="rk-body">
+      {% if o.recent_bans %}
+      <table class="rk-tbl">
+        <tr><th>时间</th><th>网段</th><th>规则</th><th>状态</th><th>到期</th></tr>
+        {% for ban in o.recent_bans %}
+        <tr>
+          <td>{{ ban.created_at|date:"m-d H:i" }}</td>
+          <td>{{ ban.prefix }}</td>
+          <td>{{ ban.rule }}</td>
+          <td>{{ ban.status }}</td>
+          <td>{{ ban.expires_at|date:"m-d H:i"|default:"—" }}</td>
+        </tr>
+        {% endfor %}
+      </table>
+      {% else %}
+      <p class="rk-muted">暂无封禁记录。</p>
+      {% endif %}
+    </div>
+  </div>
+  {% endwith %}
+</div>
+{{ block.super }}
+{% endblock %}

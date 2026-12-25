@@ -67,7 +67,7 @@ BAN_RULES: dict[str, BanRule] = {
         "r6_ua_mismatch", "设备令牌 UA 不符", SCOPE_ALL,
         (timedelta(hours=1), timedelta(hours=6), timedelta(days=1)),
     ),
-    # 2026-12-25 新风控：评分层封禁（≥100 分）落台账号。开关见 settings.RISK_SCORE_BAN_ENABLED。
+    # 2026-12-25 新风控：评分层封禁（≥100 分）落台账号。开关在后台「风控系统」→ RiskPolicy.risk_score_ban_enabled。
     "r9_score": BanRule(
         "r9_score", "风控评分超阈值", SCOPE_ALL,
         (timedelta(hours=1), timedelta(hours=6), timedelta(days=1)),
