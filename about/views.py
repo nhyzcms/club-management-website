@@ -1,3 +1,4 @@
+from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.generics import RetrieveUpdateAPIView
@@ -186,9 +187,11 @@ class PanoramaViewSet(viewsets.ModelViewSet):
         try:
             process_panorama(panorama)
         except Exception as exc:  # noqa: BLE001 —— 切片失败如实回报，不 500
-            panorama.status = Panorama.STATUS_FAILED
-            panorama.error = f"{exc.__class__.__name__}: {exc}"[:2000]
-            panorama.save(update_fields=["status", "error", "updated_at"])
+            Panorama.objects.filter(pk=panorama.pk).exclude(status=Panorama.STATUS_READY).update(
+                status=Panorama.STATUS_FAILED,
+                error=f"{exc.__class__.__name__}: {exc}"[:2000],
+                updated_at=timezone.now(),
+            )
             return Response(
                 {"detail": f"切片失败：{exc}", "reason": "processing_failed"},
                 status=status.HTTP_400_BAD_REQUEST,

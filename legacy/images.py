@@ -98,8 +98,11 @@ SOURCE_TYPES = {
 }
 
 TOKEN_RE = re.compile(r"^[0-9a-f]{40}$")
-_LOCK = threading.Lock()
-# cache_dir 字符串 → 上次全目录扫描的 monotonic 时间（_prune 在 _LOCK 内调用）。
+_PRUNE_LOCK = threading.Lock()
+# Lock stripes bound bookkeeping while deduplicating each token within a worker.
+_VARIANT_LOCKS = tuple(threading.Lock() for _ in range(64))
+_CONVERSION_SLOTS = threading.BoundedSemaphore(2)
+# cache_dir 字符串 → 上次全目录扫描的 monotonic 时间（_prune 在 _PRUNE_LOCK 内调用）。
 _PRUNE_LAST_SWEEP = {}
 # 单次清洗渲染内的源路径解析缓存：默认 None（不缓存），只在 source_path_scope 内有效。
 _SOURCE_PATH_CACHE = ContextVar("legacy_source_path_cache", default=None)
@@ -647,7 +650,7 @@ def _prepare(url_path, width=0, height=0):
     if target.is_file():
         _touch(target)
         return variant_url(token, rel, width, height)
-    with _LOCK:
+    with _VARIANT_LOCKS[int(token[:2], 16) % len(_VARIANT_LOCKS)]:
         if target.is_file():
             _touch(target)
             return variant_url(token, rel, width, height)
@@ -657,13 +660,16 @@ def _prepare(url_path, width=0, height=0):
             return ""
         size = (width, height) if width and height else None
         fit_width = width if size is None else 0
-        if not _convert(source, target, size, fit_width):
+        with _CONVERSION_SLOTS:
+            converted = _convert(source, target, size, fit_width)
+        if not converted:
             return ""
         # 源文件可能在 stat 与转码之间被替换；不要把新内容写进旧 token 的缓存键。
         if not _source_token_matches(token, rel, source, width, height):
             _discard(target)
             return ""
-        _prune()
+        with _PRUNE_LOCK:
+            _prune()
     return variant_url(token, rel, width, height)
 
 
@@ -671,7 +677,7 @@ def regenerate_variant(token, rel, width=0, height=0):
     """缓存文件被清理后，按签名 URL 里的源路径/尺寸重新生成；失败返回 None。
 
     只给视图调用（签名已在 verify_variant 校验）；还必须确认 token 仍对应当前源版本，
-    不能把替换后的新图写进旧 URL 的缓存键。写入仍然走 _LOCK 与原子替换，避免多个
+    不能把替换后的新图写进旧 URL 的缓存键。写入走缓存键锁与原子替换，避免多个
     请求同时为同一个 token 转码；生成后按正常缓存路径返回。
     """
     if not TOKEN_RE.match(token or "") or not _valid_variant_rel(rel):
@@ -698,7 +704,7 @@ def regenerate_variant(token, rel, width=0, height=0):
     if target.is_file():
         _touch(target)
         return target
-    with _LOCK:
+    with _VARIANT_LOCKS[int(token[:2], 16) % len(_VARIANT_LOCKS)]:
         if target.is_file():
             _touch(target)
             return target
@@ -708,12 +714,15 @@ def regenerate_variant(token, rel, width=0, height=0):
             return None
         size = (width, height) if width and height else None
         fit_width = width if size is None else 0
-        if not _convert(source, target, size, fit_width):
+        with _CONVERSION_SLOTS:
+            converted = _convert(source, target, size, fit_width)
+        if not converted:
             return None
         if not _source_token_matches(token, rel, source, width, height):
             _discard(target)
             return None
-        _prune()
+        with _PRUNE_LOCK:
+            _prune()
     return target
 
 
