@@ -11,10 +11,12 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 
 from django.conf import settings
 from django.core.cache import cache
+from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,7 @@ logger = logging.getLogger(__name__)
 BUCKET_SECONDS = 3600
 SCORE_TTL = 2 * BUCKET_SECONDS
 HIST_TTL = 8 * 24 * 3600
+SIGNAL_STAT_TTL = 30 * 24 * 3600
 
 #: 分档阈值（定稿 v1 初始值；后续可挪 policy 调）。
 BAND_OBSERVE = 30
@@ -92,6 +95,12 @@ def note_signal(prefix: str, signal: str, *, points: int | None = None) -> int:
     except Exception:  # pragma: no cover - 缓存故障只降级
         return 0
     try:
+        sk = f"rk:sig:{_day()}:{signal}"
+        cache.add(sk, 0, timeout=SIGNAL_STAT_TTL)
+        cache.incr(sk)
+    except Exception:  # pragma: no cover
+        pass
+    try:
         mx = cache.get(_max_key(bucket, prefix, cat))
         if mx is None or pts > int(mx):
             cache.set(_max_key(bucket, prefix, cat), pts, SCORE_TTL)
@@ -152,3 +161,107 @@ def histogram() -> dict[str, int]:
         if val:
             out[str(lower)] = int(val)
     return out
+
+
+# ---------------------------------------------------------------------------
+# 自学习取数：直方图分位数定阈建议 / 信号罕见度 / 挑战通过率（2026-12-25 §11）
+# ---------------------------------------------------------------------------
+
+
+def _daily_hist_day(day: str) -> dict[int, int]:
+    out: dict[int, int] = {}
+    for lower in range(0, 101, 10):
+        try:
+            val = cache.get(f"rk:hist:{day}:score:{lower}")
+        except Exception:  # pragma: no cover
+            val = None
+        if val:
+            out[lower] = int(val)
+    return out
+
+
+def score_distribution(days: int = 7) -> dict[int, int]:
+    """最近 N 天合并分数直方图 {桶下界: 次数}。"""
+    from datetime import timedelta
+
+    out: dict[int, int] = {}
+    today = timezone.localdate()
+    for offset in range(max(1, int(days))):
+        day = (today - timedelta(days=offset)).strftime("%Y%m%d")
+        for lower, n in _daily_hist_day(day).items():
+            out[lower] = out.get(lower, 0) + n
+    return out
+
+
+def _quantile(dist: dict[int, int], total: int, p: float) -> int:
+    target = total * p
+    acc = 0
+    ordered = sorted(dist)
+    for lower in ordered:
+        acc += dist[lower]
+        if acc >= target:
+            return lower
+    return ordered[-1] if ordered else 0
+
+
+def threshold_hints(days: int = 7) -> dict:
+    """分位数定阈建议（只给建议，不自动生效；人工确认后改常量）。
+
+    - 样本 < 200 时不给建议（噪声大）；
+    - 目标 = 周级 p99.9 × 1.25 安全系数，相对当前 BAND_CHALLENGE 限 ±30%；
+    - 下限不低于 BAND_OBSERVE（防止阈值跌到明显安全区）。
+    """
+    dist = score_distribution(days)
+    total = sum(dist.values())
+    hint: dict = {"samples": total, "p95": None, "p99": None, "p999": None, "suggested_challenge": None}
+    if total < 200 or not dist:
+        return hint
+    p95 = _quantile(dist, total, 0.95)
+    p99 = _quantile(dist, total, 0.99)
+    p999 = _quantile(dist, total, 0.999)
+    hint.update(p95=p95, p99=p99, p999=p999)
+    if p999 > 0:
+        raw = round(p999 * 1.25)
+        lo = round(BAND_CHALLENGE * 0.7)
+        hi = round(BAND_CHALLENGE * 1.3)
+        hint["suggested_challenge"] = max(BAND_OBSERVE, lo, min(hi, raw))
+    return hint
+
+
+def signal_rarity(signal: str, days: int = 28) -> float | None:
+    """信号罕见度 = -log10(信号次数 / 同期请求数)；样本不足返回 None。
+
+    罕见度越高越像「真异常」；每日只记 8 天前开始的信号日计数（TTL 30 天）。
+    """
+    from datetime import timedelta
+
+    today = timezone.localdate()
+    signal_count = 0
+    requests = 0
+    for offset in range(max(1, int(days))):
+        day = (today - timedelta(days=offset)).strftime("%Y%m%d")
+        try:
+            signal_count += int(cache.get(f"rk:sig:{day}:{signal}") or 0)
+            requests += int(cache.get(f"rk:stat:{day}:requests") or 0)
+        except Exception:  # pragma: no cover
+            continue
+    if not signal_count or not requests:
+        return None
+    return round(-math.log10(max(signal_count / requests, 1e-9)), 2)
+
+
+def challenge_stats(days: int = 7) -> dict:
+    """挑战反馈闭环：展示 / 通过 / 通过率（通过率异常低≈误伤，过高≈可能形同虚设）。"""
+    from datetime import timedelta
+
+    today = timezone.localdate()
+    shown = passed = 0
+    for offset in range(max(1, int(days))):
+        day = (today - timedelta(days=offset)).strftime("%Y%m%d")
+        try:
+            shown += int(cache.get(f"rk:stat:{day}:challenge_shown") or 0)
+            passed += int(cache.get(f"rk:stat:{day}:challenge_pass") or 0)
+        except Exception:  # pragma: no cover
+            continue
+    rate = round(passed / shown, 3) if shown else None
+    return {"shown": shown, "passed": passed, "pass_rate": rate}

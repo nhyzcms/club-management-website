@@ -161,6 +161,12 @@ def _page(next_url: str, salt: str, difficulty: int, expires: int, sig: str) -> 
 
 def challenge_response(request, status: int = 429):
     """给 challenge 档的请求回挑战页（HTML）。"""
+    try:
+        from .risk import note_stat
+
+        note_stat("challenge_shown")
+    except Exception:  # pragma: no cover
+        pass
     next_url = getattr(request, "path", "/") or "/"
     if request.META.get("QUERY_STRING"):
         next_url = f"{next_url}?{request.META['QUERY_STRING']}"
@@ -277,6 +283,12 @@ def verify_view(request):
 
         if not cache.add(f"rk:chal:{salt}", 1, timeout=CHALLENGE_TTL):
             return JsonResponse({"error": "used"}, status=400)
+    except Exception:  # pragma: no cover
+        pass
+    try:
+        from .risk import note_stat
+
+        note_stat("challenge_pass")
     except Exception:  # pragma: no cover
         pass
     resp = JsonResponse({"ok": True})

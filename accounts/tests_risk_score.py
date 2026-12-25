@@ -183,3 +183,49 @@ class PowChallengeModeTest(TestCase):
         fields = turnstile.public_turnstile_fields()
         self.assertEqual(fields["challenge_mode"], "off")
         self.assertFalse(fields["turnstile_enabled"])
+
+
+class SelfLearningTest(TestCase):
+    """自学习取数：分位数定阈建议 / 罕见度 / 挑战反馈闭环。"""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_hints_need_min_samples(self):
+        risk_score.note_signal("192.0.2.1/32", "r1_scan")
+        hint = risk_score.threshold_hints(7)
+        self.assertIsNone(hint["suggested_challenge"])
+        self.assertLess(hint["samples"], 200)
+
+    def test_hints_suggest_within_30pct_band(self):
+        day = risk_score._day()
+        cache.set(f"rk:hist:{day}:score:10", 450, 60)
+        cache.set(f"rk:hist:{day}:score:60", 50, 60)
+        hint = risk_score.threshold_hints(7)
+        self.assertEqual((hint["p999"], hint["suggested_challenge"]), (60, 75))
+        # 极端高分 → 上限锁在 +30%
+        cache.set(f"rk:hist:{day}:score:100", 50, 60)
+        hint2 = risk_score.threshold_hints(7)
+        self.assertEqual(hint2["suggested_challenge"], 78)
+
+    def test_signal_rarity_and_challenge_stats(self):
+        day = risk_score._day()
+        risk_score.note_signal("192.0.2.2/32", "r1_scan")
+        cache.set(f"rk:stat:{day}:requests", 10000, 60)
+        self.assertAlmostEqual(risk_score.signal_rarity("r1_scan", 1), 4.0, places=2)
+        cache.set(f"rk:stat:{day}:challenge_shown", 100, 60)
+        cache.set(f"rk:stat:{day}:challenge_pass", 40, 60)
+        st = risk_score.challenge_stats(1)
+        self.assertEqual((st["shown"], st["passed"], st["pass_rate"]), (100, 40, 0.4))
+
+    def test_risk_report_runs_with_shadow_section(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        day = risk_score._day()
+        cache.set(f"rk:hist:{day}:score:10", 5, 60)
+        out = StringIO()
+        call_command("risk_report", "--days", "1", stdout=out)
+        self.assertIn("评分影子层", out.getvalue())
+        self.assertIn("分数段", out.getvalue())
