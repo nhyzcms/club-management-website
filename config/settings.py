@@ -171,7 +171,6 @@ INSTALLED_APPS = [
     'common',
     'accounts',
     'about',
-    'panorama',
     'announcements',
     'tasks',
     'messaging',
@@ -413,6 +412,13 @@ LOGIN_CHALLENGE_ENABLED = (
 RISK_BAN_ENABLED = (
     os.environ.get("RISK_BAN", "1") != "0" and sys.argv[1:2] != ["test"]
 )
+
+# 2026-12-25 新风控：评分影子层 + 自研 PoW 挑战（默认关，影子优先）。
+RISK_SCORE_ENABLED = os.environ.get("RISK_SCORE", "0") != "0"
+RISK_CHALLENGE_ENABLED = os.environ.get("RISK_CHALLENGE", "0") != "0"
+RISK_CHALLENGE_DIFFICULTY = int(os.environ.get("RISK_CHALLENGE_DIFFICULTY", "16"))
+# 8 个原 Turnstile 入口用哪套人机校验：turnstile（默认）/ pow（自研）/ off
+CHALLENGE_MODE = os.environ.get("CHALLENGE_MODE", "turnstile")
 
 # ---- 邮件 / SMTP ----
 # 163 邮箱 SMTP：配了 EMAIL_HOST_USER（+ EMAIL_HOST_PASSWORD 授权码）即切到 SMTP，

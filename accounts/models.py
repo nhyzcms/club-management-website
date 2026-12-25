@@ -976,8 +976,9 @@ class DeviceToken(models.Model):
     token_id = models.CharField("令牌 ID", max_length=32, unique=True)
     issued_at = models.DateTimeField("签发时间", auto_now_add=True, db_index=True)
     issued_ip = models.GenericIPAddressField("签发 IP", null=True, blank=True)
-    #: UA 摘要（SHA-256 前 32 位），不存原文：够识别「同一 UA 批量发号」，不扩大隐私面。
-    issued_ua_hash = models.CharField("UA 摘要", max_length=64, blank=True, default="")
+    #: UA 家族（去掉版本号后的 UA 哈希）：R6「同令牌换客户端」的比对基线。
+    #: 完整 UA 摘要不存——浏览器升级会改整串（只留「同一 UA」的辨识，已无消费方）。
+    issued_ua_family = models.CharField("UA 家族", max_length=64, blank=True, default="")
     over_limit = models.BooleanField(
         "签发时已超配额", default=False,
         help_text="该 IP 当日的发号配额已用完，仍然签发但交业务层加严。",

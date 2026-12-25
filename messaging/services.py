@@ -210,16 +210,6 @@ def delete_comment(comment: Comment, user) -> Comment:
     return _tombstone_comment(comment, user)
 
 
-def delete_comment_for_report(comment: Comment, user) -> Comment:
-    """举报成立时的特权墓碑：跳过 ``can_manage_thread``。仅 ``report_lifecycle`` 可调用。
-
-    已删除则幂等返回。
-    """
-    if comment.deleted_at:
-        return comment
-    return _tombstone_comment(comment, user)
-
-
 def _tombstone_comment(comment: Comment, user) -> Comment:
     comment.deleted_at = timezone.now()
     comment.deleted_by = user
@@ -251,13 +241,6 @@ def is_muted(user) -> bool:
 def mute_user(actor, user, *, reason: str = "", ends_at=None):
     """Deprecated: 请改用 ``reviews.discipline.mute_user``。"""
     from reviews.discipline import mute_user as _impl
-
-    return _impl(actor, user, reason=reason, ends_at=ends_at)
-
-
-def mute_user_for_report(actor, user, *, reason: str = "", ends_at=None):
-    """Deprecated: 请改用 ``reviews.discipline.mute_user_for_report``。"""
-    from reviews.discipline import mute_user_for_report as _impl
 
     return _impl(actor, user, reason=reason, ends_at=ends_at)
 

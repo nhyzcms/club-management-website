@@ -24,9 +24,9 @@ from PIL import Image, ImageDraw
 
 from common import native_image
 from legacy import images as legacy_images
-from panorama.models import Panorama
-from panorama.services import process_panorama
-from panorama.tiling import build_native_tiles
+from about.models import Panorama
+from about.services import process_panorama
+from about.tiling import build_native_tiles
 
 
 def _make_jpeg_bytes(width, height, *, progressive=False, quality=85, exif_orientation=None, color=(32, 140, 210)):

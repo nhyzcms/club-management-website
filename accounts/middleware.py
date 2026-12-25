@@ -540,6 +540,25 @@ class RiskGuardMiddleware:
         except Exception:  # pragma: no cover - 判定故障 = 放行
             logger.exception("risk guard 判定失败 path=%s", request.path)
 
+        # 2026-12-25 新风控：评分档位 = challenge 且无有效 risk_pass → 出 PoW 挑战页
+        # （默认关：RISK_CHALLENGE_ENABLED=1 才生效；只拦导航类请求，API fetch 不拦）。
+        if not legacy:
+            try:
+                from . import challenge, risk_score
+                from .utils import get_client_ip
+
+                if (
+                    risk_score.challenge_enabled()
+                    and challenge.wants_challenge_html(request)
+                    and not challenge.has_pass(request)
+                ):
+                    prefix = risk.ip_prefix(get_client_ip(request) or "")
+                    if prefix and risk_score.band_of(risk_score.score_of(prefix)) == "challenge":
+                        risk.note_stat("challenge")
+                        return challenge.challenge_response(request)
+            except Exception:  # pragma: no cover - 风控故障不阻断
+                logger.exception("risk challenge gate 失败 path=%s", request.path)
+
         response = self.get_response(request)
 
         try:

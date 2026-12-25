@@ -11,7 +11,6 @@ import Avatar from "../../components/Avatar";
 import PageChrome from "../../components/PageChrome";
 import AuthorReviewBanner from "../../components/AuthorReviewBanner";
 import CommentSection from "../../components/CommentSection";
-import ReportButton from "../../components/ReportButton";
 import { activityApi } from "../../api/activities";
 import { useEmbedMode } from "../../embed";
 import CollectionPanel, { CollectionSubmitCard } from "./CollectionPanel";
@@ -190,7 +189,6 @@ export default function ActivityDetailShell({
                   {copied ? "已复制" : "复制链接"}
                 </button>
               )}
-              <ReportButton targetType="activity" targetId={a.id} isOwn={isOwner} compact />
             </div>
           )}
         </div>

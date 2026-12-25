@@ -38,9 +38,6 @@ vi.mock("../../api/reviews", () => ({
 vi.mock("../../api/feedback", () => ({
   feedbackApi: { list: listEmpty, get: vi.fn(), close: vi.fn() },
 }));
-vi.mock("../../api/reports", () => ({
-  reportsApi: { list: listEmpty, dismiss: vi.fn(), uphold: vi.fn() },
-}));
 
 vi.mock("../../api/tasks", () => ({
   taskApi: {

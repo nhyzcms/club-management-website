@@ -1,7 +1,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
-from . import security_center, login_challenge, views
+from . import challenge, security_center, login_challenge, views
 from .identity_review import IdentityReviewViewSet
 from .inbox import InboxView
 from .password_reset_review import PasswordResetRequestViewSet
@@ -28,6 +28,11 @@ urlpatterns = [
     path("validity/", views.validity_summary_view, name="validity_summary"),
     path("validity/ack/", views.validity_ack_view, name="validity_ack"),
     path("verification/email/bind/", views.verification_email_bind_view, name="verification_email_bind"),
+    path("verification/email/send/", views.verification_email_send_view, name="verification_email_send"),
+    path("email-bind/confirm/", views.verify_email_bind_confirm_view, name="email_bind_confirm"),
+    path("risk-challenge/", challenge.challenge_view, name="risk_challenge"),
+    path("pow-challenge/", challenge.issue_view, name="pow_challenge"),
+    path("risk-challenge/verify/", challenge.verify_view, name="risk_challenge_verify"),
     path("verification/manual/submit/", views.verification_manual_submit_view, name="verification_manual_submit"),
     path("verification/authcode/redeem/", views.verification_authcode_redeem_view, name="verification_authcode_redeem"),
     path("member/", views.member_identity_view, name="member_identity"),

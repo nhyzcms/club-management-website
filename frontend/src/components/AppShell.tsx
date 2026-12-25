@@ -25,7 +25,6 @@ interface AppShellUser {
     can_review_content?: boolean;
     can_review_identity?: boolean;
     can_view_feedback?: boolean;
-    can_handle_reports?: boolean;
     can_review_password_reset?: boolean;
   };
 }
@@ -220,7 +219,6 @@ export default function AppShell({ children }: { children: ReactNode }) {
     user?.permissions?.can_review_content
     || user?.permissions?.can_review_identity
     || user?.permissions?.can_view_feedback
-    || user?.permissions?.can_handle_reports
     || user?.permissions?.can_review_password_reset
   );
   // 后台入口只给 is_staff（后端映射为 admin / superadmin 两种徽章），

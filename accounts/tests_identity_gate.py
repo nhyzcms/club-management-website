@@ -20,7 +20,6 @@ from tasks.models import Task
 
 TASKS = "/tasks/tasks/"
 FEEDBACK_SUBMIT = "/reviews/feedbacks/submit/"
-REPORTS = "/reviews/reports/"
 CONV = "/messaging/conversations/"
 
 
@@ -120,7 +119,7 @@ class MessagingGateTest(TestCase):
             self.assertEqual(c.get(f"{CONV}{action}/").status_code, 404)
 
 
-class FeedbackAndReportGateTest(TestCase):
+class FeedbackGateTest(TestCase):
     def setUp(self):
         self.tier2 = make_unverified("tier2")
         self.tier3 = make_verified("tier3")
@@ -129,9 +128,3 @@ class FeedbackAndReportGateTest(TestCase):
         c = APIClient()
         resp = _post(c, FEEDBACK_SUBMIT, {"title": "匿名", "description": "...", "category": "suggestion"})
         self.assertEqual(resp.status_code, 201)
-
-    def test_unverified_cannot_file_report(self):
-        resp = _post(_client(self.tier2), REPORTS, {
-            "target_type": "user", "target_id": self.tier3.id, "reason": "x",
-        })
-        self.assertEqual(resp.status_code, 403)

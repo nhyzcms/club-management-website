@@ -50,7 +50,7 @@ from exam_board.models import Exam, ExamBatch, ExamSubject
 from messaging.models import Conversation, Message, Notification
 from news.models import News
 from recruitment.models import RecruitmentNotice
-from reviews.models import Feedback, ReportCase, ReportFiling, Review
+from reviews.models import Feedback, Review
 from common.models import Tag
 from tasks.models import Task
 from tutorials.models import Tutorial
@@ -311,7 +311,7 @@ class Command(BaseCommand):
         )
         task.tags.set([tag_event])
 
-        # ── 反馈（匿名） + 举报 ────────────────────────────────────────
+        # ── 反馈（匿名） ──────────────────────────────────────────────
         feedback, _ = Feedback.objects.get_or_create(
             title="E2E 反馈条目",
             defaults={
@@ -320,11 +320,6 @@ class Command(BaseCommand):
                 "creator": None,
                 "contact": "",
             },
-        )
-        report_case, _ = ReportCase.objects.get_or_create(target=target_of(news), defaults={})
-        ReportFiling.objects.get_or_create(
-            case=report_case, reporter=plain,
-            defaults={"reason": "E2E 举报理由：内容存疑。"},
         )
 
         # ── 认证：e2e_plain 待审人工认证 + 证明材料 ────────────────────

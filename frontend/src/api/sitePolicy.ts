@@ -26,6 +26,9 @@ export interface SitePolicy {
   sync_upload_max_bytes: number;
   turnstile_enabled: boolean;
   turnstile_site_key: string;
+  /** 2026-12-25 新风控：turnstile（默认）/ pow（自研 PoW）/ off */
+  challenge_mode: "turnstile" | "pow" | "off";
+  pow_challenge_enabled: boolean;
 }
 
 const DEFAULTS: SitePolicy = {
@@ -40,6 +43,8 @@ const DEFAULTS: SitePolicy = {
   sync_upload_max_bytes: 50 * 1024 * 1024,
   turnstile_enabled: false,
   turnstile_site_key: "",
+  challenge_mode: "turnstile",
+  pow_challenge_enabled: false,
 };
 
 let snapshot: SitePolicy = DEFAULTS;
