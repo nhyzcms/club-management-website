@@ -153,13 +153,6 @@ def device_token_from_request(request) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _ua_hash(ua: str) -> str:
-    """UA 只存摘要：够识别「同一 UA 批量发号」，不扩大隐私面。"""
-    if not ua:
-        return ""
-    return hashlib.sha256(("ua:" + ua).encode()).hexdigest()[:32]
-
-
 def _ua_family(ua: str) -> str:
     """UA 家族哈希：把版本号数字抹掉再哈希。
 
@@ -188,16 +181,14 @@ def ua_family_of(token_id: str) -> str:
     from .models import DeviceToken
 
     try:
-        flags = (
+        fam = (
             DeviceToken.objects.filter(token_id=token_id)
-            .values_list("risk_flags", flat=True)
+            .values_list("issued_ua_family", flat=True)
             .first()
         )
     except Exception:  # pragma: no cover
         return ""
-    fam = ""
-    if isinstance(flags, dict):
-        fam = str(flags.get("ua_family") or "")
+    fam = str(fam or "")
     try:
         cache.set(key, fam, None)
     except Exception:  # pragma: no cover
@@ -266,8 +257,7 @@ def record_issue(token_id: str, request) -> bool:
         DeviceToken.objects.create(
             token_id=token_id,
             issued_ip=ip or None,
-            issued_ua_hash=_ua_hash(ua),
-            risk_flags={"ua_family": family} if family else {},
+            issued_ua_family=family,
             over_limit=over_limit,
         )
     except Exception:  # pragma: no cover - DB 抖动不阻断请求
