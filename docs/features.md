@@ -234,6 +234,8 @@ SurveyJS 问卷本体独立于活动：**发起活动时即可设计**，创建�
 - **运行时旋钮**：四张单例策略表（Auth / RateLimit / Upload / Content，[ADR-0046](adr/0046-site-settings-split.md)），后台可改、免重启。
 - **统一数据根**：`media/`、`private_media/`、`data/` 的布局与换根剧本见 [统一数据根](operations/data-root.md)。
 - **风控封禁**（`accounts/risk.py`）：按 R1 扫描敏感路径 / R2 404 洪水 / R3 登录撞库 / R6 设备令牌 UA 家族不符（同一令牌换成另一 UA 家族 → 吊销该令牌；同 IP 60 分钟内 5 枚令牌触发 → 封 IP）四条规则自动封 IP 网段（IPv4 `/32`、IPv6 `/64`），默认即拦、`RISK_BAN=0` 可整体停用；登录用户与 `/auth/` `/admin/` 等入口永不被封。后台「账户 → 风控封禁」可解封 / 把候选转正式，服务器侧可用 `manage.py lift_ban` 应急；「账号设备」支持封禁单台设备（登录 403）。
+- **已验证爬虫有限豁免**（`accounts/crawler.py`，2026-12-25）：搜索引擎爬虫经 FCrDNS（PTR 后缀白名单 + 正查回同一 IP）验证后，公开只读请求（GET / HEAD、非 `/auth/` `/admin/`）可免发设备令牌、免 R2 404 洪水计分；其余（R1 扫描敏感路径、登录、写操作、限流）照旧。开关 `crawler_exempt_enabled` 默认关 = 只记「已验证爬虫」计数观察。验证结果缓存 24 h（失败 1 h），另有每小时 120 次 DNS 查询预算。
+- **设备令牌激活与回收**（2026-12-25）：`DeviceTokenMiddleware` 验签通过（非本次新签发）时写 `last_seen_at`（激活，只写首次）；签发后 1 小时仍未被带回来的令牌由 `purge_unactivated` 惰性回收（挂 `record_issue`，每小时最多一批 500 行，封禁行不删）；`manage.py device_token_gc [--all|--dry-run|--backfill-used]` 手动 / 上线清存量。
 - **后台入口白名单**：`.env` 的 `ADMIN_ALLOWED_IPS` 非空时，只有名单内来源能访问 `/admin/`，其余一律 404；留空 = 不限制。
 
 ---
