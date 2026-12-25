@@ -8,7 +8,9 @@ import { usePagedList } from "../hooks/usePagedList";
 import type { Notification } from "../types/messaging";
 import {
   NOTIFICATION_CATEGORY_LABELS,
+  notificationDetails,
   notificationHref,
+  notificationSummary,
   notificationTitle,
 } from "../types/messaging";
 import "../styles/list.css";
@@ -22,6 +24,7 @@ export default function NotificationsPage() {
     PAGE_SIZE,
   );
   const [busy, setBusy] = useState(false);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
 
   useEffect(() => {
     document.title = "通知 · 传媒社";
@@ -95,22 +98,54 @@ export default function NotificationsPage() {
             <p>暂无通知。</p>
           </div>
         ) : (
-          data.map((n) => (
-            <a
-              key={n.id}
-              className="prop-card"
-              href="#"
-              onClick={(e) => { e.preventDefault(); void openOne(n); }}
-              style={n.read_at ? undefined : { borderColor: "var(--brand-200)" }}
-            >
-              <div className="pc-title">{notificationTitle(n)}</div>
-              <div className="pc-meta">
-                <span className="badge badge-brand">{NOTIFICATION_CATEGORY_LABELS[n.category]}</span>
-                {!n.read_at && <span className="badge badge-warning">未读</span>}
-                <span className="tnum">{new Date(n.created_at).toLocaleString("zh-CN")}</span>
+          data.map((n) => {
+            const details = notificationDetails(n);
+            const summary = notificationSummary(n);
+            const expanded = expandedId === n.id;
+            return (
+              <div
+                key={n.id}
+                className="prop-card"
+                style={n.read_at ? undefined : { borderColor: "var(--brand-200)" }}
+              >
+                <div className="pc-title">
+                  <a
+                    href="#"
+                    style={{ color: "inherit", textDecoration: "none" }}
+                    onClick={(e) => { e.preventDefault(); void openOne(n); }}
+                  >
+                    {notificationTitle(n)}
+                  </a>
+                </div>
+                {summary && <p className="pc-summary">{summary}</p>}
+                <div className="pc-meta">
+                  <span className="badge badge-brand">{NOTIFICATION_CATEGORY_LABELS[n.category]}</span>
+                  {!n.read_at && <span className="badge badge-warning">未读</span>}
+                  <span className="tnum">{new Date(n.created_at).toLocaleString("zh-CN")}</span>
+                  {details.length > 0 && (
+                    <button
+                      type="button"
+                      className="nt-toggle"
+                      aria-expanded={expanded}
+                      onClick={() => setExpandedId(expanded ? null : n.id)}
+                    >
+                      {expanded ? "收起详情" : "查看详情"}
+                    </button>
+                  )}
+                </div>
+                {expanded && details.length > 0 && (
+                  <dl className="pc-detail">
+                    {details.map((row, i) => (
+                      <div key={i} className="pc-detail-row">
+                        <dt>{row.label}</dt>
+                        <dd>{row.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
               </div>
-            </a>
-          ))
+            );
+          })
         )}
         {!loading && data.length > 0 && (
           <Pagination page={page} totalPages={totalPages} onChange={setPage} />

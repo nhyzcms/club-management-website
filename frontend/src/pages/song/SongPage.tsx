@@ -5,7 +5,7 @@ import { useLoginModal } from "../../components/LoginModalProvider";
 import {
   songApi,
   type SongAnnouncement,
-  type SongDraw,
+  type SongQueueItem,
   type SongLinkInfo,
   type SongPortal,
   type SongSubmission,
@@ -669,8 +669,8 @@ function SongContent() {
             </section>
 
             <section className="card card-pad">
-              <h3>本周歌单</h3>
-              <DrawList rows={portal.week} />
+              <h3>待播队列</h3>
+              <QueueList rows={portal.queue || []} />
               {portal.rule && (
                 <div className="song-rules">
                   <h4>准入规则</h4>
@@ -692,13 +692,14 @@ function SongContent() {
   );
 }
 
-export function DrawList({ rows }: { rows: SongDraw[] }) {
-  if (!rows.length) return <p className="muted">本周还没有排期。</p>;
+export function QueueList({ rows }: { rows: SongQueueItem[] }) {
+  if (!rows.length) return <p className="muted">待播队列还是空的。</p>;
   return (
     <div className="song-draw-list">
       {rows.map((row) => (
         <div className="song-draw" key={row.id}>
           <div className="song-draw-when">
+            <span>#{row.position}</span>
             <span>{row.grade}</span>
             <span className="muted">{row.class_name || "—"}</span>
           </div>
@@ -710,12 +711,10 @@ export function DrawList({ rows }: { rows: SongDraw[] }) {
                 <a href={row.song.url} target="_blank" rel="noopener noreferrer">播放页</a>
               </>
             ) : (
-              <span className="muted">本轮无候选</span>
+              <span className="muted">—</span>
             )}
           </div>
-          <span className={`badge ${row.status === "played" ? "badge-success" : row.status === "vacant" ? "badge-neutral" : "badge-brand"}`}>
-            {row.status_label}
-          </span>
+          <span className="badge badge-brand">{row.status_label}</span>
         </div>
       ))}
     </div>

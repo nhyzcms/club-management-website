@@ -1,0 +1,267 @@
+"""风控评分层（2026-12-25 新风控系统 · 影子先行）。
+
+设计定稿：``~/nanhui-design-drafts/2026-12-25-启发式风控研究报告-讨论.md`` §12。
+- 键：IP 前缀（IPv4 ``/32``、IPv6 ``/64``，与 ``accounts.risk.ip_prefix`` 同款）。
+- 信号按 1 小时桶累加：同一信号同一 prefix 每小时只记一次（防同一波刷满）。
+- 类别内收益递减：同 category 只取最高分，其余 ×0.5；总分截断 0–100。
+- 开关（env，默认关）：
+    ``RISK_SCORE_ENABLED``      — 算分 + 记直方图（影子，不做任何处置）
+    ``RISK_CHALLENGE_ENABLED``  — 分数到 challenge 档时真的出挑战页
+"""
+from __future__ import annotations
+
+import logging
+import math
+import time
+
+from django.conf import settings
+from django.core.cache import cache
+from django.utils import timezone
+
+logger = logging.getLogger(__name__)
+
+#: 1 小时滚动分（按小时桶）；桶过期即归零。
+BUCKET_SECONDS = 3600
+SCORE_TTL = 2 * BUCKET_SECONDS
+HIST_TTL = 8 * 24 * 3600
+SIGNAL_STAT_TTL = 30 * 24 * 3600
+
+#: 分档阈值（定稿 v1 初始值；后续可挪 policy 调）。
+BAND_OBSERVE = 30
+BAND_CHALLENGE = 60
+BAND_THROTTLE = 80
+BAND_BAN = 100
+MAX_SCORE = 100
+
+#: 信号表：signal → (category, points)（§9.2 初始信号表）。
+SIGNALS: dict[str, tuple[str, int]] = {
+    "r1_scan": ("probe", 50),
+    "r2_404_flood": ("probe", 40),
+    "r404_distinct": ("probe", 30),
+    "r3_login_spray": ("credential", 50),
+    "login_fail_multi_ip": ("credential", 25),
+    "new_token_burst": ("token", 20),
+    "ip_hop": ("token", 30),
+    "ua_mismatch": ("token", 60),
+    "write_burst": ("behavior", 25),
+    "ballot_abuse": ("ballot", 35),
+}
+
+CATEGORIES = tuple(sorted({cat for cat, _ in SIGNALS.values()}))
+
+
+def enabled() -> bool:
+    """影子开关：算了分也没有任何处置，只写统计。"""
+    return bool(getattr(settings, "RISK_SCORE_ENABLED", False))
+
+
+def challenge_enabled() -> bool:
+    """真要出挑战页。必须先开 ``RISK_SCORE_ENABLED``。"""
+    return bool(getattr(settings, "RISK_CHALLENGE_ENABLED", False)) and enabled()
+
+
+def _bucket(now: float | None = None) -> int:
+    return int((now if now is not None else time.time()) // BUCKET_SECONDS)
+
+
+def _day() -> str:
+    return time.strftime("%Y%m%d")
+
+
+def _max_key(bucket: int, prefix: str, cat: str) -> str:
+    return f"rk:sc:max:{bucket}:{prefix}:{cat}"
+
+
+def _sum_key(bucket: int, prefix: str, cat: str) -> str:
+    return f"rk:sc:sum:{bucket}:{prefix}:{cat}"
+
+
+def _hist_key(score: int) -> str:
+    # 分数直方图：每 10 分一个桶（0–9 → 0；10–19 → 10；…）
+    return f"rk:hist:{_day()}:score:{(score // 10) * 10}"
+
+
+def note_signal(prefix: str, signal: str, *, points: int | None = None) -> int:
+    """记一枚信号，返回当前分数（缓存故障返回 0，绝不抛）。"""
+    if not prefix:
+        return 0
+    cat, default_pts = SIGNALS.get(signal, ("misc", 10))
+    pts = default_pts if points is None else int(points)
+    bucket = _bucket()
+    once_key = f"rk:sc:once:{bucket}:{prefix}:{signal}"
+    try:
+        if not cache.add(once_key, 1, timeout=SCORE_TTL):
+            return score_of(prefix)  # 同一小时内已记过
+    except Exception:  # pragma: no cover - 缓存故障只降级
+        return 0
+    try:
+        sk = f"rk:sig:{_day()}:{signal}"
+        cache.add(sk, 0, timeout=SIGNAL_STAT_TTL)
+        cache.incr(sk)
+    except Exception:  # pragma: no cover
+        pass
+    try:
+        mx = cache.get(_max_key(bucket, prefix, cat))
+        if mx is None or pts > int(mx):
+            cache.set(_max_key(bucket, prefix, cat), pts, SCORE_TTL)
+        cache.add(_sum_key(bucket, prefix, cat), 0, timeout=SCORE_TTL)
+        cache.incr(_sum_key(bucket, prefix, cat), pts)
+    except Exception:  # pragma: no cover
+        logger.exception("risk_score 写分失败 prefix=%s signal=%s", prefix, signal)
+    score = score_of(prefix)
+    try:
+        cache.add(_hist_key(score), 0, timeout=HIST_TTL)
+        cache.incr(_hist_key(score))
+    except Exception:  # pragma: no cover
+        pass
+    return score
+
+
+def score_of(prefix: str, *, bucket: int | None = None) -> int:
+    """某 IP 前缀当前（1 小时桶）的总分：Σ(类别最高 + 其余 ×0.5)，截断 0–100。"""
+    if not prefix:
+        return 0
+    b = _bucket() if bucket is None else bucket
+    total = 0.0
+    for cat in CATEGORIES:
+        try:
+            mx = cache.get(_max_key(b, prefix, cat)) or 0
+            sm = cache.get(_sum_key(b, prefix, cat)) or 0
+        except Exception:  # pragma: no cover
+            return 0
+        mx = int(mx)
+        sm = int(sm)
+        if mx <= 0:
+            continue
+        total += mx + 0.5 * max(0, sm - mx)
+    return int(min(MAX_SCORE, round(total)))
+
+
+def band_of(score: int) -> str:
+    """分数 → 档位：allow / observe / challenge / throttle / ban。"""
+    if score >= BAND_BAN:
+        return "ban"
+    if score >= BAND_THROTTLE:
+        return "throttle"
+    if score >= BAND_CHALLENGE:
+        return "challenge"
+    if score >= BAND_OBSERVE:
+        return "observe"
+    return "allow"
+
+
+def histogram() -> dict[str, int]:
+    """今日分数直方图 {桶下限: 计数}（``manage.py risk_report`` / 观察用）。"""
+    out: dict[str, int] = {}
+    for lower in range(0, 101, 10):
+        try:
+            val = cache.get(f"rk:hist:{_day()}:score:{lower}")
+        except Exception:  # pragma: no cover
+            val = None
+        if val:
+            out[str(lower)] = int(val)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 自学习取数：直方图分位数定阈建议 / 信号罕见度 / 挑战通过率（2026-12-25 §11）
+# ---------------------------------------------------------------------------
+
+
+def _daily_hist_day(day: str) -> dict[int, int]:
+    out: dict[int, int] = {}
+    for lower in range(0, 101, 10):
+        try:
+            val = cache.get(f"rk:hist:{day}:score:{lower}")
+        except Exception:  # pragma: no cover
+            val = None
+        if val:
+            out[lower] = int(val)
+    return out
+
+
+def score_distribution(days: int = 7) -> dict[int, int]:
+    """最近 N 天合并分数直方图 {桶下界: 次数}。"""
+    from datetime import timedelta
+
+    out: dict[int, int] = {}
+    today = timezone.localdate()
+    for offset in range(max(1, int(days))):
+        day = (today - timedelta(days=offset)).strftime("%Y%m%d")
+        for lower, n in _daily_hist_day(day).items():
+            out[lower] = out.get(lower, 0) + n
+    return out
+
+
+def _quantile(dist: dict[int, int], total: int, p: float) -> int:
+    target = total * p
+    acc = 0
+    ordered = sorted(dist)
+    for lower in ordered:
+        acc += dist[lower]
+        if acc >= target:
+            return lower
+    return ordered[-1] if ordered else 0
+
+
+def threshold_hints(days: int = 7) -> dict:
+    """分位数定阈建议（只给建议，不自动生效；人工确认后改常量）。
+
+    - 样本 < 200 时不给建议（噪声大）；
+    - 目标 = 周级 p99.9 × 1.25 安全系数，相对当前 BAND_CHALLENGE 限 ±30%；
+    - 下限不低于 BAND_OBSERVE（防止阈值跌到明显安全区）。
+    """
+    dist = score_distribution(days)
+    total = sum(dist.values())
+    hint: dict = {"samples": total, "p95": None, "p99": None, "p999": None, "suggested_challenge": None}
+    if total < 200 or not dist:
+        return hint
+    p95 = _quantile(dist, total, 0.95)
+    p99 = _quantile(dist, total, 0.99)
+    p999 = _quantile(dist, total, 0.999)
+    hint.update(p95=p95, p99=p99, p999=p999)
+    if p999 > 0:
+        raw = round(p999 * 1.25)
+        lo = round(BAND_CHALLENGE * 0.7)
+        hi = round(BAND_CHALLENGE * 1.3)
+        hint["suggested_challenge"] = max(BAND_OBSERVE, lo, min(hi, raw))
+    return hint
+
+
+def signal_rarity(signal: str, days: int = 28) -> float | None:
+    """信号罕见度 = -log10(信号次数 / 同期请求数)；样本不足返回 None。
+
+    罕见度越高越像「真异常」；每日只记 8 天前开始的信号日计数（TTL 30 天）。
+    """
+    from datetime import timedelta
+
+    today = timezone.localdate()
+    signal_count = 0
+    requests = 0
+    for offset in range(max(1, int(days))):
+        day = (today - timedelta(days=offset)).strftime("%Y%m%d")
+        try:
+            signal_count += int(cache.get(f"rk:sig:{day}:{signal}") or 0)
+            requests += int(cache.get(f"rk:stat:{day}:requests") or 0)
+        except Exception:  # pragma: no cover
+            continue
+    if not signal_count or not requests:
+        return None
+    return round(-math.log10(max(signal_count / requests, 1e-9)), 2)
+
+
+def challenge_stats(days: int = 7) -> dict:
+    """挑战反馈闭环：展示 / 通过 / 通过率（通过率异常低≈误伤，过高≈可能形同虚设）。"""
+    from datetime import timedelta
+
+    today = timezone.localdate()
+    shown = passed = 0
+    for offset in range(max(1, int(days))):
+        day = (today - timedelta(days=offset)).strftime("%Y%m%d")
+        try:
+            shown += int(cache.get(f"rk:stat:{day}:challenge_shown") or 0)
+            passed += int(cache.get(f"rk:stat:{day}:challenge_pass") or 0)
+        except Exception:  # pragma: no cover
+            continue
+    rate = round(passed / shown, 3) if shown else None
+    return {"shown": shown, "passed": passed, "pass_rate": rate}

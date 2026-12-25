@@ -57,6 +57,17 @@ class SongSeason(models.Model):
     end_date = models.DateField("结束日期")
     #: ISO 星期几：1=周一 … 7=周日；空 = 不跑操。
     run_weekdays = models.JSONField("跑操日（ISO 星期）", default=_default_run_weekdays, blank=True)
+    #: 待播队列水位：队列里 queued 条目少于它时自动往队尾补水（1~30）。
+    queue_target_size = models.PositiveSmallIntegerField(
+        "待播水位", default=8,
+        validators=[MinValueValidator(1), MaxValueValidator(30)],
+    )
+    #: 队尾年级轮转游标：上一次入列（队尾追加）的年级；NULL = 还没抽过。
+    #: 原位补位（失效 / 撤回 / 重抽 / 改班）不推进它。
+    last_queued_grade = models.ForeignKey(
+        "SongGrade", verbose_name="上次入列年级", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="+",
+    )
     status = models.CharField("状态", max_length=12, choices=STATUS_CHOICES, default=STATUS_DRAFT)
     #: 活动级中止：学生页只显示提示与原因，全部学生写入口关闭；管理员可随时恢复。
     suspended = models.BooleanField("已中止服务", default=False)
@@ -532,6 +543,142 @@ class SongDraw(models.Model):
 
     def __str__(self) -> str:
         return f"{self.grade.label} · {self.scheduled_date or '待排期'}（{self.get_status_display()}）"  # type: ignore[attr-defined]
+
+
+class SongQueueItem(models.Model):
+    """待播队列条目（水位 K 自动补水 + 年级轮转 + 原位补位）。
+
+    取代旧「每周每级一个名额（SongDraw / SongWeek）」的周排期模型：
+    - ``position`` 队列序号：队尾追加取 ``max(position) + 1``；原位补位的新条目
+      继承被替换条目的 ``position``（旧条目状态变为 invalid / withdrawn /
+      replaced 保留为历史，``replaces`` 指向它，补位链完整可查）；
+    - 同一学期同一 ``position`` 至多只能有一条 ``queued``（部分唯一约束兜底）；
+    - 班级「有效次数」= 该班 ``status ∈ {queued, played}`` 的条目数（实时算，
+      不再有轮次 / 游标 / 待补播这些状态字段）。
+    """
+
+    STATUS_QUEUED = "queued"
+    STATUS_PLAYED = "played"
+    STATUS_INVALID = "invalid"
+    STATUS_WITHDRAWN = "withdrawn"
+    STATUS_REPLACED = "replaced"
+    STATUS_CHOICES = [
+        (STATUS_QUEUED, "待播"),
+        (STATUS_PLAYED, "已播放"),
+        (STATUS_INVALID, "链接失效"),
+        (STATUS_WITHDRAWN, "学生撤回"),
+        (STATUS_REPLACED, "已替换"),
+    ]
+    #: 计入班级「有效次数」的状态。
+    EFFECTIVE_STATUSES = (STATUS_QUEUED, STATUS_PLAYED)
+
+    season = models.ForeignKey(
+        SongSeason, verbose_name="学期", on_delete=models.CASCADE, related_name="queue_items",
+    )
+    position = models.PositiveIntegerField("队列位置")
+    grade = models.ForeignKey(
+        SongGrade, verbose_name="年级", on_delete=models.PROTECT, related_name="queue_items",
+    )
+    klass = models.ForeignKey(
+        SongClass, verbose_name="班级", null=True, blank=True,
+        on_delete=models.PROTECT, related_name="queue_items",
+    )
+    submission = models.ForeignKey(
+        SongSubmission, verbose_name="歌曲", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="queue_items",
+    )
+    status = models.CharField(
+        "状态", max_length=12, choices=STATUS_CHOICES, default=STATUS_QUEUED,
+    )
+    #: 原位补位：本条目替换掉的那一条（原条目保留为 invalid/withdrawn/replaced）。
+    replaces = models.ForeignKey(
+        "self", verbose_name="替换自", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="replacements",
+    )
+    played_at = models.DateTimeField("播放时间", null=True, blank=True)
+    decided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="操作人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="song_queue_decided",
+    )
+    decided_at = models.DateTimeField("操作时间", null=True, blank=True)
+    note = models.CharField("备注", max_length=300, blank=True, default="")
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+    updated_at = models.DateTimeField("更新时间", auto_now=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌队列条目"
+        verbose_name_plural = "跑操点歌队列条目"
+        ordering = ["position", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["season", "position"],
+                condition=Q(status="queued"),
+                name="songrequest_one_queued_per_position",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["season", "status", "position"], name="songreq_queue_pos_idx"),
+        ]
+
+    def __str__(self) -> str:
+        return f"#{self.position} {self.grade.label}（{self.get_status_display()}）"  # type: ignore[attr-defined]
+
+
+class SongQueueExport(models.Model):
+    """管理员导出「待播歌单」时留下的快照。
+
+    判断「要不要提醒重新导出」只看**还没播的那段前缀**：快照里的歌曲按播放
+    情况剔除已播的，再与当前队列前 N 条 queued 的歌曲 ID 序列比较 —— 队尾
+    自动补水追加的新歌在比较范围之外，不会误报。
+    """
+
+    season = models.ForeignKey(
+        SongSeason, verbose_name="学期", on_delete=models.CASCADE, related_name="queue_exports",
+    )
+    #: 导出那一刻队列里所有 queued 条目的歌曲 ID 有序列表。
+    submission_ids = models.JSONField("导出快照（歌曲 ID 有序）", default=list, blank=True)
+    exported_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, verbose_name="导出人", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="song_queue_exports",
+    )
+    exported_at = models.DateTimeField("导出时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌待播歌单导出快照"
+        verbose_name_plural = "跑操点歌待播歌单导出快照"
+        ordering = ["-exported_at", "-id"]
+
+    def __str__(self) -> str:
+        return f"{self.season.name} · {self.exported_at:%Y-%m-%d %H:%M}"
+
+
+class SongWeekReport(models.Model):
+    """队列模型的周报发送记录：每学期每 ISO 周至多一条（幂等标记）。"""
+
+    season = models.ForeignKey(
+        SongSeason, verbose_name="学期", on_delete=models.CASCADE, related_name="week_reports",
+    )
+    iso_year = models.PositiveSmallIntegerField("ISO 年")
+    iso_week = models.PositiveSmallIntegerField("ISO 周")
+    sent_at = models.DateTimeField("发送时间", null=True, blank=True)
+    created_at = models.DateTimeField("创建时间", auto_now_add=True)
+
+    class Meta:
+        app_label = "events"
+        verbose_name = "跑操点歌周报记录"
+        verbose_name_plural = "跑操点歌周报记录"
+        ordering = ["-iso_year", "-iso_week"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["season", "iso_year", "iso_week"],
+                name="songrequest_unique_week_report",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.season.name} · {self.iso_year}-W{self.iso_week:02d}"
 
 
 class SongAIConfig(models.Model):

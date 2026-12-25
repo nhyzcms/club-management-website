@@ -185,7 +185,7 @@ export default function FeedbackPage() {
   if (isMobile) {
     return (
       <MobilePage title="意见反馈" back="/m">
-        <p className="m-hint">匿名或署名提交建议 / 投诉。举报对象请走内容页上的举报按钮。</p>
+        <p className="m-hint">匿名或署名提交建议 / 投诉。</p>
         {content}
       </MobilePage>
     );
@@ -201,7 +201,7 @@ export default function FeedbackPage() {
             <span>意见反馈</span>
           </nav>
           <h1>意见反馈</h1>
-          <p className="section-sub">匿名或署名提交建议 / 投诉。举报对象请走内容页上的举报按钮。</p>
+          <p className="section-sub">匿名或署名提交建议 / 投诉。</p>
         </div>
       </div>
 

@@ -96,6 +96,35 @@ def build_preview_and_thumb(rgb: Image.Image) -> tuple[bytes, bytes]:
     )
 
 
+def build_native_tiles(source_bytes: bytes, level_dir: str):
+    """用原生 Rust 内核从原始图片字节生成全部层级图、预览图与缩略图。
+
+    成功返回 ``(levels, preview_bytes, thumb_bytes)`` 并把层级图写到
+    ``<level_dir>/<z>.jpg``（``z=0`` 为最小层，progressive JPEG）；未接管时返回 ``None``，
+    由调用方走原有 Pillow 路径（写同样的 ``<level_dir>/<z>.jpg``）。
+    """
+    from common import native_image
+
+    if not source_bytes or not native_image.is_native_enabled():
+        return None
+    result = native_image.panorama_jpegs(
+        source_bytes,
+        level_widths=tuple(LEVEL_WIDTHS),
+        preview_width=PREVIEW_WIDTH,
+        thumb_width=THUMB_WIDTH,
+        max_pixels=MAX_SOURCE_PIXELS,
+        quality=JPEG_QUALITY,
+    )
+    if result is None:
+        return None
+    raw_levels, preview_bytes, thumb_bytes = result
+    records: list[dict] = []
+    for z, width, height, jpg in raw_levels:
+        default_storage.save(f"{level_dir}/{z}.jpg", ContentFile(jpg))
+        records.append({"z": z, "width": width, "height": height})
+    return records, preview_bytes, thumb_bytes
+
+
 def delete_prefix(prefix: str) -> None:
     """递归删除 storage 下整个目录（FileSystemStorage 没有目录删除语义）。
 

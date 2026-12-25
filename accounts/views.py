@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+from urllib.parse import quote
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -67,7 +68,7 @@ from .password_reset import (
     resolve_account,
 )
 from .registration_guard import duplicate_message, find_duplicate
-from .tokens import email_verification_token
+from .tokens import email_bind_token, email_verification_token
 from .devices import (
     get_or_create_device,
     record_login_event,
@@ -171,16 +172,18 @@ def _form_errors(form):
 
 
 def _send_verification_email(user):
-    """发邮箱认证邮件到 **待认证邮箱**（email 通道 identifier，非 User.email）。
+    """发邮箱认证邮件到**已绑定邮箱**（User.email，2026-12-25 解构后）。
 
-    链接 = FRONTEND_URL + #/verify-email?uid=&token=。令牌绑 identifier + 通道 status
-    （见 accounts.tokens）：改邮箱或认证通过后旧令牌失效。发信失败仅记日志、不抛——
-    账号已建，用户可走「重发」补发，不因 SMTP 抖动回滚。无待认证邮箱则不发。
+    链接 = FRONTEND_URL + #/verify-email?uid=&token=。令牌绑 email 通道 identifier + status
+    （见 accounts.tokens）：状态翻转后旧令牌失效。发信失败仅记日志、不抛。
     """
-    v = user.verifications.filter(channel=Verification.CHANNEL_EMAIL).first()
-    if v is None or not v.identifier:
-        return  # 无待认证邮箱：无可发（注册未留邮箱等情况）
-    recipient = v.identifier
+    email = (user.email or "").strip().lower()
+    if not email:
+        # 注册时先留 email 通道 pending（identifier=待认证地址）——沿用旧路径兜底
+        v = user.verifications.filter(channel=Verification.CHANNEL_EMAIL).first()
+        email = (v.identifier or "").strip().lower() if v else ""
+    if not email:
+        return  # 没绑邮箱：没有可发的
     uid = urlsafe_base64_encode(force_bytes(user.pk))
     token = email_verification_token.make_token(user)
     link = f"{settings.FRONTEND_URL}/#/verify-email?uid={uid}&token={token}"
@@ -190,10 +193,10 @@ def _send_verification_email(user):
             message=(
                 "你好！请点击下方链接完成邮箱认证：\n\n"
                 f"{link}\n\n"
-                "如果你没有注册过本社团账号，请忽略此邮件。"
+                "如果你没有发起过邮箱认证，请忽略此邮件。"
             ),
             from_email=getattr(settings, "DEFAULT_FROM_EMAIL", None),
-            recipient_list=[recipient],
+            recipient_list=[email],
             fail_silently=True,
         )
     except Exception:
@@ -449,21 +452,39 @@ def validity_ack_view(request):
     return JsonResponse({"acknowledged": ack_notice(request.user, key)})
 
 
+def _send_bind_email(user, email: str) -> None:
+    """安全中心：给待绑定邮箱发确认链接（uid / token / email / action=bind）。"""
+    uid = urlsafe_base64_encode(force_bytes(user.pk))
+    token = email_bind_token.make_token(user, email)
+    link = (
+        f"{settings.FRONTEND_URL}/#/verify-email?uid={uid}&token={token}"
+        f"&email={quote(email)}&action=bind"
+    )
+    try:
+        send_mail(
+            subject="绑定邮箱 - 南汇一中传媒社",
+            message=(
+                "你好！请点击下方链接确认绑定此邮箱：\n\n"
+                f"{link}\n\n"
+                "如果不是你本人发起，请忽略此邮件。"
+            ),
+            from_email=getattr(settings, "DEFAULT_FROM_EMAIL", None),
+            recipient_list=[email],
+            fail_silently=True,
+        )
+    except Exception:
+        logger.exception("发送邮箱绑定确认邮件失败: user_pk=%s", user.pk)
+
+
 @require_POST
 @login_required
 def verification_email_bind_view(request):
-    """邮箱通道绑定 / 重发 / 换邮（面板动作，#37 / ADR-0006）。
+    """安全中心：绑定 / 改绑邮箱 —— 给新地址发确认链接（点链接才写 User.email）。
 
-    统一为「email 通道置 pending + identifier=待认证地址 + 发信」，``User.email`` 不动（待认证邮箱
-    不住此）——认证通过才晋升（见 verify_email_view）。故：
-      - 首次绑定 / 重发同邮箱 → 建或刷新 pending 行并发信；
-      - 换邮箱（含已认证旧邮箱）→ 回 pending(identifier=新)，旧 User.email 在新认证前仍有效；
-      - 已认证且未过期同邮箱再绑 → no-op（不降级）；过期则回落重新认证。
-    绑定时校验邮箱唯一（User.email 或他人 pending identifier）与**后缀白名单**（ADR-0023：
-    只拦新地址，既有同址重发 / 复绑按祖父条款放行）。
+    2026-12-25 解构：绑定 / 修改邮箱归安全中心；认证通道另走「用已绑定邮箱认证」。
+    校验：格式、后缀白名单（ADR-0023）、唯一性；换绑（已有邮箱或曾认证过）需 stepup change_email。
+    不动 Verification；换绑成功后原 email 通道 approved 作废回 pending（见 confirm）。
     """
-    if not get_policy().verification_enabled:
-        return _verification_closed_response()
     if not ResendVerificationThrottle().allow_request(request, None):
         return JsonResponse({"error": "请求过于频繁，请稍后再试。"}, status=429)
 
@@ -480,48 +501,85 @@ def verification_email_bind_view(request):
         return JsonResponse({"error": "邮箱格式不正确"}, status=400)
 
     user = request.user
+    current = (user.email or "").strip().lower()
     existing = user.verifications.filter(channel=Verification.CHANNEL_EMAIL).first()
-    # 换绑（真正改地址）需安全验证（ADR-0026）；首次绑定 / 同址重发不拦（否则新用户无法开邮箱）。
-    same_address = existing is not None and existing.identifier == email
-    if (
-        not same_address
-        and (bool((user.email or "").strip()) or existing is not None)
-        and not stepup.grant_from_request(request, "change_email")
-    ):
+    has_channel = existing is not None
+    same_address = email == current or (
+        existing is not None and email == (existing.identifier or "").strip().lower()
+    )
+    if not same_address and (bool(current) or has_channel) and not stepup.grant_from_request(request, "change_email"):
         return stepup.stepup_required_response("change_email")
-    # 已认证且未过期同邮箱再绑 → no-op（不降级为 pending、不重发）
-    if (
-        existing is not None
-        and existing.status == Verification.STATUS_APPROVED
-        and existing.identifier == email
-        and (existing.expires_at is None or existing.expires_at > timezone.now())
-    ):
-        return JsonResponse({"message": "该邮箱已认证。"})
-
-    # 后缀白名单（ADR-0023）：只拦「新地址」；既有同址（重发 / 复绑，含白名单上线前留下的
-    # 非白名单地址）放行——不回溯旧数据，否则这批人会被卡在认证中途。
-    same_identifier = existing is not None and existing.identifier == email
-    if not same_identifier and not is_allowed_email_domain(email):
+    if not same_address and not is_allowed_email_domain(email):
         return _email_domain_blocked_response(email)
-
-    # 唯一性：不可绑他账号有效持有的邮箱（已认证 User.email 或他人 pending identifier）
     if _email_taken(email, exclude_user=user):
         return JsonResponse({"error": "该邮箱已被占用"}, status=400)
 
-    if existing is None:
+    _send_bind_email(user, email)
+    return JsonResponse({"message": "确认邮件已发送到新邮箱，请查收。"})
+
+
+def verify_email_bind_confirm_view(request):
+    """安全中心绑定确认：点邮件链接（uid/token/email）→ 写 User.email。
+
+    换绑（地址变了）时：原 email 通道 approved 作废 → 回 pending，须用新邮箱重新认证。
+    """
+    uid = request.GET.get("uid", "")
+    token = request.GET.get("token", "")
+    email = (request.GET.get("email") or "").strip().lower()
+    user = _user_from_uid(uid)
+    if user is None or not token or not email or not email_bind_token.check_token(user, token, email):
+        return JsonResponse({"error": "链接无效或已过期。", "reason": "invalid"}, status=400)
+    if _email_taken(email, exclude_user=user):
+        return JsonResponse({"error": "该邮箱已被占用"}, status=400)
+
+    changed = (user.email or "").strip().lower() != email
+    if changed:
+        user.email = email
+        user.save(update_fields=["email"])
+        v = user.verifications.filter(channel=Verification.CHANNEL_EMAIL).first()
+        if v is not None:
+            v.identifier = email
+            if v.status == Verification.STATUS_APPROVED:
+                v.status = Verification.STATUS_PENDING
+                v.verified_at = None
+                v.verified_by = None
+                v.expires_at = None
+            v.save(update_fields=["identifier", "status", "verified_at", "verified_by", "expires_at"])
+    return JsonResponse({"message": "邮箱绑定成功。"})
+
+
+@require_POST
+@login_required
+def verification_email_send_view(request):
+    """认证通道 - 邮箱认证：给已绑定邮箱（User.email）发确认信。
+
+    解构后认证只认安全中心绑定的 User.email；没绑邮箱 → 400。
+    """
+    if not get_policy().verification_enabled:
+        return _verification_closed_response()
+    if not ResendVerificationThrottle().allow_request(request, None):
+        return JsonResponse({"error": "请求过于频繁，请稍后再试。"}, status=429)
+    user = request.user
+    email = (user.email or "").strip().lower()
+    if not email:
+        return JsonResponse({"error": "请先在安全中心绑定邮箱。"}, status=400)
+    v = user.verifications.filter(channel=Verification.CHANNEL_EMAIL).first()
+    if v is not None and v.status == Verification.STATUS_APPROVED and (
+        v.expires_at is None or v.expires_at > timezone.now()
+    ):
+        return JsonResponse({"message": "该邮箱已认证。"})
+    if v is None:
         Verification.objects.create(
             user=user, channel=Verification.CHANNEL_EMAIL,
             status=Verification.STATUS_PENDING, identifier=email,
         )
     else:
-        # 换邮箱 / 过期重验：回 pending + 新 identifier；旧 verified_at/by/expires_at 随之失效
-        existing.status = Verification.STATUS_PENDING
-        existing.identifier = email
-        existing.verified_at = None
-        existing.verified_by = None
-        existing.expires_at = None
-        existing.save(update_fields=["status", "identifier", "verified_at", "verified_by", "expires_at"])
-
+        v.status = Verification.STATUS_PENDING
+        v.identifier = email
+        v.verified_at = None
+        v.verified_by = None
+        v.expires_at = None
+        v.save(update_fields=["status", "identifier", "verified_at", "verified_by", "expires_at"])
     _send_verification_email(user)
     return JsonResponse({"message": "认证邮件已发送，请查收。"})
 
@@ -1426,6 +1484,8 @@ def register_view(request):
 
     if not username:
         errors.append("用户名不能为空")
+    elif is_phone_like_username(username):
+        errors.append("用户名不能使用手机号，请改用姓名或昵称")
     if not password:
         errors.append("密码不能为空")
     if password != password2:
@@ -1680,10 +1740,9 @@ def _capabilities(user):
         "can_manage_tags": user.has_perm("common.manage_tags"),
         "can_change_activity": user.has_perm("activities.manage_activity"),
         "can_view_feedback": user.has_perm("reviews.read_feedback"),
-        "can_handle_reports": user.has_perm("reviews.handle_report"),
         "can_review_collections": user.has_perm("activities.review_collection"),
         "can_edit_about": user.has_perm("about.manage_aboutpage"),
-        "can_manage_panoramas": user.has_perm("panorama.manage_panoramas"),
+        "can_manage_panoramas": user.has_perm("about.manage_panoramas"),
         "can_manage_exam": user.has_perm("exam_board.manage_exams"),
         "can_review_content": user.has_perm("reviews.moderate"),
         "can_review_identity": user.has_perm("accounts.can_review_identity"),
@@ -1733,17 +1792,53 @@ def _role_for(user):
 
 #: 用户名开头的学号段（4–12 位数字，可带空格）。只用于展示层脱敏，不改库。
 _STUDENT_NO_PREFIX = re.compile(r"^\s*\d{4,12}\s*")
+#: 号码型用户名（手机号等）：整串只有数字与常见分隔符（+ 空格 - ( ) .）。
+NUMBER_LIKE_USERNAME_RE = re.compile(r"^\+?[\d\s\-().]{6,}$")
+
+
+def _mask_number_like(username: str) -> str:
+    """号码型用户名脱敏：整串打码，只保留末 4 位数字（issue #539）。"""
+    digits = re.sub(r"\D", "", username or "")
+    if not digits:
+        return "***"
+    return f"***{digits[-4:]}" if len(digits) > 4 else "***"
+
+
+def is_phone_like_username(username: str) -> bool:
+    """用户名是否像手机号（11 位大陆手机号 / 带 + 或 00 国际区号 / 86 开头 13 位）。
+
+    注册时拒收这类用户名（issue #539）；展示层另有 :func:`public_username` 兜底。
+    """
+    raw = (username or "").strip()
+    if not NUMBER_LIKE_USERNAME_RE.match(raw):
+        return False
+    digits = re.sub(r"\D", "", raw)
+    if not (7 <= len(digits) <= 15):
+        return False
+    if raw.startswith("+") or raw.startswith("00"):
+        return True
+    if len(digits) == 11 and digits.startswith("1"):
+        return True
+    return len(digits) == 13 and digits.startswith("861")
 
 
 def public_username(username: str) -> str:
-    """用户目录对非管理员展示的用户名：去掉开头的学号段（issue #379）。
+    """用户目录对非管理员展示的用户名：剥学号前缀 / 号码型整串打码（#379 / #539）。
 
-    学号是个人信息，用户名却常形如 ``26xxxxx 姓名``；整串批量下发等于把
-    学号名册交给任何登录用户。姓名本身在本站是公开的（关于页联系人），
-    所以只剥学号、保留可读部分；剥空时回退原文，避免界面出现空行。
+    学号是个人信息，用户名却常形如 ``26xxxxx 姓名``；手机号格式（``+86 1**
+    **** **81``）此前不匹配学号正则、原样下发（issue #539）。规则：
+    - 号码型（整串只有数字与 + 空格 - 等分隔符）→ 整串打码，只留末 4 位；
+    - 否则剥掉开头的学号段，保留姓名；剥空（纯数字学号）同样打码，**不回退原文**。
     """
-    cleaned = _STUDENT_NO_PREFIX.sub("", (username or "").strip()).strip()
-    return cleaned or (username or "").strip()
+    raw = (username or "").strip()
+    if not raw:
+        return raw
+    if NUMBER_LIKE_USERNAME_RE.match(raw):
+        return _mask_number_like(raw)
+    cleaned = _STUDENT_NO_PREFIX.sub("", raw).strip()
+    if cleaned:
+        return cleaned
+    return _mask_number_like(raw)
 
 
 def _public_role_for(viewed, viewer):
@@ -2124,8 +2219,14 @@ def users_view(request):
     """
     qs = User.objects.select_related("profile").filter(is_active=True).order_by("username", "id")
     search = (request.GET.get("search") or "").strip()
+    show_full = is_admin_viewer(request.user)
     if search:
-        qs = qs.filter(Q(username__icontains=search) | Q(profile__nickname__icontains=search))
+        username_match = Q(username__icontains=search)
+        if not show_full:
+            # issue #539：号码型用户名（手机号等）不参与非管理员的原始 username 模糊匹配，
+            # 否则 ?search=<数字片段> 仍可当 oracle 用；昵称匹配不受影响。
+            username_match &= ~Q(username__regex=r"^\+?[0-9\s\-().]+$")
+        qs = qs.filter(Q(profile__nickname__icontains=search) | username_match)
 
     paginator = PageNumberPagination()
     try:
@@ -2137,7 +2238,6 @@ def users_view(request):
     # 用户名里常带学号（`26xxxxx 姓名`）。学号属个人信息，不该在用户目录里
     # 批量下发（issue #379）：非管理员视角只保留学号之后的部分（姓名/昵称），
     # 管理员仍看到完整用户名（后台处置需要）。
-    show_full = is_admin_viewer(request.user)
     data = []
     for u in page:
         profile = getattr(u, "profile", None)
@@ -2191,10 +2291,15 @@ def user_profile_view(request, id):
 
     visibility = profile_view_for(request.user, viewed)
 
+    username = (
+        viewed.username
+        if (visibility.is_owner or visibility.is_admin)
+        else public_username(viewed.username)
+    )
     data = {
         "user": {
             "id": viewed.id,
-            "username": viewed.username,
+            "username": username,
             "date_joined": viewed.date_joined.isoformat(),
         },
         "profile": {

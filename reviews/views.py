@@ -1,25 +1,20 @@
-from django.utils.dateparse import parse_datetime
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from accounts.permissions import IsVerified
 from accounts.turnstile import passes_turnstile, turnstile_error_response
 
 from .feedback_lifecycle import FeedbackDenied, close as close_feedback, submit as submit_feedback
 from .lifecycle import APPROVE, REJECT, REMOVE, TransitionDenied, apply
-from .models import Feedback, ReportCase, Review
-from .permissions import CanAccessFeedback, CanHandleReport, CanModerateReview, CanViewFeedback
-from .report_lifecycle import ReportDenied, dismiss as dismiss_report, file as file_report, uphold as uphold_report
+from .models import Feedback, Review
+from .permissions import CanAccessFeedback, CanModerateReview, CanViewFeedback
 from .serializers import (
     FeedbackDetailSerializer,
     FeedbackListSerializer,
-    ReportCaseSerializer,
-    ReportCreateSerializer,
     ReviewSerializer,
 )
-from .throttles import FeedbackAnonThrottle, FeedbackUserThrottle, ReportDailyThrottle
+from .throttles import FeedbackAnonThrottle, FeedbackUserThrottle
 
 
 _TRUE_STRINGS = frozenset({"1", "true", "yes", "on"})
@@ -159,85 +154,3 @@ class FeedbackViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
         except FeedbackDenied as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(FeedbackDetailSerializer(feedback, context={"request": request}).data)
-
-
-class ReportCaseViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
-    """举报案：已认证成员提交；列表/处理需 handle_report。"""
-
-    serializer_class = ReportCaseSerializer
-    filterset_fields = ["status"]
-    ordering_fields = ["created_at", "moderated_at"]
-    ordering = ["-created_at"]
-
-    def get_queryset(self):
-        return ReportCase.objects.select_related(
-            "target", "reported_user", "reported_user__profile",
-            "moderated_by__profile",
-        ).prefetch_related("filings", "filings__reporter", "filings__reporter__profile")
-
-    def get_permissions(self):
-        if self.action == "create":
-            return [IsAuthenticated(), IsVerified()]
-        return [IsAuthenticated(), CanHandleReport()]
-
-    def get_throttles(self):
-        if self.action == "create":
-            return [ReportDailyThrottle()]
-        return []
-
-    def create(self, request, *args, **kwargs):
-        serializer = ReportCreateSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        try:
-            case = file_report(
-                actor=request.user,
-                target_type=serializer.validated_data["target_type"],
-                target_id=serializer.validated_data["target_id"],
-                reason=serializer.validated_data["reason"],
-            )
-        except ReportDenied as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(
-            {
-                "id": case.pk,
-                "status": case.status,
-                "target_type": serializer.validated_data["target_type"],
-                "target_id": serializer.validated_data["target_id"],
-            },
-            status=status.HTTP_201_CREATED,
-        )
-
-    @action(detail=True, methods=["post"])
-    def dismiss(self, request, pk=None):
-        case = self.get_object()
-        try:
-            dismiss_report(case, request.user, comment=request.data.get("comment", ""))
-        except ReportDenied as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(ReportCaseSerializer(case, context={"request": request}).data)
-
-    @action(detail=True, methods=["post"])
-    def uphold(self, request, pk=None):
-        case = self.get_object()
-        ends_at = _parse_ends_at(request.data.get("ends_at"))
-        if request.data.get("ends_at") not in (None, "") and ends_at is None:
-            return Response({"detail": "结束时间格式无效"}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            uphold_report(
-                case, request.user,
-                comment=request.data.get("comment", ""),
-                ends_at=ends_at,
-            )
-        except ReportDenied as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        case = self.get_queryset().get(pk=case.pk)
-        return Response(ReportCaseSerializer(case, context={"request": request}).data)
-
-
-def _parse_ends_at(value):
-    if value in (None, ""):
-        return None
-    if hasattr(value, "tzinfo"):
-        return value
-    parsed = parse_datetime(str(value))
-    return parsed

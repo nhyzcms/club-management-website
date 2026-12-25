@@ -14,13 +14,14 @@ WebP / AVIF 这类格式现代浏览器直接就能显示，IE 全系（含 IE11
 - 两样都做不到（SVG / HEIC 之类转不了）才退回文字说明。
 
 兜底图第一次用到时用 Pillow 转一份，存 CLUB_DATA_DIR/legacy-cache/<token>.jpg，
-之后直接读文件。token 里带了源文件的 mtime 与大小，源图换了 token 就变，
+之后直接读文件。token 里带了源文件的纳秒精度 mtime 与大小，源图换了 token 就变，
 不会把旧图缓存到天荒地老。缓存文件按年龄保留（HTML TTL + 1 天），
 页面渲染与图片请求命中都会刷新 mtime，见 CACHE_TTL_SECONDS / _prune()。
 
-新生成的 URL 还带 src/w/h/sig（HMAC）：缓存文件即使被清理，图片端点也能验签后
-用源路径重新生成，避免老 HTML 在缓存 miss 时出现 404。旧的无参数 token URL
-仍然只查缓存，给存量 HTML 留 7 天过渡期。
+新生成的 URL 还带 src/w/h/sig（HMAC）：缓存文件即使被清理，图片端点也能验签；
+只有 token 仍匹配当前源版本时才重新生成，避免旧 URL 把新图写入旧缓存键。旧的无参数 token URL
+仍然只查缓存，给存量 HTML 留 7 天过渡期。已有旧版 token 的缓存文件仍可直接服务；
+缓存 miss 时若无法确认源版本，则拒绝重建，避免错误复用旧 URL。
 """
 
 import base64
@@ -32,6 +33,8 @@ import re
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 
@@ -66,6 +69,9 @@ TOUCH_INTERVAL_SECONDS = 3600
 # 第一次启用按年龄淘汰时，旧缓存还没有 touch 机制；先跳过一轮 TTL，等旧 HTML
 # 过期再开始删，避免升级瞬间删掉仍被旧页面引用的图片。
 PRUNE_MARKER = ".age-prune-v1"
+# 过了升级过渡期后，全目录扫描按进程内间隔节流：marker 与过渡期判断开销很小照常跑，
+# 但不再每次冷转码都 glob + 逐个 stat 几千个缓存文件（文件年龄本来就按天计）。
+PRUNE_SWEEP_INTERVAL_SECONDS = 60
 # 服务端裁切（cover）：旧浏览器没有 object-fit / background-size，IE6/IE7 连
 # max-width 都不认，浏览器端做不出「定框 + 居中裁切」。所以封面先由这里按框的
 # 实际像素裁好（等比放大到盖满框，再从中心裁掉多余），页面只要把宽高定死，
@@ -93,10 +99,24 @@ SOURCE_TYPES = {
 
 TOKEN_RE = re.compile(r"^[0-9a-f]{40}$")
 _LOCK = threading.Lock()
+# cache_dir 字符串 → 上次全目录扫描的 monotonic 时间（_prune 在 _LOCK 内调用）。
+_PRUNE_LAST_SWEEP = {}
+# 单次清洗渲染内的源路径解析缓存：默认 None（不缓存），只在 source_path_scope 内有效。
+_SOURCE_PATH_CACHE = ContextVar("legacy_source_path_cache", default=None)
 
 
 def cache_dir():
     return Path(settings.DATA_DIR) / "legacy-cache"
+
+
+@lru_cache(maxsize=16)
+def _media_root_for(raw_root):
+    """按 MEDIA_ROOT 字符串缓存 resolve() 结果；override_settings 换目录自然换键。"""
+    return Path(raw_root).resolve()
+
+
+def _media_root():
+    return _media_root_for(str(settings.MEDIA_ROOT))
 
 
 # 旧浏览器解不了、需要服务端转 JPEG 的实际格式（按文件头判断）。
@@ -312,20 +332,44 @@ def _cache_file(token):
 
 def _source_path(url_path):
     """站内图片 URL → MEDIA_ROOT 下的真实文件；越界 / 不存在返回 None。"""
+    scope_cache = _SOURCE_PATH_CACHE.get()
+    scope_key = None
+    if scope_cache is not None:
+        scope_key = (str(settings.MEDIA_ROOT), settings.MEDIA_URL or "/media/", url_path or "")
+        if scope_key in scope_cache:
+            return scope_cache[scope_key]
     media_url = settings.MEDIA_URL or "/media/"
     path = (url_path or "").split("?", 1)[0]
-    if not path.startswith(media_url):
-        return None
-    rel = path[len(media_url):].lstrip("/")
-    if not rel or "\\" in rel or ".." in rel.split("/"):
-        return None
-    root = Path(settings.MEDIA_ROOT).resolve()
+    source = None
+    if path.startswith(media_url):
+        rel = path[len(media_url):].lstrip("/")
+        if rel and "\\" not in rel and ".." not in rel.split("/"):
+            root = _media_root()
+            try:
+                candidate = (root / rel).resolve()
+                candidate.relative_to(root)
+            except (OSError, ValueError):
+                candidate = None
+            if candidate is not None and candidate.is_file():
+                source = candidate
+    if scope_cache is not None:
+        scope_cache[scope_key] = source
+    return source
+
+
+@contextmanager
+def source_path_scope():
+    """单次正文清洗内复用 _source_path 解析结果（ContextVar，线程间互不串扰）。
+
+    一篇文章里同一封面/配图常重复出现，而 source_exists、detect_format、
+    intrinsic_size、_prepare 各自都会再 resolve + is_file 一遍。作用域退出即丢弃，
+    跨请求绝不缓存，刚上传或刚删除的原图在下一次渲染立刻可见。
+    """
+    token = _SOURCE_PATH_CACHE.set({})
     try:
-        source = (root / rel).resolve()
-        source.relative_to(root)
-    except (OSError, ValueError):
-        return None
-    return source if source.is_file() else None
+        yield
+    finally:
+        _SOURCE_PATH_CACHE.reset(token)
 
 
 def source_exists(url_path):
@@ -343,16 +387,28 @@ def source_exists(url_path):
 
 
 def _token_for(rel, stat_result, width=0, height=0):
-    """缓存键：源文件路径 + mtime + 大小 + 裁切尺寸。
+    """缓存键：源文件路径 + 纳秒精度 mtime + 大小 + 裁切尺寸。
 
     尺寸必须进来，否则同一张源图的「220×140 缩略图」和「480×240 头条图」
-    会抢同一个文件，谁后写谁生效。
+    会抢同一个文件，谁后写谁生效。mtime 使用 st_mtime_ns，避免同秒同尺寸替换
+    复用旧 token。
     """
     raw = "%s|%d|%d|%dx%d|e%d" % (
-        rel, int(stat_result.st_mtime), int(stat_result.st_size), width, height,
+        rel, int(stat_result.st_mtime_ns), int(stat_result.st_size), width, height,
         ENCODER_VERSION,
     )
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def _source_token_matches(token, rel, source, width=0, height=0):
+    """确认源文件仍是 token 对应的版本；缓存 miss 再生成时防止旧 URL 指向新图。"""
+    try:
+        stat_result = source.stat()
+    except OSError:
+        return False
+    if stat_result.st_size <= 0 or stat_result.st_size > MAX_SOURCE_BYTES:
+        return False
+    return hmac.compare_digest(token, _token_for(rel, stat_result, width, height))
 
 
 def _touch(path, force=False):
@@ -393,12 +449,27 @@ def _prune():
             return
         return
     try:
-        policy_start = int(marker.read_text(encoding="utf-8").strip() or 0)
+        raw_marker = marker.read_text(encoding="utf-8")
+        policy_start = int(raw_marker.strip() or 0)
     except (OSError, ValueError):
+        raw_marker = ""
         policy_start = 0
     if now < policy_start + CACHE_TTL_SECONDS:
         # 过渡期：存量文件可能仍被旧 HTML 引用，先不删。
         return
+    # 过渡期内写 marker、读 marker 都不节流；只对真正会 glob + stat 全目录的清理节流。
+    # 键带上 marker 的 inode 与内容：缓存目录被删后重建（inode 变了）时立即视为新目录，
+    # 不会被旧目录遗留的节流记录挡住第一轮清理。
+    try:
+        marker_ino = marker.stat().st_ino
+    except OSError:
+        marker_ino = None
+    cache_key = (str(cache_dir()), raw_marker, marker_ino)
+    mono_now = time.monotonic()
+    last_sweep = _PRUNE_LAST_SWEEP.get(cache_key)
+    if last_sweep is not None and mono_now - last_sweep < PRUNE_SWEEP_INTERVAL_SECONDS:
+        return
+    _PRUNE_LAST_SWEEP[cache_key] = mono_now
     cutoff = now - (CACHE_TTL_SECONDS + PRUNE_GRACE_SECONDS)
     try:
         files = list(cache_dir().glob("*.jpg"))
@@ -413,6 +484,72 @@ def _prune():
 
 
 def _convert(source, target, size=None, fit_width=0):
+    """优先尝试原生 Rust 图像内核；未启用、不支持格式或失败时原样回退 Pillow。
+
+    两种实现的输出尺寸、token、缓存文件名完全一致（同一 `ENCODER_VERSION`），
+    因此 `NATIVE_IMAGE_ENABLED` 开关可在运行期任意切换而不需要清理缓存。
+    """
+    try:
+        if _convert_native(source, target, size=size, fit_width=fit_width):
+            return True
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException:  # noqa: BLE001 - 原生转码的任何意外都不允许打穿到请求层
+        pass
+    return _convert_pillow(source, target, size=size, fit_width=fit_width)
+
+
+def _convert_native(source, target, size=None, fit_width=0):
+    """用 Rust 原生内核生成 legacy 兜底 JPEG（强制 baseline SOF0）。
+
+    返回 True 表示已原子写入 target；False 表示未接管（交回 `_convert_pillow`）。
+    原生转码前先读原始文件字节并检查 `MAX_SOURCE_BYTES`，解码前在 Rust 侧再查
+    `MAX_PIXELS`，转码结束释放 GIL（在扩展内部 `py.detach`）。
+    """
+    try:
+        from common import native_image
+
+        if not native_image.is_native_enabled():
+            return False
+        source_path = Path(os.fspath(source))
+        st_size = source_path.stat().st_size
+        if st_size <= 0 or st_size > MAX_SOURCE_BYTES:
+            return False
+        data = source_path.read_bytes()
+        jpg = native_image.legacy_jpeg_bytes(
+            data,
+            size=size,
+            fit_width=fit_width,
+            max_edge=MAX_EDGE,
+            max_pixels=MAX_PIXELS,
+            quality=JPEG_QUALITY,
+        )
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException:  # noqa: BLE001 - 含 PyO3 PanicException，任何原生意外都回退 Pillow
+        return False
+    if not jpg:
+        return False
+
+    tmp = None
+    try:
+        cache_dir().mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=str(cache_dir()), suffix=".tmp")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(jpg)
+        os.chmod(tmp, 0o644)
+    except OSError:
+        _discard(tmp)
+        return False
+    try:
+        os.replace(tmp, str(target))
+    except OSError:
+        _discard(tmp)
+        return False
+    return True
+
+
+def _convert_pillow(source, target, size=None, fit_width=0):
     """把任意 Pillow 能读的图转成 JPEG。
 
     - size 给 (宽, 高)：cover 裁切（等比盖满后从中心裁掉多余）；
@@ -504,7 +641,7 @@ def _prepare(url_path, width=0, height=0):
         return ""
     if stat_result.st_size <= 0 or stat_result.st_size > MAX_SOURCE_BYTES:
         return ""
-    rel = str(source.relative_to(Path(settings.MEDIA_ROOT).resolve())).replace(os.sep, "/")
+    rel = str(source.relative_to(_media_root())).replace(os.sep, "/")
     token = _token_for(rel, stat_result, width, height)
     target = _cache_file(token)
     if target.is_file():
@@ -522,6 +659,10 @@ def _prepare(url_path, width=0, height=0):
         fit_width = width if size is None else 0
         if not _convert(source, target, size, fit_width):
             return ""
+        # 源文件可能在 stat 与转码之间被替换；不要把新内容写进旧 token 的缓存键。
+        if not _source_token_matches(token, rel, source, width, height):
+            _discard(target)
+            return ""
         _prune()
     return variant_url(token, rel, width, height)
 
@@ -529,8 +670,9 @@ def _prepare(url_path, width=0, height=0):
 def regenerate_variant(token, rel, width=0, height=0):
     """缓存文件被清理后，按签名 URL 里的源路径/尺寸重新生成；失败返回 None。
 
-    只给视图调用（签名已在 verify_variant 校验）。写入仍然走 _LOCK 与原子替换，
-    避免多个请求同时为同一个 token 转码；生成后按正常缓存路径返回。
+    只给视图调用（签名已在 verify_variant 校验）；还必须确认 token 仍对应当前源版本，
+    不能把替换后的新图写进旧 URL 的缓存键。写入仍然走 _LOCK 与原子替换，避免多个
+    请求同时为同一个 token 转码；生成后按正常缓存路径返回。
     """
     if not TOKEN_RE.match(token or "") or not _valid_variant_rel(rel):
         return None
@@ -550,6 +692,8 @@ def regenerate_variant(token, rel, width=0, height=0):
         return None
     if stat_result.st_size <= 0 or stat_result.st_size > MAX_SOURCE_BYTES:
         return None
+    if not hmac.compare_digest(token, _token_for(rel, stat_result, width, height)):
+        return None
     target = _cache_file(token)
     if target.is_file():
         _touch(target)
@@ -565,6 +709,9 @@ def regenerate_variant(token, rel, width=0, height=0):
         size = (width, height) if width and height else None
         fit_width = width if size is None else 0
         if not _convert(source, target, size, fit_width):
+            return None
+        if not _source_token_matches(token, rel, source, width, height):
+            _discard(target)
             return None
         _prune()
     return target

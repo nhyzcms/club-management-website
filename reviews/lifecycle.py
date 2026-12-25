@@ -146,8 +146,7 @@ def apply(action, review, user, *, comment="", privileged=False):
     """执行通过 / 驳回 / 下架。非法转移抛 TransitionDenied。
 
     ``privileged=True`` = 「调用方已自行完成授权判断，本条显式跳过
-    ``reviews.moderate`` 检查」。目前只有举报成立链使用（它以
-    ``reviews.handle_report`` 为授权依据，语义见 ``_dispose``）。
+    ``reviews.moderate`` 检查」。
 
     为什么默认要查：这是审核状态机的唯一写入口，原先只校验状态转移、
     不校验操作者权限（审计 #278）。新加一个调用方时「忘了传权限」的后果

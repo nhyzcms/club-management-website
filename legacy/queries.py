@@ -51,10 +51,16 @@ _ENDED_STATES = frozenset({"closed", "archived"})
 
 
 def public_news():
-    """主站公开新闻：已发布 且 审核已通过（与 news/views.py 的匿名口径一致）。"""
+    """主站公开新闻：已发布 且 审核已通过（与 news/views.py 的匿名口径一致）。
+
+    作者随查询一起取（含 Profile）：每张卡片都要 ``author_name()``，不 joined 的话
+    一页 20 条就是 40 次额外查询（author + profile）。``news_tags()`` 的 ``values()``
+    会自动清掉 select_related，不受影响。
+    """
     return (
         News.objects.filter(is_published=True)
         .filter(public_q("news"))
+        .select_related("author", "author__profile")
         .order_by("-published_at", "-created_at")
     )
 
@@ -501,7 +507,16 @@ def _file_url(field_file, require_exists=False):
             return ""
     except (ValueError, AttributeError, OSError):
         return ""
-    return url if isinstance(url, str) and url.startswith("/") else ""
+    # 只接受同源根相对 URL。`//host/path` 是协议相对外链；原始反斜杠
+    # 在浏览器 URL 解析中可能被当作斜杠，不能让它绕过这个边界。
+    return (
+        url
+        if isinstance(url, str)
+        and url.startswith("/")
+        and not url.startswith("//")
+        and "\\" not in url
+        else ""
+    )
 
 
 def human_size(size):

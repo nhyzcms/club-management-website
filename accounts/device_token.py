@@ -31,6 +31,7 @@ import hmac
 import logging
 import re
 import secrets
+from datetime import timedelta
 
 from django.conf import settings
 from django.core.cache import cache
@@ -79,6 +80,20 @@ _UA_VERSION_RE = re.compile(r"\d+(?:[._]\d+)*")
 DEFAULT_ISSUE_PER_IP_PER_DAY = 10
 DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR = 5
 DEFAULT_IP_HOP_PER_DAY = 15
+
+#: 激活（2026-12-25）：令牌第一次被客户端带回来（Cookie 验签通过）时写
+#: ``last_seen_at``。缓存闸门避免每请求 UPDATE：同一令牌只有第一次会尝试写库。
+USED_CACHE_KEY = "devtok:used:{token}"
+USED_CACHE_TTL = 30 * 24 * 3600
+
+#: 未激活回收：签发后 ``UNACTIVATED_TTL_SECONDS`` 内没被带回来过的一次性令牌
+#: 视为垃圾（爬虫/扫描器不留 Cookie），惰性回收掉。
+UNACTIVATED_TTL_SECONDS = 3600
+#: 惰性回收闸门：每小时最多跑一次（挂在发号路径上，不新增 cron）。
+GC_CACHE_KEY = "devtok:unact:gc"
+GC_INTERVAL_SECONDS = 3600
+#: 单次回收 DELETE 的行数上限（分批，避免一次删太多）。
+GC_BATCH = 500
 
 
 def _signing_key() -> bytes:
@@ -153,13 +168,6 @@ def device_token_from_request(request) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _ua_hash(ua: str) -> str:
-    """UA 只存摘要：够识别「同一 UA 批量发号」，不扩大隐私面。"""
-    if not ua:
-        return ""
-    return hashlib.sha256(("ua:" + ua).encode()).hexdigest()[:32]
-
-
 def _ua_family(ua: str) -> str:
     """UA 家族哈希：把版本号数字抹掉再哈希。
 
@@ -188,16 +196,14 @@ def ua_family_of(token_id: str) -> str:
     from .models import DeviceToken
 
     try:
-        flags = (
+        fam = (
             DeviceToken.objects.filter(token_id=token_id)
-            .values_list("risk_flags", flat=True)
+            .values_list("issued_ua_family", flat=True)
             .first()
         )
     except Exception:  # pragma: no cover
         return ""
-    fam = ""
-    if isinstance(flags, dict):
-        fam = str(flags.get("ua_family") or "")
+    fam = str(fam or "")
     try:
         cache.set(key, fam, None)
     except Exception:  # pragma: no cover
@@ -241,6 +247,8 @@ def record_issue(token_id: str, request) -> bool:
     """
     from .models import DeviceToken
 
+    maybe_purge_unactivated()
+
     ip = _client_ip(request)
     day = timezone.localdate().strftime("%Y%m%d")
     limit = _policy_value(
@@ -266,14 +274,94 @@ def record_issue(token_id: str, request) -> bool:
         DeviceToken.objects.create(
             token_id=token_id,
             issued_ip=ip or None,
-            issued_ua_hash=_ua_hash(ua),
-            risk_flags={"ua_family": family} if family else {},
+            issued_ua_family=family,
             over_limit=over_limit,
         )
     except Exception:  # pragma: no cover - DB 抖动不阻断请求
         logger.exception("device_token 台账写入失败 token=%s", token_id)
 
     return over_limit
+
+
+# ---------------------------------------------------------------------------
+# 激活（用过一次）与未激活回收（2026-12-25）
+# ---------------------------------------------------------------------------
+
+
+def note_used(token_id: str) -> None:
+    """令牌被客户端带回来过 → 首次激活写 ``last_seen_at``。
+
+    中间件在 Cookie 验签通过（且**不是**本次新签发）时调用。用 ``cache.add``
+    做一次性闸门：同一令牌只有第一次会尝试写库，之后每请求仅一次缓存命中；
+    写库条件是 ``last_seen_at IS NULL``，所以只会写第一次。
+    """
+    if not token_id:
+        return
+    key = USED_CACHE_KEY.format(token=token_id)
+    try:
+        if not cache.add(key, 1, timeout=USED_CACHE_TTL):
+            return
+    except Exception:  # pragma: no cover - 缓存故障：不记
+        return
+
+    from .models import DeviceToken
+
+    try:
+        DeviceToken.objects.filter(
+            token_id=token_id, last_seen_at__isnull=True
+        ).update(last_seen_at=timezone.now())
+    except Exception:  # pragma: no cover - 激活写入失败不影响请求
+        logger.exception("device_token 激活写入失败 token=%s", token_id)
+        try:
+            cache.delete(key)  # 放手让下次请求重试
+        except Exception:  # pragma: no cover
+            pass
+
+
+def purge_unactivated(
+    *, now=None, batch: int = GC_BATCH, ttl_seconds: int = UNACTIVATED_TTL_SECONDS
+) -> int:
+    """回收「签发后 ttl 内从未被带回来过」的令牌台账行，返回删除行数。
+
+    只删 ``last_seen_at IS NULL``（未激活）且 ``revoked_at IS NULL`` 的行
+    （封禁台账保留），单次最多删 ``batch`` 行；激活行、封禁行、宽限期内的
+    新行都不动。
+    """
+    from .models import DeviceToken
+
+    cutoff = (now or timezone.now()) - timedelta(seconds=ttl_seconds)
+    ids = list(
+        DeviceToken.objects.filter(
+            last_seen_at__isnull=True,
+            revoked_at__isnull=True,
+            issued_at__lt=cutoff,
+        )
+        .order_by("id")
+        .values_list("id", flat=True)[:batch]
+    )
+    if not ids:
+        return 0
+    deleted, _ = DeviceToken.objects.filter(id__in=ids).delete()
+    return deleted
+
+
+def maybe_purge_unactivated() -> None:
+    """惰性回收入口：缓存闸门限频（每小时最多一次），挂在发号路径上。
+
+    不新增 cron：新令牌签发正是表在增长的那条路径；宕机或错过时间，
+    下次发号按 ``issued_at`` 的时间条件照样能补。
+    """
+    try:
+        if not cache.add(GC_CACHE_KEY, 1, timeout=GC_INTERVAL_SECONDS):
+            return
+    except Exception:  # pragma: no cover - 缓存故障：跳过本轮
+        return
+    try:
+        removed = purge_unactivated()
+        if removed:
+            logger.info("device_token 未激活回收 %d 行", removed)
+    except Exception:  # pragma: no cover - 回收失败不影响请求
+        logger.exception("device_token 未激活回收失败")
 
 
 def assess_request(request, token_id: str) -> list[str]:

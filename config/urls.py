@@ -113,7 +113,7 @@ urlpatterns = [
     path('news/', include('news.urls')),
     path('reviews/', include('reviews.urls')),
     path('about/', include('about.urls')),
-    path('panorama/', include('panorama.urls')),
+    path('panorama/', include('about.panorama_urls')),
     path('announcements/', include('announcements.urls')),
     path('tutorials/', include('tutorials.urls')),
     path('recruitment/', include('recruitment.urls')),

@@ -550,6 +550,50 @@ def _too_many_requests(request):
     return response
 
 
+def banned_response(request, ban):
+    """被风控封禁时给旧浏览器的 403 页（由 ``accounts.middleware.RiskGuardMiddleware`` 调用）。
+
+    不复用 ``risk.blocked_response``：那是给现代浏览器写的 HTML5 页面（UTF-8、flexbox，
+    Accept 不含 text/html 还会回 JSON）；legacy 必须走 ``_render`` 才能保住老浏览器约定：
+    retro 模板表、IE3 的 GBK、IE4/IE3 降级、CSP，以及 403 的 ``Cache-Control: no-store``
+    （封禁按 IP，不能被共享缓存）。
+    """
+    from django.utils import timezone as _timezone
+
+    try:
+        until = _timezone.datetime.fromisoformat(ban["until"])
+        retry = max(0, int((until - _timezone.now()).total_seconds()))
+    except (KeyError, TypeError, ValueError):
+        retry = 0
+    minutes = max(1, retry // 60)
+    message = (
+        "当前网络（%s）触发了站点的访问保护，约 %d 分钟后自动解除。"
+        "如果是误判，请在解除后重试；仍然不行请联系社团管理员，附上这个编号：%s。"
+        % (ban.get("prefix", ""), minutes, ban.get("ban_id", ""))
+    )
+    # request.legacy_retro 是 URL 分发时才挂上的；风控在路由之前拦截，
+    # 这里按路径补上，否则 retro 访客会拿到标准版模板（链接也会指错）。
+    retro = request.path.startswith("/legacy-retro")
+    had_attr = hasattr(request, "legacy_retro")
+    old = getattr(request, "legacy_retro", None)
+    if retro:
+        request.legacy_retro = True
+    try:
+        response = _render("legacy/notice.html", {
+            "heading": "访问被临时限制",
+            "message": message,
+        }, status=403, request=request)
+    finally:
+        if retro:
+            if had_attr:
+                request.legacy_retro = old
+            else:
+                del request.legacy_retro
+    if retry:
+        response["Retry-After"] = str(retry)
+    return response
+
+
 class LegacyImageThrottle(PublicReadThrottle):
     """WebP 兜底图按独立额度计数。
 

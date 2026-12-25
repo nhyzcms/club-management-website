@@ -167,7 +167,6 @@ class MeViewTest(TestCase):
         perms = self.client.get("/auth/me/").json()["user"]["permissions"]
         self.assertTrue(perms["can_manage_tasks"])
         self.assertTrue(perms["can_view_feedback"])
-        self.assertTrue(perms["can_handle_reports"])
         self.assertFalse(perms["can_manage_news"])
         self.assertTrue(perms["can_manage_comment_thread"])
         self.assertTrue(perms["can_mute_user"])
@@ -965,7 +964,6 @@ class CapabilityKeysContractTest(TestCase):
             "can_manage_tags",
             "can_change_activity",
             "can_view_feedback",
-            "can_handle_reports",
             "can_review_collections",
             "can_edit_about",
             "can_manage_panoramas",
@@ -1046,6 +1044,16 @@ class UserProfileViewTest(TestCase):
         # 管理员看管理员：保留真实角色（后台处置需要）
         data = self._login(self.admin).get(f"/auth/users/{self.admin.id}/profile/").json()
         self.assertEqual(data["role"]["variant"], "admin")
+
+    def test_phone_username_masked_in_profile_for_others(self):
+        """issue #539：他人主页的 username 同样脱敏；本人 / 管理员不变。"""
+        phone = User.objects.create_user(username="+86 138 0013 8001", password="p")
+        data = self._login(self.viewer).get(f"/auth/users/{phone.id}/profile/").json()
+        self.assertEqual(data["user"]["username"], "***8001")
+        data = self._login(phone).get(f"/auth/users/{phone.id}/profile/").json()
+        self.assertEqual(data["user"]["username"], "+86 138 0013 8001")
+        data = self._login(self.admin).get(f"/auth/users/{phone.id}/profile/").json()
+        self.assertEqual(data["user"]["username"], "+86 138 0013 8001")
 
     def test_admin_sees_permissions_but_not_private_fields(self):
         data = self._login(self.admin).get(f"/auth/users/{self.viewed.id}/profile/").json() # pyright: ignore[reportAttributeAccessIssue]
@@ -1238,6 +1246,56 @@ class UsersViewTest(TestCase):
         row = next(r for r in data["results"] if r["id"] == target.id)
         self.assertEqual(row["username"], "2602054 张三")
 
+    def test_phone_like_username_masked_for_non_admin(self):
+        """issue #539：手机号格式用户名对普通用户脱敏，管理员仍见原文。"""
+        from django.contrib.auth.models import Group
+
+        from accounts.models import Profile
+
+        phone = User.objects.create_user(username="+86 138 0013 8001", password="p")
+        Profile.objects.create(user=phone, nickname="手机用户")
+        data = self.client.get(self.URL, {"search": "手机用户"}).json()
+        row = next(r for r in data["results"] if r["id"] == phone.id)
+        self.assertEqual(row["username"], "***8001")
+
+        admin = User.objects.create_user(username="rootadmin2", password="p")
+        admin.groups.add(Group.objects.get_or_create(name="信息组")[0])
+        c = Client()
+        c.force_login(admin)
+        data = c.get(self.URL, {"search": "手机用户"}).json()
+        row = next(r for r in data["results"] if r["id"] == phone.id)
+        self.assertEqual(row["username"], "+86 138 0013 8001")
+
+    def test_phone_like_search_not_oracle_for_non_admin(self):
+        """issue #539：普通用户用号码片段搜不到号码型用户名；管理员不受影响。"""
+        from django.contrib.auth.models import Group
+
+        from accounts.models import Profile
+
+        phone = User.objects.create_user(username="+86 138 0013 8001", password="p")
+        Profile.objects.create(user=phone, nickname="")
+        data = self.client.get(self.URL, {"search": "8001"}).json()
+        self.assertNotIn(phone.id, [r["id"] for r in data["results"]])
+        data = self.client.get(self.URL, {"search": "138 0013"}).json()
+        self.assertNotIn(phone.id, [r["id"] for r in data["results"]])
+
+        admin = User.objects.create_user(username="rootadmin3", password="p")
+        admin.groups.add(Group.objects.get_or_create(name="信息组")[0])
+        c = Client()
+        c.force_login(admin)
+        data = c.get(self.URL, {"search": "8001"}).json()
+        self.assertIn(phone.id, [r["id"] for r in data["results"]])
+
+    def test_numeric_username_masked(self):
+        """issue #539：纯数字用户名不再回退原文，展示为掩码。"""
+        from accounts.models import Profile
+
+        numeric = User.objects.create_user(username="2602054", password="p")
+        Profile.objects.create(user=numeric, nickname="纯数字用户")
+        data = self.client.get(self.URL, {"search": "纯数字用户"}).json()
+        row = next(r for r in data["results"] if r["id"] == numeric.id)
+        self.assertEqual(row["username"], "***2054")
+
 
 
 class SessionsEnvelopeTest(TestCase):
@@ -1371,3 +1429,29 @@ class PasswordResetEmailThrottleTest(TestCase):
             self.assertEqual(self._post(ip=f"203.0.113.{20 + i}").status_code, 200)
         resp = self._post(ip="203.0.113.29")
         self.assertEqual(resp.status_code, 429)
+
+
+class PublicUsernameUnitTest(TestCase):
+    """public_username 的格式覆盖（issue #379 / #539）。"""
+
+    def test_student_number_prefix_stripped(self):
+        from accounts.views import public_username
+
+        self.assertEqual(public_username("2501234 张三"), "张三")
+
+    def test_phone_like_masked_to_tail(self):
+        from accounts.views import public_username
+
+        for raw in ("+86 138 0013 8001", "+8613800138001", "13800138001", "138-0013-8001"):
+            out = public_username(raw)
+            self.assertEqual(out, "***8001", raw)
+
+    def test_pure_numeric_masked_not_raw_fallback(self):
+        from accounts.views import public_username
+
+        self.assertEqual(public_username("2602054"), "***2054")
+
+    def test_plain_username_unchanged(self):
+        from accounts.views import public_username
+
+        self.assertEqual(public_username("alice"), "alice")

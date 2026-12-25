@@ -2,7 +2,7 @@ from django.contrib import admin, messages
 from django.utils.html import format_html
 
 from .lifecycle import APPROVE, REJECT, REMOVE, TransitionDenied, apply
-from .models import Feedback, ReportCase, Review, UserMute
+from .models import Feedback, Review, UserMute
 
 #: 审核对象的后台预览路径：kind → 前端路由模板。
 _TARGET_PREVIEW = {
@@ -92,14 +92,6 @@ class FeedbackAdmin(admin.ModelAdmin):
     list_display = ["id", "title", "category", "status", "creator", "moderated_by", "created_at"]
     list_filter = ["status", "category"]
     search_fields = ["title", "description"]
-    readonly_fields = ["created_at", "updated_at", "moderated_at"]
-
-
-@admin.register(ReportCase)
-class ReportCaseAdmin(admin.ModelAdmin):
-    list_display = ["id", "status", "target", "reported_user", "moderated_by", "created_at"]
-    list_filter = ["status"]
-    search_fields = ["moderation_note"]
     readonly_fields = ["created_at", "updated_at", "moderated_at"]
 
 

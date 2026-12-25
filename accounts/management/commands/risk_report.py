@@ -34,6 +34,10 @@ _BASE_METRICS = (
     ("flag_token_burst", "发号爆发"),
     ("flag_ip_hop", "令牌跳 IP"),
     ("blocked", "已拦截"),
+    ("crawler_verified", "已验证爬虫"),
+    ("challenge_shown", "挑战页"),
+    ("challenge_pass", "挑战通过"),
+    ("write_burst", "写突发"),
 )
 #: 封禁计数项从规则清单派生（加规则不用再来改这里）。
 METRICS = _BASE_METRICS + tuple(
@@ -95,6 +99,31 @@ class Command(BaseCommand):
         for prefix, n in top:
             rules = sorted(set(rows.filter(prefix=prefix).values_list("rule", flat=True)))
             self.stdout.write(f"{prefix:<24}{n:>4}  {','.join(rules)}")
+
+        from accounts import risk_score
+
+        self.stdout.write("\n== 评分影子层（最近 N 天分数直方图） ==")
+        dist = risk_score.score_distribution(days)
+        if dist:
+            self.stdout.write("分数段  " + "".join(f"{lower:>7}" for lower in sorted(dist)))
+            self.stdout.write("次数    " + "".join(f"{dist[lower]:>7}" for lower in sorted(dist)))
+        else:
+            self.stdout.write("（暂无分数记录——影子未开或尚无信号）")
+        hints = risk_score.threshold_hints(days)
+        self.stdout.write(
+            f"样本 {hints['samples']}：p95={hints['p95']} p99={hints['p99']} p99.9={hints['p999']}"
+        )
+        if hints["suggested_challenge"] is not None:
+            self.stdout.write(
+                f"建议 challenge 阈值 {hints['suggested_challenge']}（当前 {risk_score.BAND_CHALLENGE}，"
+                "周变动限 ±30%，人工确认后改 accounts/risk_score.py 常量）"
+            )
+        stats = risk_score.challenge_stats(days)
+        if stats["shown"]:
+            self.stdout.write(
+                f"挑战反馈：展示 {stats['shown']} / 通过 {stats['passed']}（通过率 {stats['pass_rate']:.0%}）"
+                "——通过率过低≈误伤偏多，过高≈挑战形同虚设"
+            )
 
         active = RiskBan.objects.filter(
             status=RiskBan.STATUS_ACTIVE, expires_at__gt=timezone.now(),

@@ -1,11 +1,8 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
-import { redirectToStepUp, stepupHeaders } from "../../api/stepup";
-import { EMAIL_DOMAIN_BLOCKED_MESSAGE } from "../../api/shared";
 import { useSitePolicy } from "../../api/sitePolicy";
 import { CARD_NO_IDENTITIES, IDENTITY_OPTIONS } from "../../types/profile";
 import { formatExpiry, formatRemaining, VALIDITY_CHANGED_EVENT, type ValiditySummary } from "../../utils/validity";
-import NoticeModal from "../NoticeModal";
 import "../../styles/profile.css";
 
 // 前后端契约（#36）：通道集 + 通道对象键集，与后端 /auth/verification/ 对齐
@@ -113,87 +110,52 @@ function CardShell({ card, children }: { card: ChannelCard; children?: React.Rea
 }
 
 function EmailCard({ card, onChanged, closed }: { card: ChannelCard; onChanged: () => void; closed: boolean }) {
-  const [emailInput, setEmailInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
-  // 邮箱后缀不在白名单（ADR-0023）：后端回专属 reason，这里弹窗打断（不做行内小字）。
-  const [domainBlocked, setDomainBlocked] = useState(false);
-  // 已通过其他通道认证（not_required）时表单默认收起：先给出「无需再次认证」，
-  // 确有需要（邮箱登录 / 找回密码）再手动展开，避免让人误以为还要继续认证。
-  const [showBind, setShowBind] = useState(false);
 
   if (closed) return <CardShell card={card} />;
 
-  if (card.status === "not_required" && !showBind) {
-    return (
-      <CardShell card={card}>
-        <div className="verify-card-actions">
-          <button className="btn btn-sm" type="button" onClick={() => setShowBind(true)}>
-            绑定邮箱（仅用于登录 / 找回密码）
-          </button>
-        </div>
-      </CardShell>
-    );
-  }
-
-  const bind = (email: string) => {
-    if (!email) return;
+  const send = () => {
     setSubmitting(true);
     setErr("");
     setMsg("");
-    api.verificationEmailBind(email, stepupHeaders("change_email"))
-      .then(() => {
-        setMsg("认证邮件已发送，请查收。");
-        setEmailInput("");
+    api
+      .verificationEmailSend()
+      .then((r: any) => {
+        setMsg(r?.message || "认证邮件已发送，请查收。");
         onChanged();
       })
-      .catch((e: any) => {
-        if (e?.status === 403) {
-          // 换绑需安全验证（ADR-0026）：跳验证页，完成后回本面板重试。
-          redirectToStepUp("change_email", "/profile?tab=verification");
-          return;
-        }
-        if (e?.apiError?.kind === "email_domain_not_allowed") {
-          setDomainBlocked(true);
-          return;
-        }
-        setErr(e.message || "操作失败");
-      })
+      .catch((e: any) => setErr(e?.message || "发送失败"))
       .finally(() => setSubmitting(false));
   };
 
-  const primaryLabel = card.identifier ? "换绑邮箱" : "绑定邮箱";
-
   return (
     <CardShell card={card}>
-      <p className="muted verify-card-hint">
-        仅支持网易邮箱（163 / 126 / yeah.net）、QQ 邮箱、微软 Outlook、苹果 iCloud（含「隐藏我的邮件」）、
-        三大运营商（移动 / 联通 / 电信）、新浪邮箱，以及中国高校校园邮箱（.edu.cn / .edu.hk / .edu.mo / .edu.tw）。
-      </p>
-      <div className="verify-card-actions">
-        {(card.status === "pending" || (card.status === "not_required" && card.identifier)) && (
-          <button className="btn btn-sm" type="button" disabled={submitting}
-                  onClick={() => bind(card.identifier)}>重发认证邮件</button>
-        )}
-        <div className="verify-email-form">
-          <input type="email" inputMode="email" placeholder="email@example.com"
-                 aria-label="邮箱" autoComplete="email" name="email" spellCheck={false}
-                 value={emailInput} disabled={submitting}
-                 onChange={(e) => setEmailInput(e.target.value)} />
-          <button className="btn btn-sm btn-primary" type="button"
-                  disabled={submitting || !emailInput}
-                  onClick={() => bind(emailInput)}>{submitting ? "处理中…" : primaryLabel}</button>
-        </div>
-      </div>
+      {card.status === "pending" && (
+        <>
+          <p className="muted verify-card-hint">确认邮件已发到你在安全中心绑定的邮箱，请点开邮件里的认证链接。</p>
+          <div className="verify-card-actions">
+            <button className="btn btn-sm" type="button" disabled={submitting} onClick={send}>
+              {submitting ? "发送中…" : "重发认证邮件"}
+            </button>
+            <a className="btn btn-sm btn-ghost" href="#/security">去安全中心</a>
+          </div>
+        </>
+      )}
+      {card.status === "approved" && (
+        <p className="muted verify-card-hint">邮箱已认证。换绑邮箱请到「账号与安全」。</p>
+      )}
+      {(card.status === "none" || card.status === "not_required") && (
+        <>
+          <p className="muted verify-card-hint">请先到「账号与安全」绑定邮箱，再回来发起认证。</p>
+          <div className="verify-card-actions">
+            <a className="btn btn-sm" href="#/security">去安全中心绑定邮箱</a>
+          </div>
+        </>
+      )}
       {msg && <p className="muted verify-card-msg" role="status">{msg}</p>}
       {err && <p className="verify-card-err" role="alert">{err}</p>}
-      {domainBlocked && (
-        <NoticeModal
-          message={EMAIL_DOMAIN_BLOCKED_MESSAGE}
-          onClose={() => setDomainBlocked(false)}
-        />
-      )}
     </CardShell>
   );
 }

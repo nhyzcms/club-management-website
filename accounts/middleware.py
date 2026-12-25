@@ -8,7 +8,7 @@ from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.urls import reverse
 from django.utils.html import escape
 
-from . import device_token
+from . import crawler, device_token
 from .devices import session_device_label, session_device_type, session_ip
 from .models import Profile, UserSession
 from .queries import must_change_password_q
@@ -238,6 +238,19 @@ class DeviceTokenMiddleware:
         )
         issued = False
         if not token_id:
+            # 已验证搜索引擎爬虫的公开只读请求：豁免开关打开时跳过发号
+            # （不发 Cookie、不写 DeviceToken 台账、不计风控标记）。
+            crawler_name = crawler.exempt_for(request)
+            if crawler_name and crawler.exempt_active():
+                request.device_token = ""
+                request.device_token_issued = False
+                request.device_token_over_limit = False
+                request.device_token_revoked = False
+                request.device_risk_flags = []
+                response = self.get_response(request)
+                if device_token.LEGACY_COOKIE_NAME in request.COOKIES:
+                    response.delete_cookie(device_token.LEGACY_COOKIE_NAME, path="/")
+                return response
             token_id = device_token.new_token_id()
             issued = True
             device_token.note_issue_burst(request)
@@ -245,6 +258,9 @@ class DeviceTokenMiddleware:
 
         request.device_token = token_id
         request.device_token_issued = issued
+        if not issued:
+            # 带着验签通过的 Cookie 回来 = 这个令牌被真正用过（激活）。
+            device_token.note_used(token_id)
         if not hasattr(request, "device_token_over_limit"):
             request.device_token_over_limit = False
         request.device_token_revoked = device_token.is_revoked(token_id)
@@ -507,28 +523,57 @@ class RiskGuardMiddleware:
     def __call__(self, request):
         from . import risk
 
-        if not risk.enabled() or is_legacy_readonly_path(request.path):
+        if not risk.enabled():
             return self.get_response(request)
+        legacy = is_legacy_readonly_path(request.path)
         try:
             ban = risk.active_ban(request)
             if risk.should_block(request, ban):
                 risk.note_stat("blocked")
+                if legacy:
+                    # 旧浏览器拿到的是 legacy 自己的提示页（retro / IE3 GBK 等），
+                    # 不是给现代浏览器写的 risk.blocked_response。
+                    from legacy.views import banned_response
+
+                    return banned_response(request, ban)
                 return risk.blocked_response(request, ban)
         except Exception:  # pragma: no cover - 判定故障 = 放行
             logger.exception("risk guard 判定失败 path=%s", request.path)
 
+        # 2026-12-25 新风控：评分档位 = challenge 且无有效 risk_pass → 出 PoW 挑战页
+        # （默认关：RISK_CHALLENGE_ENABLED=1 才生效；只拦导航类请求，API fetch 不拦）。
+        if not legacy:
+            try:
+                from . import challenge, risk_score
+                from .utils import get_client_ip
+
+                if (
+                    risk_score.challenge_enabled()
+                    and challenge.wants_challenge_html(request)
+                    and not challenge.has_pass(request)
+                ):
+                    prefix = risk.ip_prefix(get_client_ip(request) or "")
+                    if prefix and risk_score.band_of(risk_score.score_of(prefix)) == "challenge":
+                        risk.note_stat("challenge")
+                        return challenge.challenge_response(request)
+            except Exception:  # pragma: no cover - 风控故障不阻断
+                logger.exception("risk challenge gate 失败 path=%s", request.path)
+
         response = self.get_response(request)
 
         try:
+            # legacy 路径同样计分（R2：枚举 /legacy/ 下不存在的地址同样是扫描）。
+            # risk._should_score() 对 legacy 不读 request.user，保持响应无 Cookie / 无 Vary: Cookie。
             risk.note_response(request, response.status_code)
-            flags = getattr(request, "device_risk_flags", ())
-            if flags:
-                risk.note_device_flags(
-                    request,
-                    flags,
-                    token_id=getattr(request, "device_token", ""),
-                    issued=getattr(request, "device_token_issued", False),
-                )
+            if not legacy:
+                flags = getattr(request, "device_risk_flags", ())
+                if flags:
+                    risk.note_device_flags(
+                        request,
+                        flags,
+                        token_id=getattr(request, "device_token", ""),
+                        issued=getattr(request, "device_token_issued", False),
+                    )
         except Exception:  # pragma: no cover - 计分故障不影响响应
             logger.exception("risk guard 计分失败 path=%s", request.path)
         return response

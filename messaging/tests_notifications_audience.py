@@ -46,10 +46,10 @@ class UsersWithPermTest(TestCase):
     def test_group_grant(self):
         group = Group.objects.create(name="desk")
         group.permissions.add(
-            Permission.objects.get(content_type__app_label="reviews", codename="handle_report")
+            Permission.objects.get(content_type__app_label="reviews", codename="read_feedback")
         )
         self.b.groups.add(group)
-        ids = {u.pk for u in users_with_perm("reviews.handle_report")}
+        ids = {u.pk for u in users_with_perm("reviews.read_feedback")}
         self.assertIn(self.b.pk, ids)
 
     def test_superuser_included(self):
@@ -136,45 +136,6 @@ class WiringTest(TestCase):
             author = User.objects.create_user(username="news_author", password="x")
         news = News.objects.create(title="测试新闻", author=author)
         return approve_news(news) if approved else news
-
-    def _file_report(self, reporter, news):
-        self.client.force_authenticate(reporter)
-        return self.client.post(
-            "/reviews/reports/",
-            {"target_type": "news", "target_id": news.pk, "reason": "内容不当"},
-            format="json",
-        )
-
-    def test_first_report_notifies_handler_once(self):
-        grant(self.handler, "reviews", "handle_report")
-        other = User.objects.create_user(username="other", password="x")
-        grant_verification(other)
-        news = self._make_news()
-        resp = self._file_report(self.user, news)
-        self.assertEqual(resp.status_code, 201)
-        self.assertEqual(
-            Notification.objects.filter(recipient=self.handler, event="report_submitted").count(), 1,
-        )
-        # 第二人追加举报：不重复打扰（仅首次立案通知）
-        self.assertEqual(self._file_report(other, news).status_code, 201)
-        self.assertEqual(
-            Notification.objects.filter(recipient=self.handler, event="report_submitted").count(), 1,
-        )
-
-    def test_report_resolved_notifies_reporters(self):
-        grant(self.handler, "reviews", "handle_report")
-        news = self._make_news()
-        self.assertEqual(self._file_report(self.user, news).status_code, 201)
-        case_id = Notification.objects.get(recipient=self.handler, event="report_submitted").payload["id"]
-        self.client.force_authenticate(self.handler)
-        resp = self.client.post(
-            f"/reviews/reports/{case_id}/dismiss/", {"comment": "不成立"}, format="json",
-        )
-        self.assertEqual(resp.status_code, 200)
-        n = Notification.objects.get(recipient=self.user, event="report_resolved")
-        self.assertEqual(n.payload.get("result"), "dismissed")
-
-    # ---- 审核系统：身份认证 ----
 
     def test_identity_submit_notifies_reviewer(self):
         submitter = User.objects.create_user(username="proof_sub", password="x")  # 未认证，可提交

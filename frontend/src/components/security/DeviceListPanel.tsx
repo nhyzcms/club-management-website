@@ -87,7 +87,7 @@ export default function DeviceListPanel() {
         </ul>
       )}
       <p className="muted sec-small">
-        设备是否「已验证」只取决于它是否完成过一次二次验证；清除浏览器数据会变成新设备。
+        设备是否「已验证」只取决于它是否完成过一次二次验证。
       </p>
     </div>
   );

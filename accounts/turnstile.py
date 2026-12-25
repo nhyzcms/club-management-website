@@ -24,17 +24,32 @@ def _secret_key():
     return (getattr(settings, "TURNSTILE_SECRET_KEY", None) or "").strip()
 
 
+def challenge_mode() -> str:
+    """人机校验模式（2026-12-25 新风控）：``turnstile``（默认）/``pow``（自研）/``off``。"""
+    mode = str(getattr(settings, "CHALLENGE_MODE", "turnstile") or "turnstile").strip().lower()
+    return mode if mode in ("turnstile", "pow", "off") else "turnstile"
+
+
+def is_pow_mode() -> bool:
+    return challenge_mode() == "pow"
+
+
 def is_turnstile_enabled():
     """两项都配了才开；只配一半视为关闭，避免前端无挂件而后端拒注册。"""
+    if is_pow_mode():
+        return False
     return bool(_site_key() and _secret_key())
 
 
 def public_turnstile_fields():
     """给 SPA 的公开字段。secret 永不下发；未启用时 sitekey 也留空。"""
-    enabled = is_turnstile_enabled()
+    mode = challenge_mode()
+    enabled = is_turnstile_enabled() and mode == "turnstile"
     return {
         "turnstile_enabled": enabled,
         "turnstile_site_key": _site_key() if enabled else "",
+        "challenge_mode": mode,
+        "pow_challenge_enabled": mode == "pow",
     }
 
 
@@ -62,7 +77,14 @@ def verify_turnstile(token, remote_ip=""):
 
 
 def passes_turnstile(request, token=""):
-    """结合请求 IP 做校验。功能关闭时恒为 True。"""
+    """人机校验统一入口（按 CHALLENGE_MODE 分派）：pow → 自研 PoW；turnstile → CF；off → 放行。"""
+    mode = challenge_mode()
+    if mode == "pow":
+        from . import challenge
+
+        return challenge.verify_pow_token(token or "")
+    if mode == "off":
+        return True
     from .utils import get_client_ip
 
     return verify_turnstile(token or "", get_client_ip(request))
@@ -70,6 +92,13 @@ def passes_turnstile(request, token=""):
 
 def turnstile_error_response(*, drf=False):
     """启用且校验未通过时的 400。``drf=True`` 用 ``detail``（REST 视图）。"""
+    if is_pow_mode():
+        msg = "人机校验失败，请刷新后重试。"
+        if drf:
+            from rest_framework.response import Response
+
+            return Response({"detail": msg}, status=400)
+        return JsonResponse({"error": msg}, status=400)
     if drf:
         from rest_framework.response import Response
 

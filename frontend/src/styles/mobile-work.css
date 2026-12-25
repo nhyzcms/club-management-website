@@ -119,6 +119,17 @@
 /* 未读强调：左侧一点品牌色，避免整卡变色过重 */
 .mw-card.is-unread { border-color: var(--brand-200); }
 
+/* 通知详情（2026-12-25）：卡片主体仍是按钮，下面可展开字段清单 */
+.mw-card-main {
+  display: block; width: 100%; padding: 0; border: 0; background: none;
+  color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.mw-card-summary { margin: 6px 0 0; font-size: 13px; color: var(--muted); line-height: 1.5; }
+.mw-card-actions { display: flex; justify-content: flex-end; margin-top: 6px; }
+.mw-detail { margin: 8px 0 0; padding: 8px 10px; border-radius: 10px; background: var(--bg-soft); display: grid; gap: 4px; }
+.mw-detail dt { font-size: 12px; color: var(--muted); }
+.mw-detail dd { margin: 0 0 4px; font-size: 13px; overflow-wrap: anywhere; }
+
 /* 任务优先级点 */
 .mw-prio {
   display: inline-flex;

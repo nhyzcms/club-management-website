@@ -123,6 +123,13 @@ class RegisterViewTest(TestCase):
     # ---- 唯一性 ----
     # 2026-10 起重复注册统一 409 + reason=account_exists（提示登录原账户），
     # 不再是 400 的普通字段错误。
+    def test_phone_like_username_rejected(self):
+        """issue #539：注册阶段不收手机号格式用户名。"""
+        resp = self.post(valid_payload(username="+86 138 0013 8001"))
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("手机号", str(resp.json()["error"]))
+        self.assertFalse(User.objects.filter(username="+86 138 0013 8001").exists())
+
     def test_duplicate_username_rejected(self):
         self.post(valid_payload())
         resp = self.post(valid_payload(

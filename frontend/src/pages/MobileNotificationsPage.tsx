@@ -6,7 +6,9 @@ import MobilePage from "../components/MobilePage";
 import type { Notification } from "../types/messaging";
 import {
   NOTIFICATION_CATEGORY_LABELS,
+  notificationDetails,
   notificationHref,
+  notificationSummary,
   notificationTitle,
 } from "../types/messaging";
 import "../styles/mobile-work.css";
@@ -26,6 +28,7 @@ export default function MobileNotificationsPage() {
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [expandedId, setExpandedId] = useState<number | null>(null);
   const [error, setError] = useState("");
 
   const load = useCallback(async (nextPage: number, replace: boolean) => {
@@ -116,21 +119,46 @@ export default function MobileNotificationsPage() {
           <p className="mw-hint" style={{ marginBottom: 0 }}>暂无通知。</p>
         </div>
       ) : (
-        (items || []).map((n) => (
-          <button
-            key={n.id}
-            type="button"
-            className={"mw-card" + (n.read_at ? "" : " is-unread")}
-            onClick={() => void openOne(n)}
-          >
-            <div className="mw-card-title">{notificationTitle(n)}</div>
-            <div className="mw-card-meta">
-              <span className="badge badge-brand">{NOTIFICATION_CATEGORY_LABELS[n.category]}</span>
-              {!n.read_at && <span className="badge badge-warning">未读</span>}
-              <span className="tnum">{new Date(n.created_at).toLocaleString("zh-CN")}</span>
+        (items || []).map((n) => {
+          const details = notificationDetails(n);
+          const summary = notificationSummary(n);
+          const expanded = expandedId === n.id;
+          return (
+            <div key={n.id} className={"mw-card" + (n.read_at ? "" : " is-unread")}>
+              <button type="button" className="mw-card-main" onClick={() => void openOne(n)}>
+                <div className="mw-card-title">{notificationTitle(n)}</div>
+                {summary && <div className="mw-card-summary">{summary}</div>}
+                <div className="mw-card-meta">
+                  <span className="badge badge-brand">{NOTIFICATION_CATEGORY_LABELS[n.category]}</span>
+                  {!n.read_at && <span className="badge badge-warning">未读</span>}
+                  <span className="tnum">{new Date(n.created_at).toLocaleString("zh-CN")}</span>
+                </div>
+              </button>
+              {details.length > 0 && (
+                <div className="mw-card-actions">
+                  <button
+                    type="button"
+                    className="mw-link"
+                    aria-expanded={expanded}
+                    onClick={() => setExpandedId(expanded ? null : n.id)}
+                  >
+                    {expanded ? "收起详情" : "查看详情"}
+                  </button>
+                </div>
+              )}
+              {expanded && details.length > 0 && (
+                <dl className="mw-detail">
+                  {details.map((row, i) => (
+                    <div key={i}>
+                      <dt>{row.label}</dt>
+                      <dd>{row.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
             </div>
-          </button>
-        ))
+          );
+        })
       )}
 
       {hasMore && (
