@@ -6,7 +6,6 @@ import { identityReviewsApi } from "../api/identityReviews";
 import { passwordResetApi } from "../api/passwordReset";
 import { reviewsApi } from "../api/reviews";
 import { feedbackApi } from "../api/feedback";
-import { reportsApi } from "../api/reports";
 import ReviewPreview from "./review/ReviewPreview";
 import PostcardReviewPane from "./review/PostcardReviewPane";
 import { postcardAdminApi, type ReviewRow } from "../api/postcardAdmin";
@@ -34,7 +33,6 @@ import {
   firstIdentity,
   firstPasswordReset,
   firstPostcard,
-  firstReport,
   type DeskKind,
 } from "../utils/reviewDesk";
 import {
@@ -44,13 +42,6 @@ import {
   FEEDBACK_STATUS_BADGE,
   FEEDBACK_STATUS_LABELS,
 } from "../types/feedback";
-import {
-  type ReportCase,
-  type ReportStatus,
-  REPORT_STATUS_BADGE,
-  REPORT_STATUS_LABELS,
-  REPORT_TARGET_LABELS,
-} from "../types/reports";
 import "../styles/list.css";
 import "../styles/form.css";
 import "../styles/detail.css";
@@ -75,7 +66,6 @@ export default function ReviewQueuePage() {
   const [canContent, setCanContent] = useState(false);
   const [canIdentity, setCanIdentity] = useState(false);
   const [canFeedback, setCanFeedback] = useState(false);
-  const [canReports, setCanReports] = useState(false);
   const [canPasswordReset, setCanPasswordReset] = useState(false);
   const [canPostcard, setCanPostcard] = useState(false);
   const [denied, setDenied] = useState(false);
@@ -85,7 +75,6 @@ export default function ReviewQueuePage() {
   const [identityStatus, setIdentityStatus] = useState<IdentityReviewStatus>("pending");
   const [contentStatus, setContentStatus] = useState<ReviewStatus | "">("pending");
   const [feedbackStatus, setFeedbackStatus] = useState<FeedbackStatus | "">("pending");
-  const [reportStatus, setReportStatus] = useState<ReportStatus | "">("open");
   const [passwordResetStatus, setPasswordResetStatus] = useState<PasswordResetStatus>("pending");
   // 明信片复核：默认待人工；也可切到 AI 不匹配 / 全部
   const [postcardStatus, setPostcardStatus] = useState<string>("manual_pending");
@@ -93,7 +82,6 @@ export default function ReviewQueuePage() {
   const [identityItem, setIdentityItem] = useState<IdentityReviewItem | null>(null);
   const [contentRow, setContentRow] = useState<ReviewItem | null>(null);
   const [feedbackItem, setFeedbackItem] = useState<FeedbackDetail | null>(null);
-  const [reportItem, setReportItem] = useState<ReportCase | null>(null);
   const [passwordResetItem, setPasswordResetItem] = useState<PasswordResetRequestItem | null>(null);
   const [postcardItem, setPostcardItem] = useState<ReviewRow | null>(null);
 
@@ -103,17 +91,12 @@ export default function ReviewQueuePage() {
   const [lightboxUrl, setLightboxUrl] = useState("");
   const [flash, setFlash] = useState("");
   const [closeNote, setCloseNote] = useState("");
-  const [dismissNote, setDismissNote] = useState("");
-  const [upholdNote, setUpholdNote] = useState("");
-  const [mutePermanent, setMutePermanent] = useState(true);
-  const [muteEnds, setMuteEnds] = useState("");
 
   const loadPane = useCallback(async (
     nextKind: DeskKind,
     idStatus: IdentityReviewStatus,
     cStatus: ReviewStatus | "",
     fStatus: FeedbackStatus | "",
-    rStatus: ReportStatus | "",
     prStatus: PasswordResetStatus,
     pcStatus: string,
     excludeId?: number,
@@ -130,7 +113,6 @@ export default function ReviewQueuePage() {
         setIdentityItem(item);
         setContentRow(null);
         setFeedbackItem(null);
-        setReportItem(null);
         setPasswordResetItem(null);
         setPostcardItem(null);
         return item ? "ok" : "empty";
@@ -140,7 +122,6 @@ export default function ReviewQueuePage() {
         setIdentityItem(null);
         setContentRow(null);
         setFeedbackItem(null);
-        setReportItem(null);
         setPasswordResetItem(null);
         setPostcardItem(item);
         return item ? "ok" : "empty";
@@ -150,7 +131,6 @@ export default function ReviewQueuePage() {
         setIdentityItem(null);
         setContentRow(null);
         setFeedbackItem(null);
-        setReportItem(null);
         setPasswordResetItem(item);
         setPostcardItem(null);
         return item ? "ok" : "empty";
@@ -161,17 +141,6 @@ export default function ReviewQueuePage() {
         setIdentityItem(null);
         setContentRow(null);
         setFeedbackItem(detail);
-        setReportItem(null);
-        setPasswordResetItem(null);
-        setPostcardItem(null);
-        return row ? "ok" : "empty";
-      } else if (nextKind === "reports") {
-        const row = await firstReport(rStatus, excludeId, skip);
-        if (token != null && token !== gen.current) return "ok";
-        setIdentityItem(null);
-        setContentRow(null);
-        setFeedbackItem(null);
-        setReportItem(row);
         setPasswordResetItem(null);
         setPostcardItem(null);
         return row ? "ok" : "empty";
@@ -181,7 +150,6 @@ export default function ReviewQueuePage() {
         setIdentityItem(null);
         setContentRow(row);
         setFeedbackItem(null);
-        setReportItem(null);
         setPasswordResetItem(null);
         setPostcardItem(null);
         return row ? "ok" : "empty";
@@ -192,7 +160,6 @@ export default function ReviewQueuePage() {
       setIdentityItem(null);
       setContentRow(null);
       setFeedbackItem(null);
-      setReportItem(null);
       setPasswordResetItem(null);
       setPostcardItem(null);
       return "error";
@@ -208,17 +175,15 @@ export default function ReviewQueuePage() {
         const content = !!d.user?.permissions?.can_review_content;
         const identity = !!d.user?.permissions?.can_review_identity;
         const feedback = !!d.user?.permissions?.can_view_feedback;
-        const reports = !!d.user?.permissions?.can_handle_reports;
         const passwordReset = !!d.user?.permissions?.can_review_password_reset;
         const postcard = !!d.user?.permissions?.can_review_postcard;
         if (cancelled) return;
         setCanContent(content);
         setCanIdentity(identity);
         setCanFeedback(feedback);
-        setCanReports(reports);
         setCanPasswordReset(passwordReset);
         setCanPostcard(postcard);
-        if (!content && !identity && !feedback && !reports && !passwordReset && !postcard) {
+        if (!content && !identity && !feedback && !passwordReset && !postcard) {
           setDenied(true);
           setBooting(false);
           return;
@@ -229,14 +194,12 @@ export default function ReviewQueuePage() {
         if (postcard) order.push("postcard");
         if (content) order.push(...CONTENT_KINDS);
         if (feedback) order.push("feedback");
-        if (reports) order.push("reports");
         const probes = await Promise.all(order.map(async (k) => {
           try {
             if (k === "identity") return { k, hit: await firstIdentity("pending") };
             if (k === "passwordReset") return { k, hit: await firstPasswordReset("pending") };
             if (k === "postcard") return { k, hit: await firstPostcard("manual_pending") };
             if (k === "feedback") return { k, hit: await firstFeedback("pending") };
-            if (k === "reports") return { k, hit: await firstReport("open") };
             return { k, hit: await firstContent(k, "pending") };
           } catch {
             return { k, hit: null };
@@ -266,11 +229,11 @@ export default function ReviewQueuePage() {
     visitedRef.current = new Set();  // 切桌 / 切状态：新一轮浏览从头开始
     setFlash("");
     loadPane(
-      kind, identityStatus, contentStatus, feedbackStatus, reportStatus,
+      kind, identityStatus, contentStatus, feedbackStatus,
       passwordResetStatus, postcardStatus, undefined, token,
     );
   }, [
-    booting, kind, identityStatus, contentStatus, feedbackStatus, reportStatus,
+    booting, kind, identityStatus, contentStatus, feedbackStatus,
     passwordResetStatus, postcardStatus, loadPane,
   ]);
 
@@ -288,13 +251,10 @@ export default function ReviewQueuePage() {
     setIdentityStatus("pending");
     setContentStatus("pending");
     setFeedbackStatus("pending");
-    setReportStatus("open");
     setPasswordResetStatus("pending");
     setPostcardStatus("manual_pending");
     setFlash("");
     setCloseNote("");
-    setDismissNote("");
-    setUpholdNote("");
   };
 
   const afterAction = async (excludeId: number, notice: string) => {
@@ -305,7 +265,7 @@ export default function ReviewQueuePage() {
     if (token !== gen.current || !kind) return;
     setFlash("");
     await loadPane(
-      kind, identityStatus, contentStatus, feedbackStatus, reportStatus,
+      kind, identityStatus, contentStatus, feedbackStatus,
       passwordResetStatus, postcardStatus, excludeId, token,
     );
   };
@@ -316,7 +276,6 @@ export default function ReviewQueuePage() {
     const currentId = kind === "identity" ? identityItem?.id
       : kind === "passwordReset" ? passwordResetItem?.id
       : kind === "feedback" ? feedbackItem?.id
-      : kind === "reports" ? reportItem?.id
       : kind === "postcard" ? postcardItem?.id
       : contentRow?.id;
     if (currentId == null) return;
@@ -326,14 +285,13 @@ export default function ReviewQueuePage() {
       passwordReset: passwordResetItem,
       content: contentRow,
       feedback: feedbackItem,
-      report: reportItem,
       postcard: postcardItem,
     };
     visitedRef.current.add(currentId);
     const token = ++gen.current;
     setFlash("");
     const result = await loadPane(
-      kind, identityStatus, contentStatus, feedbackStatus, reportStatus,
+      kind, identityStatus, contentStatus, feedbackStatus,
       passwordResetStatus, postcardStatus, currentId, token,
     );
     if (token !== gen.current) return;
@@ -342,7 +300,6 @@ export default function ReviewQueuePage() {
       setPasswordResetItem(prev.passwordReset);
       setContentRow(prev.content);
       setFeedbackItem(prev.feedback);
-      setReportItem(prev.report);
       setPostcardItem(prev.postcard);
       setFlash("已是最后一条");
     }
@@ -419,60 +376,9 @@ export default function ReviewQueuePage() {
     }
   };
 
-  const runReportDismiss = async () => {
-    if (!reportItem) return;
-    if (!dismissNote.trim()) { setError("请填写驳回理由"); return; }
-    setBusy(true);
-    setError("");
-    try {
-      const updated = await reportsApi.dismiss(reportItem.id, dismissNote.trim());
-      setReportItem(updated);
-      setDismissNote("");
-      await afterAction(updated.id, "已驳回");
-    } catch (e: any) {
-      setError(e.message || "操作失败");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const runReportUphold = async () => {
-    if (!reportItem) return;
-    setBusy(true);
-    setError("");
-    try {
-      let ends_at: string | null | undefined;
-      if (reportItem.target_type === "user") {
-        if (mutePermanent) ends_at = null;
-        else {
-          if (!muteEnds) { setError("请填写禁言结束时间，或勾选永久。"); setBusy(false); return; }
-          const d = new Date(muteEnds);
-          if (Number.isNaN(d.getTime()) || d.getTime() <= Date.now()) {
-            setError("结束时间须晚于当前时间。");
-            setBusy(false);
-            return;
-          }
-          ends_at = d.toISOString();
-        }
-      }
-      const updated = await reportsApi.uphold(reportItem.id, {
-        comment: upholdNote.trim(),
-        ...(reportItem.target_type === "user" ? { ends_at } : {}),
-      });
-      setReportItem(updated);
-      setUpholdNote("");
-      await afterAction(updated.id, "已成立并处置");
-    } catch (e: any) {
-      setError(e.message || "操作失败");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const empty = kind === "identity" ? !identityItem
     : kind === "passwordReset" ? !passwordResetItem
     : kind === "feedback" ? !feedbackItem
-    : kind === "reports" ? !reportItem
     : kind === "postcard" ? !postcardItem
     : !contentRow;
   const identityLabel = identityItem ? identityWithDepartment(identityItem) : "";
@@ -489,7 +395,7 @@ export default function ReviewQueuePage() {
           <div className="page-head-row">
             <div>
               <h1>审核台</h1>
-              <p className="section-sub">发布审核、意见反馈、举报案、身份证明与密码重置分桌处理，处理后自动进入下一条。</p>
+              <p className="section-sub">发布审核、意见反馈、身份证明与密码重置分桌处理，处理后自动进入下一条。</p>
             </div>
           </div>
         </div>
@@ -503,7 +409,7 @@ export default function ReviewQueuePage() {
         ) : (
           <>
             <div className="filter-bar" role="tablist" aria-label="审核类型">
-              {deskTabs({ canContent, canIdentity, canFeedback, canReports, canPasswordReset, canPostcard }).map((t) => (
+              {deskTabs({ canContent, canIdentity, canFeedback, canPasswordReset, canPostcard }).map((t) => (
                 <button key={t.kind} className="chip" aria-pressed={kind === t.kind}
                         onClick={() => pickKind(t.kind)}>{t.label}</button>
               ))}
@@ -544,17 +450,6 @@ export default function ReviewQueuePage() {
                         onClick={() => setFeedbackStatus("closed")}>已了结</button>
                 <button className="chip" aria-pressed={feedbackStatus === ""}
                         onClick={() => setFeedbackStatus("")}>全部</button>
-              </div>
-            ) : kind === "reports" ? (
-              <div className="filter-bar" role="tablist" aria-label="举报案状态">
-                <button className="chip" aria-pressed={reportStatus === "open"}
-                        onClick={() => setReportStatus("open")}>进行中</button>
-                <button className="chip" aria-pressed={reportStatus === "dismissed"}
-                        onClick={() => setReportStatus("dismissed")}>已驳回</button>
-                <button className="chip" aria-pressed={reportStatus === "upheld"}
-                        onClick={() => setReportStatus("upheld")}>成立并处置</button>
-                <button className="chip" aria-pressed={reportStatus === ""}
-                        onClick={() => setReportStatus("")}>全部</button>
               </div>
             ) : (
               <div className="filter-bar" role="tablist" aria-label="内容审核状态">
@@ -702,73 +597,6 @@ export default function ReviewQueuePage() {
                 )}
                 {feedbackItem.status === "closed" && feedbackItem.close_note && (
                   <p className="empty-text">了结说明：{feedbackItem.close_note}</p>
-                )}
-                <div className="desk-actions">
-                  <button className="btn btn-ghost" disabled={busy || loading} onClick={skipNext}>
-                    下一条
-                  </button>
-                </div>
-              </div>
-            ) : kind === "reports" && reportItem ? (
-              <div className="desk-pane">
-                <div className="desk-meta">
-                  <span className={"badge " + REPORT_STATUS_BADGE[reportItem.status]}>
-                    {REPORT_STATUS_LABELS[reportItem.status]}
-                  </span>
-                  {reportItem.target_type && (
-                    <span className="type-tag">{REPORT_TARGET_LABELS[reportItem.target_type]}</span>
-                  )}
-                  {flash && <span className="badge badge-brand">{flash}</span>}
-                </div>
-                <h2 className="desk-title">{reportItem.title || "举报案"}</h2>
-                <div className="desk-sub">
-                  {reportItem.target_type && reportItem.target_type !== "comment" && reportItem.target_type !== "user" && (
-                    <Link to={`/${reportItem.target_type === "tutorial" ? "tutorials" : reportItem.target_type === "activity" ? "activity" : "news"}/${reportItem.target_id}`}>
-                      打开对象
-                    </Link>
-                  )}
-                  {reportItem.target_type === "user" && (
-                    <Link to={`/u/${reportItem.target_id}`}>打开用户</Link>
-                  )}
-                  <span className="sep">·</span>
-                  <span>{new Date(reportItem.created_at).toLocaleString("zh-CN")}</span>
-                </div>
-                <h3 className="section-h" style={{ marginTop: 16 }}>举报</h3>
-                {(reportItem.filings || []).map((f) => (
-                  <div key={f.id} className="card card-pad" style={{ marginBottom: 8 }}>
-                    <div className="desk-sub">
-                      <span>{f.reporter.nickname || f.reporter.username}</span>
-                      <span className="sep">·</span>
-                      <span>{new Date(f.created_at).toLocaleString("zh-CN")}</span>
-                    </div>
-                    <div className="plain-text">{f.reason}</div>
-                  </div>
-                ))}
-                {reportItem.status === "open" && (
-                  <div className="card card-pad" style={{ marginTop: 12 }}>
-                    <label className="label">处理说明</label>
-                    <textarea className="textarea" rows={3} value={dismissNote || upholdNote}
-                              onChange={(e) => { setDismissNote(e.target.value); setUpholdNote(e.target.value); }}
-                              placeholder="驳回必填；成立时可填" />
-                    {reportItem.target_type === "user" && (
-                      <div style={{ marginTop: 8 }}>
-                        <label className="check">
-                          <input type="checkbox" checked={mutePermanent} onChange={(e) => setMutePermanent(e.target.checked)} />
-                          永久禁言
-                        </label>
-                        {!mutePermanent && (
-                          <input className="input" type="datetime-local" value={muteEnds} onChange={(e) => setMuteEnds(e.target.value)} />
-                        )}
-                      </div>
-                    )}
-                    <div className="desk-actions" style={{ marginTop: 8 }}>
-                      <button className="btn btn-ghost" disabled={busy} onClick={runReportDismiss}>驳回</button>
-                      <button className="btn btn-primary" disabled={busy} onClick={runReportUphold}>成立并处置</button>
-                    </div>
-                  </div>
-                )}
-                {reportItem.status !== "open" && reportItem.resolution_comment && (
-                  <p className="empty-text">处理说明：{reportItem.resolution_comment}</p>
                 )}
                 <div className="desk-actions">
                   <button className="btn btn-ghost" disabled={busy || loading} onClick={skipNext}>

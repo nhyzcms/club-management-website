@@ -2,19 +2,17 @@ import { feedbackApi } from "../api/feedback";
 import { identityReviewsApi } from "../api/identityReviews";
 import { passwordResetApi } from "../api/passwordReset";
 import { postcardAdminApi, type ReviewRow } from "../api/postcardAdmin";
-import { reportsApi } from "../api/reports";
 import { reviewsApi } from "../api/reviews";
 import type { FeedbackListItem, FeedbackStatus } from "../types/feedback";
 import type { IdentityReviewItem, IdentityReviewStatus } from "../types/identityReviews";
 import type { PasswordResetRequestItem, PasswordResetStatus } from "../types/passwordReset";
-import type { ReportCase, ReportStatus } from "../types/reports";
 import type { ReviewItem, ReviewStatus, ReviewTargetType } from "../types/reviews";
 import { TARGET_TYPE_LABELS } from "../types/reviews";
 
 /**
  * 审核台「分桌」的共用逻辑（桌面 / 手机两套 UI 共用一套取数规则）。
  *
- * 背景：审核台有四类队列（身份认证、内容发布、意见反馈、举报案），每类队列
+ * 背景：审核台有多类队列（身份认证、内容发布、意见反馈…），每类队列
  * 的筛选参数与分页信封都不同。桌面页原先把这些取数函数写在页面里，手机版
  * 需要完全一致的行为（尤其「跳过本轮已浏览条目」与「跨页找下一条」），
  * 因此抽到这里，避免两份实现逐渐漂移。
@@ -24,7 +22,6 @@ export type DeskKind =
   | "identity"
   | ReviewTargetType
   | "feedback"
-  | "reports"
   | "passwordReset"
   | "postcard";
 
@@ -37,8 +34,6 @@ export interface DeskPermissions {
   canIdentity?: boolean;
   /** 意见反馈处理 */
   canFeedback?: boolean;
-  /** 举报案处理 */
-  canReports?: boolean;
   /** 密码重置审批（忘记密码 → 管理员手动重置） */
   canPasswordReset?: boolean;
   /** 明信片互寄复核（manual_pending / ai_failed） */
@@ -52,7 +47,7 @@ export interface DeskTab {
 
 /**
  * 当前用户可见的「桌」清单：顺序固定为
- * 身份 → 密码重置 → 新闻 → 活动 → 教程 → 意见反馈 → 举报案。
+ * 身份 → 密码重置 → 新闻 → 活动 → 教程 → 意见反馈。
  * 没有任何权限时返回空数组（调用方据此显示无权限提示）。
  */
 export function deskTabs(p: DeskPermissions): DeskTab[] {
@@ -66,7 +61,6 @@ export function deskTabs(p: DeskPermissions): DeskTab[] {
     }
   }
   if (p.canFeedback) tabs.push({ kind: "feedback", label: "意见反馈" });
-  if (p.canReports) tabs.push({ kind: "reports", label: "举报案" });
   return tabs;
 }
 
@@ -177,25 +171,6 @@ export async function firstFeedback(
     excludeId,
     skip,
   ) as Promise<FeedbackListItem | null>;
-}
-
-export async function firstReport(
-  status: ReportStatus | "",
-  excludeId?: number,
-  skip?: Set<number>,
-) {
-  return firstOf(
-    (page) => {
-      const params: Record<string, string> = {
-        ordering: deskOrdering("open", status),
-        page: String(page),
-      };
-      if (status) params.status = status;
-      return reportsApi.list(params);
-    },
-    excludeId,
-    skip,
-  ) as Promise<ReportCase | null>;
 }
 
 /** 明信片复核队列：state = manual_pending / ai_failed / ""（全部）。 */

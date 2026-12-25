@@ -1682,7 +1682,6 @@ def _capabilities(user):
         "can_manage_tags": user.has_perm("common.manage_tags"),
         "can_change_activity": user.has_perm("activities.manage_activity"),
         "can_view_feedback": user.has_perm("reviews.read_feedback"),
-        "can_handle_reports": user.has_perm("reviews.handle_report"),
         "can_review_collections": user.has_perm("activities.review_collection"),
         "can_edit_about": user.has_perm("about.manage_aboutpage"),
         "can_manage_panoramas": user.has_perm("panorama.manage_panoramas"),

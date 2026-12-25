@@ -5,7 +5,6 @@ import { api } from "../api/client";
 import { tutorialApi, type TutorialItem } from "../api/tutorials";
 import { useEmbedMode } from "../embed";
 import AuthorReviewBanner from "../components/AuthorReviewBanner";
-import ReportButton from "../components/ReportButton";
 import { ICONS } from "../components/icons";
 import "../styles/detail.css";
 
@@ -72,7 +71,6 @@ export default function TutorialDetailPage() {
                 <button className="btn btn-secondary" disabled={busy} onClick={toggleFav}>
                   {item.favorited ? "已收藏" : "收藏"}
                 </button>
-                <ReportButton targetType="tutorial" targetId={item.id} ownerId={item.uploader.id} compact />
               </div>
             )}
           </div>

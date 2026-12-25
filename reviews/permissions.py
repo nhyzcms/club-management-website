@@ -27,11 +27,3 @@ class CanAccessFeedback(permissions.BasePermission):
         if obj.creator_id == request.user.pk:
             return True
         return request.user.has_perm("reviews.read_feedback")
-
-
-class CanHandleReport(permissions.BasePermission):
-    """举报案列表 / 详情 / 驳回 / 成立：持 reviews.handle_report。"""
-
-    def has_permission(self, request, view):
-        user = request.user
-        return bool(user and user.is_authenticated and user.has_perm("reviews.handle_report"))

@@ -2,7 +2,7 @@
 
 规则：
 - 生效 = 最新一行 ``lifted_at`` 为空且（``ends_at`` 为空或未到期）；到期惰性解除。
-- 权限：``reviews.mute_user``；举报成立的路径（mute_user_for_report）跳权限，仅供 report_lifecycle 调用。
+- 权限：``reviews.mute_user``。
 """
 from __future__ import annotations
 
@@ -32,11 +32,6 @@ def mute_user(actor, user, *, reason: str = "", ends_at=None) -> UserMute:
     return _create_mute(actor, user, reason=reason, ends_at=ends_at)
 
 
-def mute_user_for_report(actor, user, *, reason: str = "", ends_at=None) -> UserMute:
-    """举报成立时的特权禁言（跳过权限检查）；仅 ``report_lifecycle`` 调用。"""
-    return _create_mute(actor, user, reason=reason, ends_at=ends_at)
-
-
 def lift_mute(actor, user) -> UserMute:
     if not actor.has_perm("reviews.mute_user"):
         raise MessagingForbidden("没有全站禁言权限")
@@ -54,13 +49,8 @@ def lift_mute(actor, user) -> UserMute:
 def _create_mute(actor, user, *, reason: str = "", ends_at=None) -> UserMute:
     if actor.pk == user.pk:
         raise MessagingError("不能禁言自己")
-    # 审计 #277：处罚不能落在「权限不低于操作者」的账号上。原先唯一的防线是
-    # 「不能禁言自己」，于是一个持 handle_report 的账号可以把超管和同级管理员
-    # 全部禁言——举报成立链绕过 reviews.mute_user 之后就再没有别的闸门。
     if user.is_superuser:
         raise MessagingError("不能禁言超级管理员")
-    if user.has_perm("reviews.handle_report"):
-        raise MessagingError("不能处置持有举报处理权限的账号")
     if is_muted(user):
         raise MessagingError("该用户已被禁言")
     now = timezone.now()

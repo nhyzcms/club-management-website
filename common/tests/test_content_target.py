@@ -7,8 +7,8 @@ B1 只做「加表 + 双写」，不改读路径。所以这里验的不是「�
 2. 双写兜底真的生效（任何写路径落库后 ``target`` 都不为空）；
 3. 级联链完整（删宿主 → 删 target → 带走挂在它上面的一切）。
 
-第 3 条是最容易做漏的地方：``News → CommentThread → Comment → ReportCase``
-是三跳，中间任一环没接上，删新闻就会留下悬空的评论或举报案。
+第 3 条是最容易做漏的地方：``News → CommentThread → Comment``
+是两跳，中间任一环没接上，删新闻就会留下悬空的评论。
 """
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -32,7 +32,7 @@ from common.targets import (
 from messaging.models import Comment, CommentThread
 from messaging.services import thread_for
 from news.models import News
-from reviews.models import Feedback, ReportCase, Review
+from reviews.models import Feedback, Review
 from tasks.models import Task
 from tutorials.models import Tutorial
 
@@ -108,13 +108,6 @@ class TargetAnchorTest(FixtureMixin, TestCase):
         review = Review.objects.create(target=target_of(news))
         self.assertEqual((review.target.kind, review.target.object_id), ("news", news.pk))
 
-    def test_report_case_from_comment_gets_target(self):
-        news = self.make_news()
-        thread = CommentThread.objects.create(target=target_of(news))
-        comment = Comment.objects.create(thread=thread, author=self.user, content="x")
-        case = ReportCase.objects.create(target=target_of(comment))
-        self.assertEqual((case.target.kind, case.target.object_id), ("comment", comment.pk))
-
     def test_explicit_target_is_not_overwritten(self):
         news = self.make_news()
         target = target_for("news", news.pk)
@@ -142,8 +135,6 @@ class CascadeChainTest(FixtureMixin, TestCase):
         thread = CommentThread.objects.create(target=target_of(news))
         comment = Comment.objects.create(thread=thread, author=self.user, content="评")
         review = Review.objects.create(target=target_of(news))
-        comment_case = ReportCase.objects.create(target=target_of(comment))
-        news_case = ReportCase.objects.create(target=target_of(news))
         att = create_attachment(
             user=self.user, parent=news,
             file=SimpleUploadedFile("a.txt", b"hi", content_type="text/plain"),
@@ -157,20 +148,17 @@ class CascadeChainTest(FixtureMixin, TestCase):
         self.assertFalse(Comment.objects.filter(pk=comment.pk).exists())
         self.assertFalse(Review.objects.filter(pk=review.pk).exists())
         self.assertFalse(Attachment.objects.filter(pk=att.pk).exists())
-        self.assertFalse(ReportCase.objects.filter(pk__in=[comment_case.pk, news_case.pk]).exists())
 
-    def test_deleting_comment_removes_its_report_case_but_keeps_thread(self):
+    def test_deleting_comment_removes_its_target_but_keeps_thread(self):
         """评论的 target 独立于宿主的 target——删评论不该动评论区。"""
         news = self.make_news()
         thread = CommentThread.objects.create(target=target_of(news))
         comment = Comment.objects.create(thread=thread, author=self.user, content="评")
-        case = ReportCase.objects.create(target=target_of(comment))
         comment_target = target_of(comment).pk
 
         comment.delete()
 
         self.assertFalse(ContentTarget.objects.filter(pk=comment_target).exists())
-        self.assertFalse(ReportCase.objects.filter(pk=case.pk).exists())
         self.assertTrue(CommentThread.objects.filter(pk=thread.pk).exists())
 
     def test_deleting_activity_cascades_through_submission(self):

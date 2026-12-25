@@ -93,7 +93,7 @@ def _on_host_deleted(sender, instance, **kwargs):  # noqa: ARG001
 
 
 def host_ref(obj):
-    """内容行（Attachment / Review / ReportCase / CommentThread）→ ``(kind, object_id)``。
+    """内容行（Attachment / Review / CommentThread）→ ``(kind, object_id)``。
 
     B9 删掉 5 个旧父级列之后，``target`` 是唯一来源。target 为空说明这行是在
     删列之前就漏了回填的——返回 None，调用方按「没有宿主」处理。
