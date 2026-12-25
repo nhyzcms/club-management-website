@@ -174,6 +174,24 @@ class JpegMarkerAndSwitchTest(TestCase):
             with mock.patch.dict(os.environ, {"NATIVE_IMAGE_ENABLED": "1"}):
                 self.assertFalse(native_image.is_native_enabled())
 
+    def test_native_fallback_logs_invalid_output_once_and_ignores_declines(self):
+        module = mock.Mock()
+        module.legacy_jpeg_bytes.side_effect = [None, (), ()]
+        with (
+            mock.patch.object(native_image, "_club_native", module),
+            mock.patch.dict(os.environ, {"NATIVE_IMAGE_ENABLED": "1"}),
+            mock.patch.dict(native_image._LAST_WARNING, clear=True),
+            self.assertLogs(native_image.logger, level="WARNING") as logs,
+        ):
+            for _ in range(3):
+                result = native_image.legacy_jpeg_bytes(
+                    b"input", size=None, fit_width=512, max_edge=512,
+                    max_pixels=1_000_000, quality=82,
+                )
+                self.assertIsNone(result)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("reason=invalid_output", logs.records[0].getMessage())
+
     def test_wrapper_rejects_progressive_output_from_native(self):
         """即使底层 Rust 返回值被篡改/传错，Python 包装层也绝不放行 progressive 给 legacy。"""
         prog = _make_jpeg_bytes(40, 30, progressive=True)
@@ -507,6 +525,22 @@ class NativeExtensionRealTest(TestCase):
                 records[label] = (p.tile_levels, tile_files, preview_img.size, thumb_img.size)
         self.assertEqual(records["py"], records["rs"])
         self.assertEqual([x["z"] for x in records["rs"][0]], [0, 1, 2])
+
+    def test_panorama_half_decode_preserves_geometry_and_checks_original_pixel_limit(self):
+        width, height = 2048, 1024
+        source = _make_jpeg_bytes(width, height)
+        kwargs = dict(level_widths=(256, 512, 1024), preview_width=512, thumb_width=256, quality=82)
+        result = native_image.panorama_jpegs(source, max_pixels=width * height, **kwargs)
+        self.assertIsNotNone(result)
+        levels, preview, thumb = result
+        self.assertEqual([item[:3] for item in levels], [(0, 256, 128), (1, 512, 256), (2, 1024, 512)])
+        for jpg in [item[3] for item in levels] + [preview, thumb]:
+            self.assertTrue(native_image.is_progressive_jpeg(jpg))
+        with Image.open(io.BytesIO(preview)) as image:
+            self.assertEqual(image.size, (512, 256))
+        with Image.open(io.BytesIO(thumb)) as image:
+            self.assertEqual(image.size, (256, 128))
+        self.assertIsNone(native_image.panorama_jpegs(source, max_pixels=width * height - 1, **kwargs))
 
     def test_16bit_png_falls_back_to_pillow_identical_output(self):
         """16-bit PNG 值域在 Pillow 与 Rust 中映射不同，原生必须主动让给 Pillow 使产物字节一致。"""

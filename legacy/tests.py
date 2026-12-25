@@ -2814,6 +2814,36 @@ class _FastpathTempDirTestCase(TestCase):
         return path
 
 
+class VariantConcurrencyTest(_FastpathTempDirTestCase):
+    def test_distinct_misses_can_overlap_without_reencoding_same_token(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        from . import images
+
+        self._save_image("news/one.jpg")
+        self._save_image("news/two.jpg")
+        tokens = {"news/one.jpg": "01" + "a" * 38, "news/two.jpg": "02" + "b" * 38}
+        active = Barrier(2)
+
+        def convert(source, target, size, fit_width):
+            active.wait(timeout=5)
+            target.write_bytes(b"jpeg")
+            return True
+
+        requests = ["/media/news/one.jpg", "/media/news/one.jpg", "/media/news/two.jpg"]
+        with (
+            mock.patch.object(images, "_token_for", side_effect=lambda rel, *_: tokens[rel]),
+            mock.patch.object(images, "_convert", side_effect=convert) as encoder,
+            ThreadPoolExecutor(max_workers=3) as workers,
+        ):
+            first, repeat, second = workers.map(images.fallback_url, requests)
+        self.assertIn(tokens["news/one.jpg"], first)
+        self.assertEqual(first, repeat)
+        self.assertIn(tokens["news/two.jpg"], second)
+        self.assertEqual(encoder.call_count, 2)
+
+
 class PruneSweepThrottleTest(_FastpathTempDirTestCase):
     """_prune 只对过渡期后的全目录扫描做间隔节流，不动 marker 与过渡期保护。"""
 
