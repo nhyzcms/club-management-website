@@ -180,6 +180,113 @@ export function notificationTitle(n: Notification): string {
   }
   return base;
 }
+/** 通知载荷里的常见字段 → 中文标签（详情面板用）。 */
+const NOTIFICATION_FIELD_LABELS: Record<string, string> = {
+  title: "标题",
+  username: "用户",
+  result: "结果",
+  reason: "理由",
+  note: "备注",
+  comment: "评语",
+  channel_label: "通道",
+  expires_on: "到期日",
+  days_left: "剩余天数",
+  count: "条数",
+  week: "周期",
+  old: "原值",
+  new: "新值",
+  counts: "统计",
+};
+
+/** 载荷里 result 字段的取值 → 中文。 */
+const NOTIFICATION_RESULT_LABELS: Record<string, string> = {
+  approved: "通过",
+  rejected: "驳回",
+  changed: "已变更",
+  dismissed: "不成立",
+  upheld: "成立",
+};
+
+/** 详情面板里不展示的内部字段。 */
+const NOTIFICATION_HIDDEN_FIELDS = new Set([
+  "url", "type", "group", "id", "level", "channel",
+]);
+
+function notificationValueText(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") {
+    return NOTIFICATION_RESULT_LABELS[value] || value;
+  }
+  if (typeof value === "number" || typeof value === "bigint") return String(value);
+  if (typeof value === "boolean") return value ? "是" : "否";
+  if (Array.isArray(value)) {
+    return value.map((v) => notificationValueText(v)).filter(Boolean).join("、");
+  }
+  if (typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.every(([, v]) => typeof v === "number" || typeof v === "string")) {
+      return entries.map(([k, v]) => `${k}: ${notificationValueText(v)}`).join("，");
+    }
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+/** 通知详情：载荷里的字段逐项转成可读的 {标签, 值} 列表（所有通知类型通用）。 */
+export function notificationDetails(n: Notification): { label: string; value: string }[] {
+  const payload = n.payload || {};
+  const order = Object.keys(NOTIFICATION_FIELD_LABELS);
+  const rows: { label: string; value: string }[] = [];
+  const entries = Object.entries(payload)
+    .filter(([key, value]) => !NOTIFICATION_HIDDEN_FIELDS.has(key) && notificationValueText(value) !== "")
+    .sort((a, b) => {
+      const ia = order.indexOf(a[0]);
+      const ib = order.indexOf(b[0]);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+  for (const [key, value] of entries) {
+    const text = notificationValueText(value);
+    if (!text) continue;
+    rows.push({ label: NOTIFICATION_FIELD_LABELS[key] || key, value: text });
+  }
+  return rows;
+}
+
+/** 通知摘要：一行短文字（列表里就能看到，不必展开）。 */
+export function notificationSummary(n: Notification): string {
+  const payload = n.payload || {};
+  const candidates = [payload.note, payload.reason, payload.comment];
+  for (const c of candidates) {
+    if (typeof c === "string" && c.trim()) {
+      const line = c.trim().replace(/\s+/g, " ").slice(0, 80);
+      return c.trim().length > 80 ? `${line}…` : line;
+    }
+  }
+  if (typeof payload.title === "string" && payload.title.trim()) {
+    return payload.title.trim();
+  }
+  if (typeof payload.username === "string" && payload.username.trim()) {
+    return payload.username.trim();
+  }
+  const counts = payload.counts;
+  if (counts && typeof counts === "object" && !Array.isArray(counts)) {
+    const parts = Object.entries(counts as Record<string, unknown>)
+      .filter(([, v]) => typeof v === "number" || typeof v === "string")
+      .map(([k, v]) => `${k} ${v}`);
+    if (parts.length) return parts.join("，");
+  }
+  if (typeof payload.count === "number" && payload.count > 1) {
+    return `共 ${payload.count} 条`;
+  }
+  if (typeof payload.old === "string" && typeof payload.new === "string") {
+    return `${payload.old} → ${payload.new}`;
+  }
+  return "";
+}
 
 
 // ---- 订阅偏好（源 × 通道） ----
