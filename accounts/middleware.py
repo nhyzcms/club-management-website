@@ -245,6 +245,9 @@ class DeviceTokenMiddleware:
 
         request.device_token = token_id
         request.device_token_issued = issued
+        if not issued:
+            # 带着验签通过的 Cookie 回来 = 这个令牌被真正用过（激活）。
+            device_token.note_used(token_id)
         if not hasattr(request, "device_token_over_limit"):
             request.device_token_over_limit = False
         request.device_token_revoked = device_token.is_revoked(token_id)
