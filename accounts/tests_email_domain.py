@@ -143,16 +143,17 @@ class EmailBindWhitelistTest(TestCase):
     def test_bind_allows_provider_domain(self):
         resp = self._bind("member@qq.com")
         self.assertEqual(resp.status_code, 200, resp.content)
-        v = Verification.objects.get(user=self.user, channel=Verification.CHANNEL_EMAIL)
-        self.assertEqual(v.identifier, "member@qq.com")
+        # 新语义：只发确认链接，不建通道、不写 User.email
+        self.assertFalse(Verification.objects.filter(user=self.user).exists())
         self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("member@qq.com", mail.outbox[0].to)
 
     def test_bind_allows_campus_email(self):
         # 校园邮箱（含学生信箱子域）同样可绑
         resp = self._bind("member@stu.pku.edu.cn")
         self.assertEqual(resp.status_code, 200, resp.content)
-        v = Verification.objects.get(user=self.user, channel=Verification.CHANNEL_EMAIL)
-        self.assertEqual(v.identifier, "member@stu.pku.edu.cn")
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("member@stu.pku.edu.cn", mail.outbox[0].to)
 
     def test_change_email_to_disallowed_domain_rejected_keeps_old(self):
         # 已绑定白名单内邮箱 → 想换绑 gmail：拒绝，通道与 User.email 均不动
@@ -178,8 +179,8 @@ class EmailBindWhitelistTest(TestCase):
         self.assertEqual(resp.status_code, 200, resp.content)
         self.assertEqual(len(mail.outbox), 1)
 
-    def test_existing_disallowed_approved_email_is_noop(self):
-        # 祖父条款：已通过的旧地址同址再绑 → 走既有 no-op 分支（不因白名单报错）
+    def test_existing_disallowed_approved_email_same_address_still_sends(self):
+        # 祖父条款：已绑定的旧地址（非白名单）同址再点绑定 → 仍可发确认链接
         self.user.email = "old@gmail.com"
         self.user.save()
         Verification.objects.create(
@@ -188,7 +189,7 @@ class EmailBindWhitelistTest(TestCase):
         )
         resp = self._bind("old@gmail.com")
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.assertEqual(len(mail.outbox), 0)
+        self.assertEqual(len(mail.outbox), 1)
 
 
 class RegisterWhitelistTest(TestCase):
@@ -252,7 +253,8 @@ class EmailDomainFrontendContractTest(TestCase):
         self.assertIn(EMAIL_DOMAIN_BLOCKED_MESSAGE, src)
         self.assertIn(EMAIL_DOMAIN_BLOCKED_REASON, src)
 
-    def test_verification_panel_shows_notice_modal(self):
-        src = self._read("frontend", "src", "components", "profile", "VerificationPanel.tsx")
+    def test_email_panel_shows_notice_modal(self):
+        # 2026-12-25 解构：邮箱绑定 / 改绑表单搬到安全中心 EmailPanel
+        src = self._read("frontend", "src", "components", "security", "EmailPanel.tsx")
         self.assertIn("NoticeModal", src)
-        self.assertIn(EMAIL_DOMAIN_BLOCKED_REASON, src)
+        self.assertIn("email_domain_not_allowed", src)

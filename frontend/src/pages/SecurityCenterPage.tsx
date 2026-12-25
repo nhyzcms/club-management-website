@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import EmailPanel from "../components/security/EmailPanel";
 import { useSearchParams } from "react-router-dom";
 
 import AppShell from "../components/AppShell";
@@ -151,11 +152,7 @@ export default function SecurityCenterPage() {
                     {row.key === "password" && <PasswordPanel />}
                     {row.key === "questions" && <SecurityPanel />}
                     {row.key === "totp" && <TotpPanel />}
-                    {row.key === "email" && (
-                      <p className="muted">
-                        邮箱用于接收验证码与安全通知。修改邮箱请到「资料编辑」页；换绑需要先完成安全验证。
-                      </p>
-                    )}
+                    {row.key === "email" && <EmailPanel />}
                     {row.key === "passkey" && (
                       <p className="muted">
                         通行密钥（Passkey）需要 HTTPS 域名才能启用，当前站点尚不满足条件；域名就绪后在此绑定。

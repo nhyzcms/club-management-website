@@ -6,6 +6,7 @@
 用例邮箱统一用白名单内域名（@163.com），否则会被后缀白名单拦下（见 tests_email_domain / ADR-0023）。
 """
 import json
+from urllib.parse import parse_qs
 
 from django.contrib.auth.models import User
 from django.core import mail
@@ -48,6 +49,8 @@ def make_approved_email_user(username="u", email="u@163.com", password="StrongPa
 
 
 class EmailBindTest(TestCase):
+    """安全中心：绑定 / 改绑邮箱 —— 发确认链接到新邮箱，点链接才写 User.email。"""
+
     def setUp(self):
         cache.clear()
         self.user = User.objects.create_user(username="u", password="p", is_active=True)
@@ -57,17 +60,24 @@ class EmailBindTest(TestCase):
         c.force_login(self.user)
         return c
 
-    def test_bind_creates_pending_channel_user_email_untouched(self):
-        resp = _bind(self._client(), "new@163.com", grant=_grant(self.user))
-        self.assertEqual(resp.status_code, 200, resp.content)
+    def _confirm(self, mail_body):
+        line = next(ln for ln in mail_body.splitlines() if "verify-email" in ln)
+        q = parse_qs(line.split("?", 1)[1].strip())
+        return Client().get(
+            f"/auth/email-bind/confirm/?uid={q['uid'][0]}&token={q['token'][0]}&email={q['email'][0]}"
+        )
 
-        v = Verification.objects.get(user=self.user, channel=Verification.CHANNEL_EMAIL)
-        self.assertEqual(v.status, Verification.STATUS_PENDING)
-        self.assertEqual(v.identifier, "new@163.com")
+    def test_bind_sends_confirmation_link_without_writing(self):
+        resp = _bind(self._client(), "new@163.com")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertFalse(
+            Verification.objects.filter(user=self.user, channel=Verification.CHANNEL_EMAIL).exists()
+        )
         self.user.refresh_from_db()
-        self.assertEqual(self.user.email, "")  # User.email 未变（待认证邮箱不住此）
+        self.assertEqual(self.user.email, "")
         self.assertEqual(len(mail.outbox), 1)
         self.assertIn("new@163.com", mail.outbox[0].to)
+        self.assertIn("action=bind", mail.outbox[0].body)
 
     def test_bind_requires_login(self):
         self.assertEqual(_bind(Client(), "new@163.com").status_code, 401)
@@ -81,7 +91,6 @@ class EmailBindTest(TestCase):
         self.assertEqual(resp.status_code, 400)
 
     def test_bind_rejects_taken_pending_identifier(self):
-        # 他账号正在验 pending@163.com → 本账号不可绑同邮箱
         other = User.objects.create_user(username="other", password="p")
         Verification.objects.create(
             user=other, channel=Verification.CHANNEL_EMAIL,
@@ -90,61 +99,68 @@ class EmailBindTest(TestCase):
         resp = _bind(self._client(), "pending@163.com")
         self.assertEqual(resp.status_code, 400)
 
-    def test_bind_own_pending_email_resends(self):
-        # 自家 pending 同邮箱再绑 = 重发（不判自己占用）
-        Verification.objects.create(
-            user=self.user, channel=Verification.CHANNEL_EMAIL,
-            status=Verification.STATUS_PENDING, identifier="mine@163.com",
+    def test_confirm_writes_user_email_but_not_verified(self):
+        _bind(self._client(), "new@163.com")
+        resp = self._confirm(mail.outbox[0].body)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, "new@163.com")
+        self.assertFalse(
+            Verification.objects.filter(
+                user=self.user, channel=Verification.CHANNEL_EMAIL,
+                status=Verification.STATUS_APPROVED,
+            ).exists()
         )
-        resp = _bind(self._client(), "mine@163.com")
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(len(mail.outbox), 1)
 
-    def test_change_email_keeps_old_until_new_verified(self):
-        # 已绑定 old → 换绑 new：通道回 pending(identifier=new)，User.email 仍是 old
+    def test_change_email_requires_stepup_and_confirm_resets_approved(self):
         self.user.email = "old@163.com"
         self.user.save()
         Verification.objects.create(
             user=self.user, channel=Verification.CHANNEL_EMAIL,
             status=Verification.STATUS_APPROVED, identifier="old@163.com",
         )
+        self.assertEqual(_bind(self._client(), "new@163.com").status_code, 403)
         resp = _bind(self._client(), "new@163.com", grant=_grant(self.user))
         self.assertEqual(resp.status_code, 200, resp.content)
-        v = Verification.objects.get(user=self.user, channel=Verification.CHANNEL_EMAIL)
-        self.assertEqual(v.status, Verification.STATUS_PENDING)
-        self.assertEqual(v.identifier, "new@163.com")
         self.user.refresh_from_db()
-        self.assertEqual(self.user.email, "old@163.com")  # 旧邮箱仍有效
-
-    def test_bind_same_approved_email_is_noop(self):
-        # 已认证同邮箱再绑：保持 approved（不降级为 pending）
-        self.user.email = "same@163.com"
-        self.user.save()
-        Verification.objects.create(
-            user=self.user, channel=Verification.CHANNEL_EMAIL,
-            status=Verification.STATUS_APPROVED, identifier="same@163.com",
-        )
-        resp = _bind(self._client(), "same@163.com")
-        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self.user.email, "old@163.com")
+        self.assertEqual(self._confirm(mail.outbox[0].body).status_code, 200)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, "new@163.com")
         v = Verification.objects.get(user=self.user, channel=Verification.CHANNEL_EMAIL)
-        self.assertEqual(v.status, Verification.STATUS_APPROVED)
-        self.assertEqual(len(mail.outbox), 0)  # 已认证，不重发
+        self.assertEqual((v.status, v.identifier), (Verification.STATUS_PENDING, "new@163.com"))
+        self.assertIsNone(v.verified_at)
 
-    def test_change_email_verify_promotes_new(self):
-        self.user.email = "old@163.com"
-        self.user.save()
-        Verification.objects.create(
-            user=self.user, channel=Verification.CHANNEL_EMAIL,
-            status=Verification.STATUS_APPROVED, identifier="old@163.com",
+    def test_confirm_rejects_tampered_email(self):
+        _bind(self._client(), "new@163.com")
+        line = next(ln for ln in mail.outbox[0].body.splitlines() if "verify-email" in ln)
+        q = parse_qs(line.split("?", 1)[1].strip())
+        resp = Client().get(
+            f"/auth/email-bind/confirm/?uid={q['uid'][0]}&token={q['token'][0]}&email=evil@163.com"
         )
-        _bind(self._client(), "new@163.com", grant=_grant(self.user))
-        # 点新邮箱的认证链接
-        uid = urlsafe_base64_encode(force_bytes(self.user.pk))
-        token = email_verification_token.make_token(self.user)
-        resp = Client().get(f"/auth/verify-email/?uid={uid}&token={token}")
+        self.assertEqual(resp.status_code, 400)
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.email, "")
+
+    def test_verification_send_requires_bound_email(self):
+        resp = self._client().post("/auth/verification/email/send/")
+        self.assertEqual(resp.status_code, 400)
+
+    def test_verification_send_mails_bound_email_then_approves(self):
+        self.user.email = "bound@163.com"
+        self.user.save()
+        resp = self._client().post("/auth/verification/email/send/")
         self.assertEqual(resp.status_code, 200, resp.content)
-        self.user.refresh_from_db()
-        self.assertEqual(self.user.email, "new@163.com")  # 晋升为新邮箱
+        v = Verification.objects.get(user=self.user, channel=Verification.CHANNEL_EMAIL)
+        self.assertEqual((v.status, v.identifier), (Verification.STATUS_PENDING, "bound@163.com"))
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("bound@163.com", mail.outbox[0].to)
+        line = next(ln for ln in mail.outbox[0].body.splitlines() if "verify-email" in ln)
+        q = parse_qs(line.split("?", 1)[1].strip())
+        resp = Client().get(f"/auth/verify-email/?uid={q['uid'][0]}&token={q['token'][0]}")
+        self.assertEqual(resp.status_code, 200, resp.content)
+        v.refresh_from_db()
+        self.assertEqual(v.status, Verification.STATUS_APPROVED)
 
 
 class EmailLoginTest(TestCase):

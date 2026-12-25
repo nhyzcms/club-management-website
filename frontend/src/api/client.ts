@@ -27,6 +27,14 @@ export const api = {
   verificationEmailBind: (email: string, stepup?: Record<string, string>) =>
     request("/verification/email/bind/", { method: "POST", body: JSON.stringify({ email }), headers: stepup }),
 
+  verificationEmailSend: () =>
+    request("/verification/email/send/", { method: "POST" }),
+
+  verifyEmailBind: (uid: string, token: string, email: string) =>
+    request(
+      `/email-bind/confirm/?uid=${encodeURIComponent(uid)}&token=${encodeURIComponent(token)}&email=${encodeURIComponent(email)}`,
+    ),
+
   verificationManualSubmit: (data: FormData) =>
     request("/verification/manual/submit/", { method: "POST", body: data }),
 
