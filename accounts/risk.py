@@ -261,6 +261,12 @@ def _rule_r2_404_flood(ctx: ResponseContext) -> None:
     """R2：404 洪水（快 / 慢双窗口 + 404 占比门槛）。"""
     if ctx.status_code != 404:
         return
+    # 已验证爬虫的公开抓取不参与 404 洪水计分（爬虫按链接抓，撞死链是常态）。
+    if getattr(ctx.request, "crawler_verified", ""):
+        from . import crawler
+
+        if crawler.exempt_active():
+            return
     note_stat("not_found")
     fast_404 = _incr(f"rk:r4:f:{ctx.prefix}:{_bucket(FLOOD_FAST_WINDOW)}", FLOOD_FAST_WINDOW * 2)
     slow_404 = _incr(f"rk:r4:s:{ctx.prefix}:{_bucket(FLOOD_SLOW_WINDOW)}", FLOOD_SLOW_WINDOW * 2)

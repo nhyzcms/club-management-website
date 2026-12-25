@@ -28,6 +28,7 @@ from .policy import (
     DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR,
     DEFAULT_DEVICE_IP_HOP_PER_DAY,
     DEFAULT_RISK_BAN_R2_ENABLED,
+    DEFAULT_CRAWLER_EXEMPT_ENABLED,
     DEFAULT_SURVEY_RESPOND_PER_IP_PER_HOUR,
     DEFAULT_SURVEY_RESPOND_PER_DEVICE_PER_HOUR,
     DEFAULT_REGISTER_PER_IP_PER_DAY,
@@ -473,6 +474,14 @@ class RateLimitPolicy(_SingletonPolicy):
         "风控：404 洪水封禁",
         default=DEFAULT_RISK_BAN_R2_ENABLED,
         help_text="四条规则里唯一可能误伤真人的一条；误杀人工解封即可（2026-12-04 起默认开）。",
+    )
+    crawler_exempt_enabled = models.BooleanField(
+        "风控：已验证爬虫豁免",
+        default=DEFAULT_CRAWLER_EXEMPT_ENABLED,
+        help_text=(
+            "打开后：已验证的搜索引擎爬虫（FCrDNS）的公开只读请求不发设备令牌、"
+            "不参与 R2 404 洪水计分。默认关 = 只记「已验证爬虫」计数观察，不改行为。"
+        ),
     )
     survey_respond_per_ip_per_hour = models.PositiveIntegerField(
         "调研作答：每 IP 每小时次数",

@@ -34,6 +34,7 @@ _BASE_METRICS = (
     ("flag_token_burst", "发号爆发"),
     ("flag_ip_hop", "令牌跳 IP"),
     ("blocked", "已拦截"),
+    ("crawler_verified", "已验证爬虫"),
 )
 #: 封禁计数项从规则清单派生（加规则不用再来改这里）。
 METRICS = _BASE_METRICS + tuple(
