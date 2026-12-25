@@ -93,7 +93,7 @@ _OWNED_FIELDS = (
     ("events", "Event", "organizer"),
     ("exam_board", "Exam", "updated_by"),
     ("exam_board", "ExamErrata", "created_by"),
-    ("panorama", "Panorama", "created_by"),
+    ("about", "Panorama", "created_by"),
     ("reviews", "Feedback", "creator"),
     ("reviews", "UserMute", "muted_by"),
 )

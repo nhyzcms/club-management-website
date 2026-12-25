@@ -17,8 +17,8 @@ from pathlib import Path
 from django.core.files import File
 from django.core.management.base import BaseCommand, CommandError
 
-from panorama.models import Panorama
-from panorama.services import PanoramaImportError, import_panorama
+from about.models import Panorama
+from about.services import PanoramaImportError, import_panorama
 
 DEFAULT_SOURCE_DIR = "static/panorama"
 DEFAULT_TITLE_PREFIX = "校园全景"
