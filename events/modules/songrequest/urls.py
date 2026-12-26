@@ -83,7 +83,7 @@ urlpatterns = [
     ),
     path(
         "admin/next-week/generate/",
-        views.AdminNextWeekGenerateView.as_view(),
+        views.RetiredAdminScheduleView.as_view(),
         name="song-admin-next-week-generate",
     ),
     path(
@@ -106,12 +106,12 @@ urlpatterns = [
     path("admin/week/", views.AdminWeekView.as_view(), name="song-admin-week"),
     path(
         "admin/week/<int:draw_id>/redraw/",
-        views.AdminRedrawView.as_view(),
+        views.RetiredAdminScheduleView.as_view(),
         name="song-admin-redraw",
     ),
     path(
         "admin/week/<int:draw_id>/undo-redraw/",
-        views.AdminRedrawUndoView.as_view(),
+        views.RetiredAdminScheduleView.as_view(),
         name="song-admin-redraw-undo",
     ),
     path("admin/stats/", views.AdminStatsView.as_view(), name="song-admin-stats"),
@@ -120,16 +120,16 @@ urlpatterns = [
     path("broadcast/today/", views.BroadcastTodayView.as_view(), name="song-broadcast-today"),
     path(
         "broadcast/draws/<int:draw_id>/",
-        views.BroadcastDrawActionView.as_view(),
+        views.RetiredBroadcastScheduleView.as_view(),
         name="song-broadcast-draw",
     ),
     path(
         "broadcast/draws/<int:draw_id>/undo/<str:action>/",
-        views.BroadcastDrawUndoView.as_view(),
+        views.RetiredBroadcastScheduleView.as_view(),
         name="song-broadcast-draw-undo",
     ),
-    path("broadcast/stop/", views.BroadcastStopView.as_view(), name="song-broadcast-stop"),
-    path("broadcast/resume/", views.BroadcastResumeView.as_view(), name="song-broadcast-resume"),
+    path("broadcast/stop/", views.RetiredBroadcastScheduleView.as_view(), name="song-broadcast-stop"),
+    path("broadcast/resume/", views.RetiredBroadcastScheduleView.as_view(), name="song-broadcast-resume"),
     # —— 待播队列（新模型：水位 K + 年级轮转 + 原位补位） ——
     path("admin/queue/", queue_views.AdminQueueView.as_view(), name="song-admin-queue"),
     path(

@@ -97,17 +97,13 @@ class DayStopTests(SongFixture):
         self.assertTrue(resp.data["stopped"])
         self.assertEqual(resp.data["draws"], [])
 
-    def test_broadcast_resume_endpoint(self):
+    def test_legacy_broadcast_resume_is_retired(self):
         lifecycle.stop_day(self.season, self.today, self.teacher)
         client = APIClient()
         client.force_authenticate(user=self.broadcaster)
         resp = client.post("/events/song/broadcast/resume/")
-        self.assertEqual(resp.status_code, 200)
-        self.assertFalse(resp.data["stopped"])
-        self.assertFalse(SongDayStop.objects.filter(season=self.season, date=self.today).exists())
-        resp = client.get("/events/song/broadcast/today/")
-        self.assertFalse(resp.data["stopped"])
-        self.assertEqual(len(resp.data["draws"]), 1)
+        self.assertEqual(resp.status_code, 410)
+        self.assertTrue(SongDayStop.objects.filter(season=self.season, date=self.today).exists())
 
 
 class BroadcastNextDayTests(SongFixture):
@@ -240,7 +236,7 @@ class DayGuardRegressionTests(SongFixture):
             {"action": "played"},
             format="json",
         )
-        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.status_code, 410)
         self.sub.refresh_from_db()
         self.assertEqual(self.sub.status, SongSubmission.STATUS_SCHEDULED)
 

@@ -605,6 +605,10 @@ class SongQueueItem(models.Model):
     replacement_reason = models.CharField(
         "替换原因", max_length=20, choices=ReplacementReason.choices, blank=True, default="",
     )
+    legacy_draw = models.OneToOneField(
+        "SongDraw", verbose_name="原排期记录", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="queue_item",
+    )
     played_at = models.DateTimeField("播放时间", null=True, blank=True)
     decided_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, verbose_name="操作人", null=True, blank=True,

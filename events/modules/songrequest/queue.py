@@ -34,6 +34,7 @@ from django.utils import timezone
 from . import lifecycle
 from .models import (
     SongClass,
+    SongDraw,
     SongGrade,
     SongQueueExport,
     SongQueueItem,
@@ -64,10 +65,22 @@ def queued_count(season) -> int:
 
 def effective_class_count(season, klass_id) -> int:
     """某班「有效次数」= queued + played 条目数（实时算，不存冗余字段）。"""
-    return SongQueueItem.objects.filter(
+    queued_and_played = SongQueueItem.objects.filter(
         season=season, klass_id=klass_id,
         status__in=SongQueueItem.EFFECTIVE_STATUSES,
     ).count()
+    return queued_and_played + _legacy_plays(season).filter(klass_id=klass_id).values(
+        "submission_id",
+    ).distinct().count()
+
+
+def _legacy_plays(season):
+    queued_plays = SongQueueItem.objects.filter(
+        season=season, status=PLAYED, submission_id__isnull=False,
+    ).values("submission_id")
+    return SongDraw.objects.filter(
+        week__season=season, status=SongDraw.STATUS_PLAYED, submission_id__isnull=False,
+    ).exclude(submission_id__in=queued_plays).order_by()
 
 
 def next_position(season) -> int:
@@ -103,6 +116,10 @@ def pick_class(season, grade, *, exclude_ids=None) -> SongClass | None:
             status__in=SongQueueItem.EFFECTIVE_STATUSES,
         ).values("klass_id").annotate(n=Count("id"))
     }
+    for row in _legacy_plays(season).filter(klass__in=classes).values("klass_id").annotate(
+        n=Count("submission_id", distinct=True),
+    ):
+        counts[row["klass_id"]] = counts.get(row["klass_id"], 0) + row["n"]
     eligible = [
         klass for klass in classes
         if candidate_submissions(season, klass, exclude_ids=exclude_ids).exists()

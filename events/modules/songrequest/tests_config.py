@@ -8,7 +8,7 @@ from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from . import draw, services
+from . import draw, queue, services
 from .links import normalize_artist, normalize_title
 from .models import (
     SongClass,
@@ -323,7 +323,7 @@ class SeasonScopedDedupeTests(ConfigFixture):
 
 
 class ConfigChangeDrawTests(ConfigFixture):
-    def test_deactivating_class_reassigns_scheduled_draw(self):
+    def test_deactivating_class_replaces_queued_item(self):
         for other in self.grades[1:]:
             other.delete()
         self.grades = [self.grades[0]]
@@ -331,9 +331,7 @@ class ConfigChangeDrawTests(ConfigFixture):
         class_a, class_b = list(grade.classes.order_by("sort", "id"))
         student = self.make_student("甲", grade, class_a)
         sub = self.make_submission(student, title="A", artist="A")
-        draw.ensure_week(self.season, self.today)
-        rows = draw.ensure_day(self.season, self.today)
-        row = next(item for item in rows if item.grade_id == grade.pk)
+        row, = queue.refill(self.season)
         self.assertEqual(row.klass_id, class_a.pk)
 
         grades = []
@@ -353,7 +351,7 @@ class ConfigChangeDrawTests(ConfigFixture):
         self.assertEqual(resp.status_code, 200)
         row.refresh_from_db()
         sub.refresh_from_db()
-        self.assertNotEqual(row.klass_id, class_a.pk)
+        self.assertEqual(row.status, queue.REPLACED)
         self.assertEqual(sub.status, SongSubmission.STATUS_APPROVED)
 
     def test_renaming_grade_and_class_preserves_student_reference(self):

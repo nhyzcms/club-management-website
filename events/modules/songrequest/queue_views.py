@@ -9,8 +9,7 @@ URL 挂在 ``/events/song/`` 下：
   ``broadcast/queue/<id>/invalid/``、``broadcast/queue/<id>/undo/played/``、
   ``broadcast/queue/<id>/undo/invalid/``
 
-旧的周排期接口（admin/week、broadcast/today …）保留不动，供历史归档与旧客户端
-使用；前端已全部切到本模块。
+旧周排期接口仅供读取历史记录；点歌操作统一由待播队列处理。
 """
 from __future__ import annotations
 

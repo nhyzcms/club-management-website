@@ -83,7 +83,7 @@ class NextWeekExportViewTests(NextWeekBase):
             )
         self.assertEqual(resp.status_code, 400)
 
-    def test_export_ok_and_change_detection(self):
+    def test_historical_export_does_not_write_snapshot(self):
         self.add_songs(3)
         draw.generate_next_week(self.season, today=self.saturday)
         with mock.patch("events.modules.songrequest.views.song_today", return_value=self.saturday):
@@ -92,26 +92,16 @@ class NextWeekExportViewTests(NextWeekBase):
             )
         self.assertEqual(resp.status_code, 200)
         self.assertIn("spreadsheet", resp["Content-Type"])
-        record = SongNextWeekExport.objects.get(season=self.season)
-        self.assertEqual(len(record.fingerprint), 40)
-        self.assertFalse(draw.next_week_export_changed(self.season, today=self.saturday))
+        self.assertFalse(SongNextWeekExport.objects.filter(season=self.season).exists())
 
-        # 改一首歌 → 指纹变化 → 提示重新导出
-        row = SongDraw.objects.filter(
-            week__iso_year=record.iso_year, week__iso_week=record.iso_week,
-        ).exclude(submission=None).first()
-        row.status = SongDraw.STATUS_VACANT
-        row.save(update_fields=["status"])
-        self.assertTrue(draw.next_week_export_changed(self.season, today=self.saturday))
-
-    def test_generate_endpoint(self):
+    def test_generate_endpoint_is_retired(self):
         self.add_songs(2)
         with mock.patch("events.modules.songrequest.draw.song_today", return_value=self.saturday):
             resp = self.client.post(
                 f"/events/song/admin/next-week/generate/?season={self.season.pk}",
             )
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(resp.data["count"], 2)
+        self.assertEqual(resp.status_code, 410)
+        self.assertFalse(SongDraw.objects.filter(week__season=self.season).exists())
 
 
 class NextWeekGenerateTransactionTests(TransactionTestCase):
