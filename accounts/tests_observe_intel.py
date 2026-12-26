@@ -168,3 +168,94 @@ class ObserveBandHookTest(ObserveIntelBase):
         with patch("accounts.observe_intel.schedule") as sched:
             risk_score.note_signal("203.0.113.5/32", "r1_scan")
             sched.assert_not_called()
+
+
+class GeolocateViaIpchaxunTest(TestCase):
+    """安全中心设备 IP 定位改走 ipchaxun（失败回退 ip2region）。"""
+
+    CN_NANJING = {
+        "ip": "114.114.114.114",
+        "type": "datacenter",
+        "subdivision": "江苏",
+        "city": "南京",
+        "country": {"code": "CN", "name": "中国"},
+        "location": {"latitude": 34.7732, "longitude": 113.722, "time_zone": "Asia/Shanghai"},
+    }
+    CN_PUDONG = {
+        "ip": "183.192.1.1",
+        "type": "carrier",
+        "subdivision": "上海",
+        "city": "浦东新区",
+        "country": {"code": "CN", "name": "中国"},
+        "location": {"latitude": 31.2222, "longitude": 121.4581, "time_zone": "Asia/Shanghai"},
+    }
+
+    def setUp(self):
+        cache.clear()
+
+    def test_uses_ipchaxun_and_city_table_coords(self):
+        from accounts.geolocate import geolocate
+
+        set_policy(ipchaxun_api_key="ipk_live_test", observe_intel_daily_limit=50)
+        with patch("accounts.observe_intel.urlopen", return_value=FakeResponse(self.CN_NANJING)) as m:
+            geo = geolocate("114.114.114.114")
+        self.assertEqual(m.call_count, 1)
+        req = m.call_args.args[0]
+        self.assertIn("/api/v1/open/query?ip=114.114.114.114", req.full_url)
+        self.assertEqual(geo["country"], "中国")
+        self.assertEqual(geo["region"], "江苏")
+        self.assertEqual(geo["city"], "南京")
+        # 城市坐标表优先（不采信对不上的 API location）
+        self.assertAlmostEqual(geo["latitude"], 32.0603, places=3)
+        self.assertAlmostEqual(geo["longitude"], 118.7969, places=3)
+        # 同一 IP 第二次直接走缓存
+        with patch("accounts.observe_intel.urlopen") as m2:
+            geo2 = geolocate("114.114.114.114")
+            m2.assert_not_called()
+        self.assertEqual(geo2, geo)
+
+    def test_uses_api_location_when_city_unknown(self):
+        from accounts.geolocate import geolocate
+
+        set_policy(ipchaxun_api_key="ipk_live_test")
+        with patch("accounts.observe_intel.urlopen", return_value=FakeResponse(self.CN_PUDONG)):
+            geo = geolocate("183.192.1.1")
+        self.assertEqual(geo["region"], "上海")
+        self.assertEqual(geo["city"], "浦东新区")
+        self.assertAlmostEqual(geo["latitude"], 31.2222, places=3)
+        self.assertAlmostEqual(geo["longitude"], 121.4581, places=3)
+
+    def test_without_key_uses_ip2region_no_network(self):
+        from accounts.geolocate import geolocate
+
+        set_policy(ipchaxun_api_key="")
+        with patch("accounts.observe_intel.urlopen") as u, patch(
+            "accounts.geolocate._search_ip2region", return_value=("中国", "江苏", "南京")
+        ):
+            geo = geolocate("114.114.114.114")
+            u.assert_not_called()
+        self.assertEqual(geo["city"], "南京")
+        self.assertAlmostEqual(geo["latitude"], 32.0603, places=3)
+
+    def test_api_failure_falls_back_to_ip2region(self):
+        from accounts.geolocate import geolocate
+
+        set_policy(ipchaxun_api_key="ipk_live_test")
+        with patch("accounts.observe_intel.urlopen", side_effect=OSError("boom")), patch(
+            "accounts.geolocate._search_ip2region", return_value=("中国", "广东", "广州")
+        ):
+            geo = geolocate("1.2.3.4")
+        self.assertEqual(geo["city"], "广州")
+        # 失败被记录（退避/失败短缓存），同一 IP 再查不会重复打外网
+        with patch("accounts.observe_intel.urlopen") as u, patch(
+            "accounts.geolocate._search_ip2region", return_value=("中国", "广东", "广州")
+        ):
+            geolocate("1.2.3.4")
+            u.assert_not_called()
+
+    def test_private_ip_returns_empty_without_lookup(self):
+        from accounts.geolocate import geolocate
+
+        with patch("accounts.observe_intel.urlopen") as u:
+            self.assertEqual(geolocate("192.168.1.10"), {"city": "", "region": "", "country": "", "latitude": None, "longitude": None})
+            u.assert_not_called()
