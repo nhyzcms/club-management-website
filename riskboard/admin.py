@@ -28,7 +28,7 @@ class RiskPolicyAdmin(admin.ModelAdmin):
         ),
         (
             "分档处置（均需先启用评分系统）",
-            {"fields": ("risk_challenge_enabled", "risk_throttle_enabled", "risk_score_ban_enabled")},
+            {"fields": ("risk_challenge_enabled", "risk_throttle_enabled", "risk_throttle_rpm", "risk_score_ban_enabled")},
         ),
         (
             "人机校验（8 个入口共用）",

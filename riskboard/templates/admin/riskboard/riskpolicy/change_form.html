@@ -42,7 +42,7 @@ table.rk-tbl tr:last-child td{border-bottom:0}
       <div class="rk-muted">挑战展示 {{ o.challenge.shown|default:"0" }} · 通过 {{ o.challenge.passed|default:"0" }}{% if o.challenge.pass_pct != None %}（{{ o.challenge.pass_pct }}%）{% endif %}</div>
     </div>
     <div class="rk-card">
-      <div class="rk-k">限流 429（80–99 分）</div>
+      <div class="rk-k">限流（80–99 分）</div>
       <div class="rk-v {% if o.throttle_enabled %}rk-on{% else %}rk-off{% endif %}">
         {% if o.throttle_enabled %}生效中{% else %}未启用{% endif %}
       </div>

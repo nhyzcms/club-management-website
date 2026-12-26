@@ -542,7 +542,8 @@ class RiskGuardMiddleware:
 
         # 2026-12-25 新风控：评分档位处置（各档独立开关，默认关）：
         #   challenge（60–79）→ 无 risk_pass 时出 PoW 挑战页（仅导航请求）
-        #   throttle（80–99）→ 429 + Retry-After（登录用户豁免，与封禁一致）
+        #   throttle（80–99）→ 真实限流：每分钟 ≤N 次（RiskPolicy.risk_throttle_rpm），
+        #                       超出 429 + Retry-After 到下一分钟（登录用户/豁免路径不计）
         #   ban（≥100）      → 落 r9_score 封禁台账（RiskBan 阶梯）并拦当前请求（仅匿名）
         if not legacy:
             try:
@@ -567,9 +568,13 @@ class RiskGuardMiddleware:
                         risk_score.throttle_enabled()
                         and not path.startswith(risk.EXEMPT_PREFIXES)
                         and risk._should_score(request)
+                        and not risk_score.throttle_allowed(prefix)
                     ):
                         risk.note_stat("throttled")
-                        return risk_score.throttled_response(request, prefix)
+                        return risk_score.throttled_response(
+                            request, prefix,
+                            retry_after=risk_score.throttle_window_retry_after(),
+                        )
                 elif band == "ban":
                     if risk_score.score_ban_enabled() and risk._should_score(request):
                         risk.create_ban(prefix, "r9_score", evidence={"score": score})

@@ -88,6 +88,7 @@ def collect(days: int = 7) -> dict:
     challenge_on = score_on and bool(getattr(policy, "risk_challenge_enabled", False))
     throttle_on = score_on and bool(getattr(policy, "risk_throttle_enabled", False))
     score_ban_on = score_on and bool(getattr(policy, "risk_score_ban_enabled", False))
+    throttle_rpm = int(getattr(policy, "risk_throttle_rpm", 60) or 60)
 
     bands = [
         {"name": "allow", "range": f"0–{risk_score.BAND_OBSERVE - 1}", "action": "放行", "enabled": True},
@@ -106,7 +107,7 @@ def collect(days: int = 7) -> dict:
         {
             "name": "throttle",
             "range": f"{risk_score.BAND_THROTTLE}–{risk_score.BAND_BAN - 1}",
-            "action": "限流 429 + Retry-After",
+            "action": f"限流：每分钟 ≤{throttle_rpm} 次，超出 429",
             "enabled": throttle_on,
         },
         {
@@ -177,7 +178,7 @@ def collect_scores(query: str = "", limit: int = 300) -> dict:
         {"name": "challenge", "range": f"{risk_score.BAND_CHALLENGE}–{risk_score.BAND_THROTTLE - 1}",
          "action": "PoW 挑战页"},
         {"name": "throttle", "range": f"{risk_score.BAND_THROTTLE}–{risk_score.BAND_BAN - 1}",
-         "action": "限流 429"},
+         "action": f"限流（每分钟 ≤{risk_score.throttle_rpm()} 次，超出 429）"},
         {"name": "ban", "range": f"≥{risk_score.BAND_BAN}", "action": "封禁（r9_score）"},
     ]
     signals_today = _safe(lambda: risk_score.day_signal_counts(), {}) or {}

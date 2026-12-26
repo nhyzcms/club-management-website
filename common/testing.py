@@ -76,6 +76,7 @@ POLICY_MODEL_OF = {
     "risk_score_enabled": RiskPolicy,
     "risk_challenge_enabled": RiskPolicy,
     "risk_throttle_enabled": RiskPolicy,
+    "risk_throttle_rpm": RiskPolicy,
     "risk_score_ban_enabled": RiskPolicy,
     "challenge_mode": RiskPolicy,
     "challenge_difficulty": RiskPolicy,
