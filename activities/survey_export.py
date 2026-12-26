@@ -19,6 +19,7 @@ from collections import Counter
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from django.db.models import Q
 from django.utils import timezone
 
 # ── 题型归类（SurveyJS） ──
@@ -342,12 +343,10 @@ def _stats_csv(sections):
     return buf.getvalue()
 
 
-def _responses_csv(sections):
+def _write_responses_csv(output, sections, *, multi):
     """结果 CSV。sections: [{title, questions, data}]；多份时按问卷分块（块标题行分隔）。"""
-    buf = io.StringIO()
-    buf.write("\ufeff")
-    w = csv.writer(buf)
-    multi = len(sections) > 1
+    output.write("\ufeff")
+    w = csv.writer(output)
     for i, sec in enumerate(sections):
         if multi:
             if i:
@@ -361,6 +360,11 @@ def _responses_csv(sections):
                 + [_answer_display(q, answers.get(q["name"])) for q in sec["questions"]]
             )
             w.writerow([_csv_cell(c) for c in row])
+
+
+def _responses_csv(sections):
+    buf = io.StringIO()
+    _write_responses_csv(buf, sections, multi=len(sections) > 1)
     return buf.getvalue()
 
 
@@ -787,10 +791,14 @@ def _stats_pdf(sections):
 # ── 顶层：供 admin 调用 ──
 
 def _label(row):
-    if row.user_id:
-        return row.user.username
-    if row.device_id:
-        return f"访客·{row.device_id[:8]}"
+    return _response_label(row.user.username if row.user_id else None, row.device_id)
+
+
+def _response_label(username, device_id):
+    if username is not None:
+        return username
+    if device_id:
+        return f"访客·{device_id[:8]}"
     return "访客"
 
 
@@ -810,7 +818,9 @@ def export_stats(questionnaires, fmt):
     sections = []
     for q in qs:
         schema = q.schema or {}
-        answers_list = [r.answers or {} for r in q.responses.all()]
+        answers_list = [
+            answers or {} for answers in q.responses.values_list("answers", flat=True).iterator()
+        ]
         sections.append({
             "title": schema.get("title") or f"#{q.pk}",
             "count": len(answers_list),
@@ -823,12 +833,52 @@ def export_stats(questionnaires, fmt):
     raise ValueError(f"unsupported format: {fmt}")
 
 
+_RESPONSE_BATCH_SIZE = 1000
+
+
+def _response_csv_rows(questionnaire):
+    # Production disables server-side cursors behind PgBouncer. LIMIT keeps
+    # each database result bounded even when the driver buffers all its rows.
+    rows = questionnaire.responses.order_by("-submitted_at", "-pk").values_list(
+        "pk", "submitted_at", "user__username", "device_id", "answers",
+    )
+    page = rows
+    while batch := list(page[:_RESPONSE_BATCH_SIZE]):
+        for _, submitted_at, username, device_id, answers in batch:
+            yield (_response_label(username, device_id), submitted_at, answers)
+        if len(batch) < _RESPONSE_BATCH_SIZE:
+            break
+        last_pk, last_submitted_at, *_ = batch[-1]
+        page = rows.filter(
+            Q(submitted_at__lt=last_submitted_at)
+            | Q(submitted_at=last_submitted_at, pk__lt=last_pk)
+        )
+
+
+def write_responses_csv(questionnaires, output):
+    """将全部作答 CSV 逐批写入文本文件，返回下载文件名。"""
+    sections = (
+        {
+            "title": (q.schema or {}).get("title") or f"#{q.pk}",
+            "questions": extract_questions(q.schema or {}),
+            "data": _response_csv_rows(q),
+        }
+        for q in questionnaires
+    )
+    _write_responses_csv(output, sections, multi=len(questionnaires) > 1)
+    return _batch_name("responses", questionnaires, "csv")
+
+
 def export_responses(questionnaires, fmt):
     """导出全部作答（1..N 份问卷聚合为单个文件）。
 
     questionnaires: 可迭代的 Questionnaire；返回 (data: bytes, content_type, filename)。
     """
     qs = list(questionnaires)
+    if fmt == "csv":
+        output = io.StringIO()
+        filename = write_responses_csv(qs, output)
+        return output.getvalue().encode("utf-8"), "text/csv; charset=utf-8", filename
     sections = []
     for q in qs:
         schema = q.schema or {}
@@ -838,8 +888,6 @@ def export_responses(questionnaires, fmt):
             "questions": extract_questions(schema),
             "data": [(_label(r), r.submitted_at, r.answers or {}) for r in rows],
         })
-    if fmt == "csv":
-        return _responses_csv(sections).encode("utf-8"), "text/csv; charset=utf-8", _batch_name("responses", qs, "csv")
     if fmt == "pdf":
         return _responses_pdf(sections), "application/pdf", _batch_name("responses", qs, "pdf")
     raise ValueError(f"unsupported format: {fmt}")
