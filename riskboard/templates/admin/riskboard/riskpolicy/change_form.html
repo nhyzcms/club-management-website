@@ -24,6 +24,7 @@ table.rk-tbl tr:last-child td{border-bottom:0}
 
 {% block content %}
 <div class="rk-overview">
+  <p style="margin:0 0 10px"><a class="button" href="{% url 'admin:riskboard_riskstatus_changelist' %}">查看评分状态（IP → 分数）→</a></p>
   {% with o=risk_overview %}
   <div class="rk-cards">
     <div class="rk-card">
@@ -53,6 +54,14 @@ table.rk-tbl tr:last-child td{border-bottom:0}
         {% if o.score_ban_enabled %}生效中{% else %}未启用{% endif %}
       </div>
       <div class="rk-muted">当前生效封禁 {{ o.active_bans }} 条</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">观察期情报（ipchaxun）</div>
+      <div class="rk-v {% if o.intel.enabled %}rk-on{% else %}rk-off{% endif %}">
+        {% if o.intel.enabled %}已开启{% else %}未启用{% endif %}
+      </div>
+      <div class="rk-muted">今日 {{ o.intel.calls_today|default:"0" }}/{{ o.intel.limit|default:"200" }} 次{% if o.intel.cooling %} · 退避中{% endif %}</div>
+      {% if o.intel.last_error %}<div class="rk-muted">最近错误：HTTP {{ o.intel.last_error.status|default:"?" }} @ {{ o.intel.last_error.at }}</div>{% endif %}
     </div>
   </div>
 

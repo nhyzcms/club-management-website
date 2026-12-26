@@ -22,6 +22,9 @@ _BASE_METRICS = (
     ("challenge_shown", "挑战页"),
     ("challenge_pass", "挑战通过"),
     ("throttled", "限流 429"),
+    ("intel_query", "观察情报查询"),
+    ("intel_hit", "观察情报命中"),
+    ("intel_fail", "观察情报失败"),
     ("write_burst", "写突发"),
 )
 
@@ -126,9 +129,14 @@ def collect(days: int = 7) -> dict:
     except Exception:  # pragma: no cover
         pass
 
+    from accounts import observe_intel
+
+    intel_status = _safe(observe_intel.status, {}) or {}
+
     return {
         "days": days,
         "today": today_str,
+        "intel": intel_status,
         "score_enabled": score_on,
         "challenge_enabled": challenge_on,
         "throttle_enabled": throttle_on,
@@ -146,4 +154,44 @@ def collect(days: int = 7) -> dict:
         "active_bans": active_bans,
         "recent_bans": recent_bans,
         "ban_url": _safe(lambda: reverse("admin:accounts_riskban_changelist"), ""),
+    }
+
+def collect_scores(query: str = "", limit: int = 300) -> dict:
+    """后台「评分状态」页：当前小时桶里每个 IP 前缀 → 分数 / 档位 / 信号。"""
+    from accounts import observe_intel, risk_score
+
+    rows = _safe(lambda: risk_score.active_scores(), []) or []
+    total = len(rows)
+    q = (query or "").strip().lower()
+    if q:
+        rows = [r for r in rows if q in r["prefix"].lower()]
+    matched = len(rows)
+    shown = rows[: max(1, int(limit))] if limit else rows
+    for row in shown:
+        row["intel"] = _safe(lambda p=row["prefix"]: observe_intel.get_intel(p), None)
+
+    thresholds = [
+        {"name": "allow", "range": f"0–{risk_score.BAND_OBSERVE - 1}", "action": "放行"},
+        {"name": "observe", "range": f"{risk_score.BAND_OBSERVE}–{risk_score.BAND_CHALLENGE - 1}",
+         "action": "观察（记分）"},
+        {"name": "challenge", "range": f"{risk_score.BAND_CHALLENGE}–{risk_score.BAND_THROTTLE - 1}",
+         "action": "PoW 挑战页"},
+        {"name": "throttle", "range": f"{risk_score.BAND_THROTTLE}–{risk_score.BAND_BAN - 1}",
+         "action": "限流 429"},
+        {"name": "ban", "range": f"≥{risk_score.BAND_BAN}", "action": "封禁（r9_score）"},
+    ]
+    signals_today = _safe(lambda: risk_score.day_signal_counts(), {}) or {}
+    return {
+        "bucket": _safe(lambda: risk_score._bucket(), 0),
+        "seconds_left": _safe(lambda: risk_score.retry_after_seconds(), 0),
+        "score_enabled": _safe(lambda: risk_score.enabled(), False),
+        "rows": shown,
+        "total": total,
+        "matched": matched,
+        "query": (query or "").strip(),
+        "limit": limit,
+        "truncated": matched > len(shown),
+        "thresholds": thresholds,
+        "signals_today": list(signals_today.items()),
+        "hist": _safe(lambda: risk_score.histogram(), {}) or {},
     }

@@ -1,6 +1,11 @@
+from io import TextIOWrapper
+from tempfile import SpooledTemporaryFile
+
+from asgiref.sync import sync_to_async
 from django.contrib import admin, messages
+from django.core.handlers.asgi import ASGIRequest
 from django.db import models
-from django.http import HttpResponse
+from django.http import FileResponse, HttpResponse
 from django.urls import reverse
 from django.utils.html import format_html
 
@@ -12,6 +17,31 @@ from .models import (
     Activity, Ballot, BallotSelection, Questionnaire, QuestionnaireResponse,
     Submission, VoteOption,
 )
+
+
+async def _file_chunks(file):
+    read = sync_to_async(file.read, thread_sensitive=False)
+    while chunk := await read(64 * 1024):
+        yield chunk
+
+
+def _responses_csv_download(request, questionnaires):
+    file = SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")
+    try:
+        output = TextIOWrapper(file, encoding="utf-8", newline="")
+        try:
+            filename = survey_export.write_responses_csv(questionnaires, output)
+        finally:
+            output.detach()
+        file.seek(0)
+        response = FileResponse(file, as_attachment=True, filename=filename, content_type="text/csv; charset=utf-8")
+        if isinstance(request, ASGIRequest):
+            # Django would collect all sync chunks into a list before sending under ASGI.
+            response.streaming_content = _file_chunks(file)
+        return response
+    except Exception:
+        file.close()
+        raise
 
 
 @admin.register(Activity)
@@ -137,6 +167,8 @@ class QuestionnaireAdmin(SurveyJSAdminMixin, admin.ModelAdmin):
         questionnaires = list(queryset.order_by("pk"))
         if not questionnaires:
             return None
+        if kind == "responses" and fmt == "csv":
+            return _responses_csv_download(request, questionnaires)
         data, content_type, filename = (
             survey_export.export_stats(questionnaires, fmt)
             if kind == "stats"

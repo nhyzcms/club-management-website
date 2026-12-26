@@ -1,0 +1,175 @@
+{% extends "admin/base_site.html" %}
+{% load i18n %}
+
+{% block extrastyle %}{{ block.super }}
+<style>
+.rk-status .rk-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin:0 0 14px}
+.rk-status .rk-card{border:1px solid var(--hairline-color,#d9d9d9);border-radius:8px;padding:10px 14px;background:var(--body-bg,#fff)}
+.rk-status .rk-card .rk-k{font-size:12px;color:var(--body-quiet-color,#666);margin-bottom:4px}
+.rk-status .rk-card .rk-v{font-size:17px;font-weight:600}
+.rk-status .rk-on{color:#1a7f37}
+.rk-status .rk-off{color:#9a6700}
+.rk-status .rk-banner{border:1px solid var(--hairline-color,#d9d9d9);border-left:4px solid #9a6700;border-radius:6px;padding:8px 12px;margin:0 0 14px;font-size:13px;background:var(--body-bg,#fff)}
+.rk-status .rk-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
+.rk-status .rk-toolbar input[type=search]{min-width:220px;padding:5px 8px}
+.rk-status .rk-muted{color:var(--body-quiet-color,#888);font-size:12px}
+table.rk-tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+table.rk-tbl th,table.rk-tbl td{padding:5px 7px;border-bottom:1px solid var(--hairline-color,#eee);text-align:left;vertical-align:top}
+table.rk-tbl tr:last-child td{border-bottom:0}
+.rk-band{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11.5px;font-weight:600}
+.rk-band-allow{background:#eef0f2;color:#4b5563}
+.rk-band-observe{background:#e7f0fb;color:#1d4f91}
+.rk-band-challenge{background:#fff4d6;color:#8a5a00}
+.rk-band-throttle{background:#ffe8d1;color:#9a4a00}
+.rk-band-ban{background:#fde2e1;color:#a3201b}
+.rk-prefix{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+.rk-chip{display:inline-block;background:#eef0f2;border-radius:4px;padding:0 5px;margin:0 3px 2px 0;font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.rk-cat{display:inline-block;margin:0 8px 2px 0;white-space:nowrap}
+</style>
+{% endblock %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">首页</a>
+  › <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+  › 评分状态
+</div>
+{% endblock %}
+
+{% block content %}
+<div id="content-main" class="rk-status">
+  {% with s=scores %}
+  <div class="rk-cards">
+    <div class="rk-card">
+      <div class="rk-k">评分系统</div>
+      <div class="rk-v {% if s.score_enabled %}rk-on{% else %}rk-off{% endif %}">
+        {% if s.score_enabled %}已开启{% else %}已关闭{% endif %}
+      </div>
+      <div class="rk-muted"><a href="{{ policy_change_url }}">去「风控开关」修改 →</a></div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">当前小时桶</div>
+      <div class="rk-v">{{ s.bucket }}</div>
+      <div class="rk-muted">{{ s.seconds_left }} 秒后换桶（分数随之自然清零）</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">当前有分的前缀</div>
+      <div class="rk-v">{{ s.total }}</div>
+      <div class="rk-muted">1 小时桶内记过分（缓存里有过期的已不算）</div>
+    </div>
+  </div>
+
+  {% if not s.score_enabled %}
+  <div class="rk-banner">
+    评分系统当前处于关闭状态：信号不再计分。下表若有数据，只是本小时桶里此前已记分的存量。
+  </div>
+  {% endif %}
+
+  <div class="rk-toolbar">
+    <form method="get" action="">
+      <input type="search" name="q" value="{{ s.query }}" placeholder="按 IP 前缀过滤，如 1.2.3.4 或 2001:db8">
+      <button type="submit" class="button">筛选</button>
+      {% if s.query %}<a href="{% url 'admin:riskboard_riskstatus_changelist' %}">清空</a>{% endif %}
+    </form>
+    {% if s.query %}
+    <span class="rk-muted">匹配 {{ s.matched }} / 共 {{ s.total }} 个前缀</span>
+    {% endif %}
+    {% if s.truncated %}
+    <span class="rk-muted">仅显示前 {{ s.limit }} 条（按分数降序）</span>
+    {% endif %}
+  </div>
+
+  {% if s.rows %}
+  <table class="rk-tbl">
+    <thead>
+      <tr>
+        <th>IP 前缀</th>
+        <th>分数</th>
+        <th>档位</th>
+        <th>命中信号（本桶）</th>
+        <th>分类计分明细（最高 + 其余×0.5）</th>
+        <th>观察情报（ipchaxun）</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in s.rows %}
+      <tr>
+        <td><span class="rk-prefix">{{ r.prefix }}</span></td>
+        <td><b>{{ r.score }}</b></td>
+        <td><span class="rk-band rk-band-{{ r.band }}">{{ r.band }}</span></td>
+        <td>
+          {% for sig in r.signals %}<span class="rk-chip">{{ sig }}</span>{% empty %}<span class="rk-muted">—</span>{% endfor %}
+        </td>
+        <td>
+          {% for c in r.categories %}
+          <span class="rk-cat"><code>{{ c.cat }}</code> {{ c.max }}/{{ c.sum }} → +{{ c.points }}</span>
+          {% endfor %}
+        </td>
+        <td>
+          {% if r.intel %}
+          <div>
+            <span class="rk-chip">{{ r.intel.type|default:"?" }}</span>
+            {{ r.intel.country.name|default:"?" }} · AS{{ r.intel.asn.number|default:"?" }} {{ r.intel.asn.info|default:r.intel.asn.name }}
+          </div>
+          <div class="rk-muted">
+            proxy_score {{ r.intel.proxy_score|default_if_none:"—" }} ·
+            hosting {% if r.intel.is_hosting %}是{% elif r.intel.is_hosting == False %}否{% else %}—{% endif %} ·
+            威胁 {{ r.intel.threat.level|default:"—" }}{% if r.intel.threat.listed %}（listed）{% endif %}
+          </div>
+          {% for f in r.intel.risk_factors %}<span class="rk-chip">{{ f }}</span>{% endfor %}
+          {% else %}
+          <span class="rk-muted">—</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="rk-muted">
+    {% if s.query %}没有匹配「{{ s.query }}」的前缀。{% else %}当前小时桶里还没有任何 IP 前缀被记分。{% endif %}
+  </p>
+  {% endif %}
+
+  <h2 style="margin-top:22px">分档阈值</h2>
+  <table class="rk-tbl">
+    <tr><th>档位</th><th>分数区间</th><th>动作</th></tr>
+    {% for t in s.thresholds %}
+    <tr>
+      <td><span class="rk-band rk-band-{{ t.name }}">{{ t.name }}</span></td>
+      <td>{{ t.range }}</td>
+      <td>{{ t.action }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p class="rk-muted">
+    计分规则：按 IP 前缀（IPv4 /32、IPv6 /64）在 1 小时桶内累积；同类别信号只取最高分，其余 ×0.5；
+    总分截断 0–100；同一信号同一前缀每小时只记一次。是否真的拦截由「风控开关」里的分档开关决定。
+  </p>
+
+  <h2 style="margin-top:22px">今日信号计数</h2>
+  {% if s.signals_today %}
+  <table class="rk-tbl">
+    <tr><th>信号</th><th>今日次数</th></tr>
+    {% for name, n in s.signals_today %}
+    <tr><td><span class="rk-chip">{{ name }}</span></td><td>{{ n }}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="rk-muted">今天还没有信号记录。</p>
+  {% endif %}
+
+  <h2 style="margin-top:22px">今日分数直方图</h2>
+  {% if s.hist %}
+  <table class="rk-tbl">
+    <tr><th>分数段</th><th>次数</th></tr>
+    {% for lower, n in s.hist.items %}
+    <tr><td>{{ lower }}–{{ lower|add:9 }}</td><td>{{ n }}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="rk-muted">今天还没有分数直方图记录。</p>
+  {% endif %}
+  {% endwith %}
+</div>
+{% endblock %}

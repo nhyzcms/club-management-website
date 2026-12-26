@@ -9,6 +9,7 @@ from .views import (
     MuteViewSet,
     NotificationPreferencesView,
     NotificationViewSet,
+    UnreadSummaryView,
 )
 
 router = DefaultRouter()
@@ -20,6 +21,7 @@ router.register(r"mutes", MuteViewSet, basename="mute")
 router.register(r"banners", BannerViewSet, basename="banner")
 
 urlpatterns = [
+    path("unread-summary/", UnreadSummaryView.as_view(), name="unread-summary"),
     path(
         "notification-preferences/",
         NotificationPreferencesView.as_view(),

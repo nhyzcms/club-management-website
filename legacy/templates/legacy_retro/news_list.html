@@ -7,9 +7,9 @@
 <hr size="1" noshade>
 <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
 <td width="72%" valign="top">
-  {% if feature %}
+  {% if feature %}{% comment %}铺满内层表格会让 Netscape 4 扩宽图片列，外层卡片负责铺满。{% endcomment %}
   <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
-  <table width="100%" cellpadding="10" cellspacing="0" border="0"><tr>
+  <table cellpadding="10" cellspacing="0" border="0"><tr>
   <td width="330" valign="top">
     {% if feature.feature_crop %}<a href="{% url 'legacy_retro:news_detail' feature.id %}"><img src="{{ feature.feature_crop }}" alt="{{ feature.title }}" width="330" height="165" border="0"></a>
     {% elif feature.thumb_fallback %}<a href="{% url 'legacy_retro:news_detail' feature.id %}"><img src="{{ feature.thumb_fallback }}" alt="{{ feature.title }}" width="330" height="165" border="0"></a>
@@ -28,7 +28,7 @@
   {% if keyword %}<p class="small">关键词「{{ keyword }}」的结果；<a href="{% url 'legacy_retro:news_list' %}">清除筛选</a></p>{% endif %}
   {% for item in items %}
   <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
-  <table width="100%" cellpadding="10" cellspacing="0" border="0"><tr>
+  <table cellpadding="10" cellspacing="0" border="0"><tr>
   <td width="150" valign="top">
     {% if item.thumb_crop %}<a href="{% url 'legacy_retro:news_detail' item.id %}"><img src="{{ item.thumb_crop }}" alt="{{ item.title }}" width="150" height="95" border="0"></a>
     {% elif item.thumb_fallback %}<a href="{% url 'legacy_retro:news_detail' item.id %}"><img src="{{ item.thumb_fallback }}" alt="{{ item.title }}" width="150" height="95" border="0"></a>

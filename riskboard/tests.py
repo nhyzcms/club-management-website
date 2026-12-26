@@ -119,6 +119,7 @@ class AdminPageTest(TestCase):
             "risk_challenge_enabled": "on",
             "challenge_mode": "pow",
             "challenge_difficulty": "12",
+            "observe_intel_daily_limit": "200",
         })
         self.assertEqual(resp.status_code, 302)
         row = RiskPolicy.objects.get(pk=1)
@@ -131,3 +132,126 @@ class AdminPageTest(TestCase):
         self.assertTrue(policy.risk_score_enabled)
         self.assertFalse(policy.risk_score_ban_enabled)
         self.assertEqual(policy.challenge_mode, "pow")
+
+
+class ActiveScoresTest(TestCase):
+    def setUp(self):
+        cache.clear()
+        set_policy(risk_score_enabled=True)
+
+    def test_lists_prefixes_sorted_with_categories_and_signals(self):
+        p1 = "203.0.113.5/32"
+        p2 = "198.51.100.7/32"
+        risk_score.note_signal(p1, "r1_scan")  # probe 50
+        risk_score.note_signal(p2, "new_token_burst")  # token 20
+        risk_score.note_signal(p2, "ip_hop")  # token 30 → 30 + 0.5*(50-30) = 40
+        rows = risk_score.active_scores()
+        self.assertEqual([r["prefix"] for r in rows], [p1, p2])
+        self.assertEqual(rows[0]["score"], 50)
+        self.assertEqual(rows[0]["band"], "observe")
+        self.assertIn("r1_scan", rows[0]["signals"])
+        self.assertEqual(rows[1]["score"], 40)
+        self.assertEqual(rows[1]["band"], "observe")
+        self.assertEqual({c["cat"] for c in rows[1]["categories"]}, {"token"})
+        self.assertEqual(sorted(rows[1]["signals"]), ["ip_hop", "new_token_burst"])
+
+    def test_ipv6_prefix_survives_key_parsing(self):
+        p6 = "2001:db8:abcd::/64"
+        risk_score.note_signal(p6, "r1_scan")
+        rows = risk_score.active_scores()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["prefix"], p6)
+        self.assertEqual(rows[0]["score"], 50)
+
+    def test_no_scores_when_disabled_or_empty(self):
+        set_policy(risk_score_enabled=False)
+        self.assertEqual(risk_score.note_signal("203.0.113.9/32", "r1_scan"), 0)
+        self.assertEqual(risk_score.active_scores(), [])
+
+    def test_day_signal_counts(self):
+        risk_score.note_signal("203.0.113.5/32", "r1_scan")
+        risk_score.note_signal("203.0.113.6/32", "r1_scan")
+        risk_score.note_signal("203.0.113.7/32", "write_burst")
+        self.assertEqual(
+            risk_score.day_signal_counts(), {"r1_scan": 2, "write_burst": 1},
+        )
+
+
+class ScoreStatusAdminTest(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.admin = User.objects.create_superuser(
+            username="score-admin", password="pw-test-123", email="a@example.com",
+        )
+        self.client = Client()
+        self.client.force_login(self.admin)
+
+    def test_page_renders_scores_and_filters(self):
+        set_policy(risk_score_enabled=True)
+        risk_score.note_signal("203.0.113.5/32", "r1_scan")
+        resp = self.client.get("/admin/riskboard/riskstatus/")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertIn("评分状态", body)
+        self.assertIn("203.0.113.5/32", body)
+        self.assertIn("r1_scan", body)
+        self.assertIn("probe", body)
+
+        resp = self.client.get("/admin/riskboard/riskstatus/?q=198.51")
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn("203.0.113.5/32", resp.content.decode())
+        self.assertIn("没有匹配", resp.content.decode())
+
+    def test_page_empty_state_and_disabled_banner(self):
+        resp = self.client.get("/admin/riskboard/riskstatus/")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertIn("没有任何 IP 前缀被记分", body)
+        self.assertIn("评分系统当前处于关闭状态", body)
+
+    def test_policy_page_links_to_score_status(self):
+        resp = self.client.get("/admin/riskboard/riskpolicy/1/change/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("/admin/riskboard/riskstatus/", resp.content.decode())
+
+
+class ObserveIntelAdminTest(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.admin = User.objects.create_superuser(
+            username="intel-admin", password="pw-test-123", email="intel@example.com",
+        )
+        self.client = Client()
+        self.client.force_login(self.admin)
+
+    def test_score_page_shows_intel(self):
+        from accounts import observe_intel
+
+        set_policy(risk_score_enabled=True, observe_intel_enabled=True)
+        prefix = "203.0.113.5/32"
+        risk_score.note_signal(prefix, "r1_scan")
+        cache.set(observe_intel.intel_key(prefix), {
+            "ip": "203.0.113.5", "type": "datacenter", "type_reason": "hosting ASN",
+            "proxy_score": 50, "is_hosting": True,
+            "asn": {"number": 64500, "name": "EXAMPLE-AS", "info": "示例云"},
+            "country": {"code": "US", "name": "美国"},
+            "threat": {"listed": False, "score": 0, "level": "low"},
+            "risk_factors": ["hosting"],
+            "fetched_at": "2026-12-27T04:00:00+08:00",
+        }, 3600)
+        resp = self.client.get("/admin/riskboard/riskstatus/")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertIn("观察情报", body)
+        self.assertIn("datacenter", body)
+        self.assertIn("示例云", body)
+        self.assertIn("proxy_score 50", body)
+
+    def test_policy_page_has_intel_fields(self):
+        resp = self.client.get("/admin/riskboard/riskpolicy/1/change/")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertIn("observe_intel_enabled", body)
+        self.assertIn("ipchaxun_api_key", body)
+        self.assertIn("observe_intel_daily_limit", body)
+        self.assertIn("观察期情报", body)

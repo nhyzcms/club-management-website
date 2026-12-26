@@ -165,4 +165,5 @@ export const api = {
     request(`/users/${id}/content/?type=${type}&page=${page}`),
 
   inbox: () => request("/inbox/"),
+  inboxCount: (signal: AbortSignal) => request<{ count: number }>("/inbox/count/", { signal }),
 };

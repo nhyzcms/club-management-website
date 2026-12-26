@@ -1,5 +1,7 @@
 from datetime import timedelta
+from dataclasses import replace
 import json
+from unittest.mock import patch
 
 from django.contrib.auth.models import Permission, User
 from django.test import Client, TestCase
@@ -7,7 +9,8 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from accounts.test_helpers import grant_verification
-from messaging.models import Banner, Conversation, Message, MessageReadStatus, NotificationSubscription
+from common.policy import get_policy
+from messaging.models import Banner, Conversation, Message, MessageReadStatus, Notification, NotificationSubscription
 from messaging.services import mute_user, post_comment, thread_for
 from news.models import News
 from reviews.test_helpers import approve_news
@@ -70,6 +73,49 @@ class UnreadCountTest(TestCase):
         other.participants.set([self.bob, carol])
         Message.objects.create(conversation=other, sender=carol, content="与 alice 无关")
         self.assertEqual(self._total(), 0)
+
+
+class UnreadSummaryTest(TestCase):
+    URL = "/messaging/unread-summary/"
+
+    def setUp(self):
+        self.member = User.objects.create_user(username="member")
+        other = User.objects.create_user(username="other")
+        conversation = Conversation.objects.create()
+        conversation.participants.set([self.member, other])
+        Message.objects.create(conversation=conversation, sender=other, content="未读")
+        for recipient in (self.member, other):
+            Notification.objects.create(recipient=recipient, category="comment", event="new")
+
+    def test_guest_payload_is_not_cacheable(self):
+        response = self.client.get(self.URL)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"signedIn": False, "dm": 0, "notif": 0})
+        self.assertIn("no-store", response["Cache-Control"])
+
+    def test_verified_member_counts_match_existing_endpoints(self):
+        grant_verification(self.member)
+        self.client.force_login(self.member)
+        dm = self.client.get("/messaging/conversations/unread_count/").json()["total"]
+        notif = self.client.get("/messaging/notifications/unread_count/").json()["total"]
+        self.assertEqual((dm, notif), (1, 1))
+        self.assertEqual(self.client.get(self.URL).json(), {"signedIn": True, "dm": dm, "notif": notif})
+        self.client.post("/messaging/notifications/mark_read/")
+        self.assertEqual(self.client.get(self.URL).json(), {"signedIn": True, "dm": 1, "notif": 0})
+
+    def test_unverified_member_only_sees_notifications(self):
+        self.client.force_login(self.member)
+        self.assertEqual(self.client.get(self.URL).json(), {"signedIn": True, "dm": 0, "notif": 1})
+
+    def test_disabled_dms_skip_message_count(self):
+        grant_verification(self.member)
+        self.client.force_login(self.member)
+        with (
+            patch("messaging.views.get_policy", return_value=replace(get_policy(), dms_enabled=False)),
+            patch("messaging.views.unread_message_count") as count,
+        ):
+            self.assertEqual(self.client.get(self.URL).json(), {"signedIn": True, "dm": 0, "notif": 1})
+        count.assert_not_called()
 
 
 class MessageThreadPaginationTest(TestCase):

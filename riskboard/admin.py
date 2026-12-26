@@ -1,10 +1,12 @@
 """风控系统后台（2026-12-25 新风控）：总览 + 开关配置（单例）。"""
 from django.contrib import admin
+from django.core.exceptions import PermissionDenied
 from django.http import HttpResponseRedirect
+from django.template.response import TemplateResponse
 from django.urls import reverse
 
 from . import overview
-from .models import RiskPolicy
+from .models import RiskPolicy, RiskStatus
 
 
 @admin.register(RiskPolicy)
@@ -32,6 +34,10 @@ class RiskPolicyAdmin(admin.ModelAdmin):
             "人机校验（8 个入口共用）",
             {"fields": ("challenge_mode", "challenge_difficulty")},
         ),
+        (
+            "观察期情报（ipchaxun.com.cn）",
+            {"fields": ("observe_intel_enabled", "ipchaxun_api_key", "observe_intel_daily_limit")},
+        ),
     )
 
     def has_add_permission(self, request):
@@ -58,3 +64,32 @@ class RiskPolicyAdmin(admin.ModelAdmin):
         extra_context = dict(extra_context or {})
         extra_context["risk_overview"] = overview.collect()
         return super().change_view(request, object_id, form_url, extra_context)
+
+
+@admin.register(RiskStatus)
+class RiskStatusAdmin(admin.ModelAdmin):
+    """「评分状态」页：只读展示当前小时桶里每个 IP 前缀的分数、档位、命中信号。"""
+
+    change_list_template = "admin/riskboard/riskstatus/change_list.html"
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def changelist_view(self, request, extra_context=None):
+        if not self.has_view_or_change_permission(request):
+            raise PermissionDenied
+        query = request.GET.get("q", "")
+        context = {
+            **self.admin_site.each_context(request),
+            "title": "风控系统 · 评分状态",
+            "opts": self.model._meta,
+            "scores": overview.collect_scores(query=query),
+            "policy_change_url": reverse("admin:riskboard_riskpolicy_changelist"),
+        }
+        return TemplateResponse(request, self.change_list_template, context)

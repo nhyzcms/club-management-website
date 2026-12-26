@@ -83,3 +83,14 @@ class InboxView(APIView):
             "previous": None,
             "results": results,
         })
+
+
+class InboxCountView(APIView):
+    """导航待办角标：沿用收件箱的筛选规则，直接在数据库计数。"""
+
+    permission_classes = [IsVerified]
+
+    def get(self, request):
+        activity_count = activity_debts_for(request.user).count()
+        task_count = task_debts_for(request.user).order_by().values("pk").count()
+        return Response({"count": activity_count + task_count})

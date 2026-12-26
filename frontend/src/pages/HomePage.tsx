@@ -1,6 +1,5 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
-import { api } from "../api/client";
 import { newsApi } from "../api/news";
 import { aboutApi, type ClubOverview } from "../api/about";
 import AppShell from "../components/AppShell";
@@ -31,18 +30,23 @@ export default function HomePage() {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({ founded: "", advisor: "", intro: "" });
   const navigate = useNavigate();
-  const { openLogin, authNonce } = useLoginModal();
+  const { openLogin, loadSession } = useLoginModal();
 
   useEffect(() => {
     document.title = "南汇一中 · 传媒社";
-    api.me()
-      .then((data) => setUser({
-        id: data.user.id,
-        username: data.user.username,
-        can_edit_about: data.user.permissions?.can_edit_about,
-      }))
-      .catch(() => setUser(null));
-  }, [authNonce]);
+    let active = true;
+    loadSession()
+      .then((data) => {
+        if (!active) return;
+        setUser({
+          id: data.user.id,
+          username: data.user.username,
+          can_edit_about: data.user.permissions?.can_edit_about,
+        });
+      })
+      .catch(() => { if (active) setUser(null); });
+    return () => { active = false; };
+  }, [loadSession]);
 
   useEffect(() => {
     newsApi.overview()

@@ -3,9 +3,9 @@
 **精度声明**：城市级。移动网络常落到运营商出口城市（可能显示成省会），IPv6 精度更差；
 不提供街道级位置。页面需标注「根据 IP 推算，仅供参考」。
 
-**当前状态（P0）**：接口与城市坐标表已固化；ip2region 离线库（xdb）的接入留待下一步——
-库里没有 xdb 文件时 ``geolocate()`` 返回空值，登录事件仍记录 IP 原文，不影响其它功能。
-接入时只需实现 ``_search_ip2region``，上层不用改。
+**数据源（2026-12-27 起）**：优先用 ipchaxun.com.cn（后台配了 API Key 时生效，
+比 ip2region 准）；查询失败/未配 Key 时回退到本地 ip2region 离线库（xdb 缺失则空值）。
+地理结果按 IP 缓存 7 天，失败短缓存 10 分钟；任何失败都不影响登录流程。
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import ipaddress
 import os
 
 from django.conf import settings
+from django.core.cache import cache
 
 _EMPTY = {"city": "", "region": "", "country": "", "latitude": None, "longitude": None}
 
@@ -21,6 +22,11 @@ _REGION_SUFFIXES = ("维吾尔自治区", "壮族自治区", "回族自治区", 
 _CITY_SUFFIXES = ("自治州", "地区", "盟", "市")
 
 _searcher = None
+
+#: 定位结果按 IP 缓存 7 天；失败短缓存 10 分钟（避免每次登录都打外网）。
+_GEO_TTL = 7 * 24 * 3600
+_GEO_MISS_TTL = 600
+_GEO_TIMEOUT = 2.5
 
 # 常用城市 → 城市中心点（纬度, 经度）。IP 定位只到城市，打点用中心点即可。
 # 只收录常用城市；未收录的城市仍显示文字，只是没有坐标（地图不画点）。
@@ -141,21 +147,79 @@ def _search_ip2region(ip: str) -> tuple[str, str, str] | None:
     return country, province, city
 
 
-def geolocate(ip: str | None) -> dict:
-    """IP → {city, region, country, latitude, longitude}；无法定位时返回空值。"""
-    result = dict(_EMPTY)
-    if not ip or _is_private(ip):
-        return result
-
-    found = _search_ip2region(ip)
-    if not found:
-        return result
-
-    country, region, city = found
-    result["country"] = country or ""
-    result["region"] = region or ""
-    result["city"] = city or ""
-    coords = _CITY_COORDS.get((region, city)) or _CITY_COORDS.get((city, city))
+def _pack(country: str, region: str, city: str, location: dict | None = None) -> dict:
+    result = {
+        "city": city or "",
+        "region": region or "",
+        "country": country or "",
+        "latitude": None,
+        "longitude": None,
+    }
+    coords = _CITY_COORDS.get((result["region"], result["city"])) or _CITY_COORDS.get(
+        (result["city"], result["city"])
+    )
     if coords:
         result["latitude"], result["longitude"] = coords
+    elif isinstance(location, dict):
+        lat, lng = location.get("latitude"), location.get("longitude")
+        if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
+            result["latitude"], result["longitude"] = float(lat), float(lng)
     return result
+
+
+def _lookup_ipchaxun(ip: str) -> dict | None:
+    """ipchaxun 在线查询（仅当后台配了 API Key 时有效；失败返回 None）。"""
+    try:
+        from accounts import observe_intel
+
+        intel = observe_intel.lookup_intel(ip, timeout=_GEO_TIMEOUT)
+    except Exception:
+        return None
+    if not intel:
+        return None
+    country = str((intel.get("country") or {}).get("name") or "").strip()
+    region = _strip(str(intel.get("subdivision") or "").strip(), _REGION_SUFFIXES)
+    city = _strip(str(intel.get("city") or "").strip(), _CITY_SUFFIXES)
+    if not (country or region or city):
+        return None
+    return _pack(country, region, city, intel.get("location"))
+
+
+def _lookup_ip2region(ip: str) -> dict | None:
+    found = _search_ip2region(ip)
+    if not found:
+        return None
+    country, region, city = found
+    return _pack(country, region, city)
+
+
+def geolocate(ip: str | None) -> dict:
+    """IP → {city, region, country, latitude, longitude}；无法定位时返回空值。
+
+    先查 ipchaxun（比 ip2region 准），失败回退 ip2region；结果缓存 7 天。
+    """
+    if not ip or _is_private(ip):
+        return dict(_EMPTY)
+    cache_key = f"geo:v1:{ip}"
+    miss_key = f"geo:miss:{ip}"
+    try:
+        cached = cache.get(cache_key)
+        if isinstance(cached, dict):
+            return {**_EMPTY, **cached}
+        if cache.get(miss_key):
+            return dict(_EMPTY)
+    except Exception:  # pragma: no cover - 缓存故障照常查询
+        pass
+
+    result = _lookup_ipchaxun(ip) or _lookup_ip2region(ip)
+    if not result:
+        try:
+            cache.set(miss_key, 1, _GEO_MISS_TTL)
+        except Exception:  # pragma: no cover
+            pass
+        return dict(_EMPTY)
+    try:
+        cache.set(cache_key, result, _GEO_TTL)
+    except Exception:  # pragma: no cover
+        pass
+    return {**_EMPTY, **result}

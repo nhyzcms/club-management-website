@@ -69,6 +69,39 @@ class RiskPolicy(_SingletonPolicy):
             "16 bit 手机一般 <1 秒；越大越慢。"
         ),
     )
+    observe_intel_enabled = models.BooleanField(
+        "启用观察期情报查询（ipchaxun）",
+        default=False,
+        help_text=(
+            "开启后：某 IP 前缀进入观察档（30–59 分）时，异步向 ipchaxun.com.cn 查询一次 "
+            "IP 情报（归属地/ASN/代理分/威胁情报），缓存 24h，在「评分状态」页展示。"
+            "只读观察，不改分档、不拦截。"
+        ),
+    )
+    ipchaxun_api_key = models.CharField(
+        "IPCHAXUN API Key",
+        max_length=128,
+        blank=True,
+        default="",
+        help_text=(
+            "ipchaxun Open API Key（ipk_live_…）。留空则走免 Key 公开接口"
+            "（匿名限流 60 次/分钟，不稳定）。"
+        ),
+    )
+    observe_intel_daily_limit = models.PositiveSmallIntegerField(
+        "观察情报每日查询上限",
+        default=200,
+        validators=[MinValueValidator(1), MaxValueValidator(5000)],
+        help_text="每天最多调用 ipchaxun 的次数（按自然日计，缓存里的计数器自动过期）。",
+    )
     class Meta:
         verbose_name = "风控开关"
         verbose_name_plural = "风控开关"
+
+class RiskStatus(RiskPolicy):
+    """虚模型（proxy）：只给 Django admin「风控状态」页当挂靠点，不建表、不读本表数据。"""
+
+    class Meta:
+        proxy = True
+        verbose_name = "评分状态"
+        verbose_name_plural = "评分状态"

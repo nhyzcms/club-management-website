@@ -1,11 +1,13 @@
 """Django admin SurveyJS editor + results dashboard for 问卷 / 问卷结果."""
 import json
+from unittest.mock import patch
 
+from asgiref.sync import async_to_sync
 from django.contrib import admin
 from django.contrib.auth.models import Permission, User
-from django.test import Client, RequestFactory, TestCase
+from django.test import AsyncRequestFactory, Client, RequestFactory, TestCase
 
-from .admin import ActivityAdmin, QuestionnaireResponseAdmin
+from .admin import ActivityAdmin, QuestionnaireAdmin, QuestionnaireResponseAdmin
 from .lifecycle import ARCHIVED, COLLECTING, OPEN
 from .models import Activity, Questionnaire, QuestionnaireResponse
 from .testing import make_survey_activity
@@ -294,3 +296,31 @@ class QuestionnaireResponseAdminExportActionTest(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertTrue(resp.content.startswith(b"%PDF"))
         self.assertIn("attachment;", resp["Content-Disposition"])
+
+    def test_export_all_csv_streams_identical_data_for_wsgi_and_asgi(self):
+        model_admin = QuestionnaireAdmin(Questionnaire, admin.site)
+        queryset = Questionnaire.objects.filter(pk__in=[self.q1.pk, self.q2.pk])
+        QuestionnaireResponse.objects.filter(pk=self.r1.pk).update(submitted_at=self.r2.submitted_at)
+
+        async def read_async(response):
+            return b"".join([chunk async for chunk in response.streaming_content])
+
+        with patch("activities.survey_export._RESPONSE_BATCH_SIZE", 1):
+            normal = model_admin.export_responses_csv(self._req(), queryset)
+            self.addCleanup(normal.close)
+            async_request = AsyncRequestFactory().post("/admin/activities/questionnaire/")
+            async_request.user = self.adm
+            async_response = model_admin.export_responses_csv(async_request, queryset)
+            self.addCleanup(async_response.close)
+
+        self.assertTrue(normal.streaming)
+        self.assertTrue(async_response.is_async)
+        payload = b"".join(normal.streaming_content)
+        self.assertEqual(async_to_sync(read_async)(async_response), payload)
+        self.assertEqual(len(payload), int(async_response["Content-Length"]))
+        self.assertIn("attachment;", async_response["Content-Disposition"])
+        text = payload.decode("utf-8-sig")
+        self.assertLess(text.index("问卷：问卷甲"), text.index("问卷：问卷乙"))
+        self.assertLess(text.index("rsel2"), text.index("rsel1"))
+        for user in ("rsel1", "rsel2", "rsel3"):
+            self.assertEqual(text.count(user), 1)

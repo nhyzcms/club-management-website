@@ -26,6 +26,7 @@ from .models import (
 from .permissions import CanManageNews, CanManageNewsDraft
 from .serializers import NewsDetailSerializer, NewsDraftSerializer, NewsListSerializer, NewsTagSerializer
 from .feed import build_feed
+from .tag_counts import prefetch_news_tags, published_news_ids, with_news_counts
 
 # 公开（匿名可访问）的 action
 PUBLIC_ACTIONS = frozenset({"list", "retrieve", "featured", "hot", "tags", "overview", "feed"})
@@ -49,7 +50,7 @@ class NewsViewSet(viewsets.ModelViewSet):
     ordering = ["-published_at"]
 
     def get_queryset(self): # pyright: ignore[reportIncompatibleMethodOverride]
-        qs = News.objects.select_related("author", "author__profile").prefetch_related("tags")
+        qs = News.objects.select_related("author", "author__profile").prefetch_related(prefetch_news_tags())
         user = self.request.user
         if self.action == "mine":
             if not user.is_authenticated:
@@ -221,7 +222,7 @@ class NewsViewSet(viewsets.ModelViewSet):
             NewsView.objects.get_or_create(news=instance, reader_key=f"device:{device_id}")
         if created:
             News.objects.filter(pk=instance.pk).update(views=F("views") + 1)
-            instance.refresh_from_db()
+            instance.refresh_from_db(fields=["views"])
         serializer = self.get_serializer(instance)
         return Response(serializer.data)
 
@@ -251,9 +252,7 @@ class NewsViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=["get"])
     def tags(self, request):
         """标签云：仅返回被新闻引用过的标签，附新闻数。"""
-        qs = Tag.objects.filter(
-            news__in=News.objects.filter(public_q("news"), is_published=True),
-        ).distinct()
+        qs = with_news_counts(Tag.objects.filter(news__in=published_news_ids()).distinct())
         return Response(NewsTagSerializer(qs, many=True, context={"request": request}).data)
 
     @action(detail=False, methods=["get"])

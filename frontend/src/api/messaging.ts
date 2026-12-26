@@ -58,6 +58,8 @@ export const messagingApi = {
     return request(`/conversations/${qs}`) as Promise<Paginated<Conversation>>;
   },
   unreadCount: () => request(`/conversations/unread_count/`) as Promise<{ total: number }>,
+  unreadSummary: (signal: AbortSignal) =>
+    request<{ dm: number; notif: number; signedIn: boolean }>("/unread-summary/", { signal }),
   getConversation: (id: number) =>
     request(`/conversations/${id}/`) as Promise<Conversation>,
   getMessages: (conversationId: number, page = 1) =>

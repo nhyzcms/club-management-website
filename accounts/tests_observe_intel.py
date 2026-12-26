@@ -1,0 +1,261 @@
+"""观察档外部 IP 情报（ipchaxun.com.cn）测试。"""
+import json
+from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
+
+from django.core.cache import cache
+from django.test import TestCase, override_settings
+
+from accounts import observe_intel, risk_score
+from common.testing import set_policy
+
+SAMPLE = {
+    "ip": "203.0.113.5",
+    "type": "datacenter",
+    "type_reason": "ASN 属于已知云服务/托管提供商",
+    "proxy_score": 50,
+    "is_hosting": True,
+    "as": {"number": 64500, "name": "EXAMPLE-AS", "info": "示例云"},
+    "country": {"code": "US", "name": "美国"},
+    "threat_intel": {"listed": False, "score": 0, "level": "low"},
+    "risk_factors": [{"name": "hosting"}],
+}
+
+
+class FakeResponse:
+    def __init__(self, payload):
+        self._body = json.dumps(payload).encode("utf-8")
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class ObserveIntelBase(TestCase):
+    def setUp(self):
+        cache.clear()
+        set_policy(
+            risk_score_enabled=True,
+            observe_intel_enabled=True,
+            ipchaxun_api_key="ipk_live_test",
+            observe_intel_daily_limit=5,
+        )
+
+
+class QueryAndNormalizeTest(TestCase):
+    def test_query_ip_ipv4_and_ipv6(self):
+        self.assertEqual(observe_intel.query_ip("203.0.113.5/32"), "203.0.113.5")
+        self.assertEqual(observe_intel.query_ip("2001:db8:abcd::/64"), "2001:db8:abcd::")
+        self.assertEqual(observe_intel.query_ip("bad"), "bad")
+
+    def test_fetch_intel_open_api_with_key(self):
+        with patch("accounts.observe_intel.urlopen") as m:
+            m.return_value = FakeResponse(SAMPLE)
+            intel = observe_intel.fetch_intel("203.0.113.5/32")
+            req = m.call_args.args[0]
+            self.assertIn("/api/v1/open/query?ip=203.0.113.5", req.full_url)
+            headers = {k.lower(): v for k, v in req.header_items()}
+            self.assertEqual(headers.get("x-api-key"), "ipk_live_test")
+            self.assertEqual(intel["type"], "datacenter")
+            self.assertEqual(intel["asn"]["number"], 64500)
+            self.assertEqual(intel["country"]["name"], "美国")
+            self.assertEqual(intel["proxy_score"], 50)
+            self.assertTrue(intel["is_hosting"])
+            self.assertFalse(intel["threat"]["listed"])
+            self.assertEqual(intel["risk_factors"], ["hosting"])
+            self.assertIn("fetched_at", intel)
+
+    def test_fetch_intel_public_when_no_key(self):
+        set_policy(ipchaxun_api_key="")
+        with patch("accounts.observe_intel.urlopen") as m:
+            m.return_value = FakeResponse(SAMPLE)
+            observe_intel.fetch_intel("203.0.113.5/32")
+            req = m.call_args.args[0]
+            self.assertIn("/api/v1/query?ip=203.0.113.5", req.full_url)
+            headers = {k.lower(): v for k, v in req.header_items()}
+            self.assertNotIn("x-api-key", headers)
+
+
+class ScheduleAndStoreTest(ObserveIntelBase):
+    def test_fetch_and_store_caches(self):
+        with patch("accounts.observe_intel.urlopen", return_value=FakeResponse(SAMPLE)):
+            intel = observe_intel.fetch_and_store("203.0.113.5/32")
+        self.assertEqual(intel["type"], "datacenter")
+        cached = observe_intel.get_intel("203.0.113.5/32")
+        self.assertEqual(cached["asn"]["name"], "EXAMPLE-AS")
+        # intel_hit 日计数 +1
+        self.assertGreaterEqual(int(cache.get(f"rk:stat:{observe_intel.timezone.localdate():%Y%m%d}:intel_hit") or 0), 1)
+
+    def test_schedule_disabled_does_nothing(self):
+        set_policy(observe_intel_enabled=False)
+        with patch("accounts.observe_intel.threading.Thread") as t:
+            self.assertFalse(observe_intel.schedule("203.0.113.5/32"))
+            t.assert_not_called()
+
+    def test_schedule_spawns_once_per_prefix(self):
+        with patch("accounts.observe_intel.threading.Thread") as t:
+            self.assertTrue(observe_intel.schedule("203.0.113.5/32"))
+            self.assertFalse(observe_intel.schedule("203.0.113.5/32"))
+            t.assert_called_once()
+            args = t.call_args.kwargs
+            self.assertEqual(args["args"], ("203.0.113.5/32",))
+
+    def test_schedule_skips_when_intel_cached(self):
+        cache.set(observe_intel.intel_key("203.0.113.5/32"), {"type": "datacenter"}, 3600)
+        with patch("accounts.observe_intel.threading.Thread") as t:
+            self.assertFalse(observe_intel.schedule("203.0.113.5/32"))
+            t.assert_not_called()
+
+    def test_schedule_daily_limit(self):
+        set_policy(observe_intel_daily_limit=1)
+        with patch("accounts.observe_intel.threading.Thread") as t:
+            self.assertTrue(observe_intel.schedule("203.0.113.5/32"))
+            self.assertFalse(observe_intel.schedule("198.51.100.7/32"))
+            self.assertEqual(t.call_count, 1)
+
+    def test_failure_sets_backoff_and_fail_open(self):
+        err = HTTPError("https://x", 429, "rate_limited", hdrs=None, fp=None)
+        with patch("accounts.observe_intel.urlopen", side_effect=err):
+            self.assertIsNone(observe_intel.fetch_and_store("203.0.113.5/32"))
+        self.assertIsNotNone(cache.get(observe_intel.BACKOFF_KEY))
+        self.assertIsNotNone(cache.get(observe_intel.LAST_ERROR_KEY))
+        with patch("accounts.observe_intel.threading.Thread") as t:
+            self.assertFalse(observe_intel.schedule("198.51.100.7/32"))
+            t.assert_not_called()
+        st = observe_intel.status()
+        self.assertTrue(st["cooling"])
+        self.assertEqual(st["last_error"]["status"], 429)
+
+    def test_network_error_does_not_raise(self):
+        with patch("accounts.observe_intel.urlopen", side_effect=OSError("boom")):
+            self.assertIsNone(observe_intel.fetch_and_store("203.0.113.5/32"))
+        self.assertEqual(observe_intel.get_intel("203.0.113.5/32"), None)
+
+    def test_status_counts(self):
+        with patch("accounts.observe_intel.threading.Thread"):
+            observe_intel.schedule("203.0.113.5/32")
+        st = observe_intel.status()
+        self.assertTrue(st["enabled"])
+        self.assertEqual(st["limit"], 5)
+        self.assertEqual(st["calls_today"], 1)
+        self.assertFalse(st["cooling"])
+
+
+class ObserveBandHookTest(ObserveIntelBase):
+    def test_observe_band_triggers_schedule(self):
+        with patch("accounts.observe_intel.schedule") as sched:
+            risk_score.note_signal("203.0.113.5/32", "r1_scan")  # probe 50 → observe
+            sched.assert_called_once_with("203.0.113.5/32")
+            sched.reset_mock()
+            risk_score.note_signal("198.51.100.9/32", "new_token_burst")  # token 20 → allow
+            sched.assert_not_called()
+
+    def test_challenge_band_does_not_schedule(self):
+        with patch("accounts.observe_intel.schedule") as sched:
+            risk_score.note_signal("203.0.113.5/32", "r1_scan")  # 50 → observe → call
+            self.assertEqual(sched.call_count, 1)
+            risk_score.note_signal("203.0.113.5/32", "ua_mismatch")  # +60 token → 110 ban
+            self.assertEqual(sched.call_count, 1)
+
+    @override_settings()
+    def test_disabled_risk_score_no_schedule(self):
+        set_policy(risk_score_enabled=False)
+        with patch("accounts.observe_intel.schedule") as sched:
+            risk_score.note_signal("203.0.113.5/32", "r1_scan")
+            sched.assert_not_called()
+
+
+class GeolocateViaIpchaxunTest(TestCase):
+    """安全中心设备 IP 定位改走 ipchaxun（失败回退 ip2region）。"""
+
+    CN_NANJING = {
+        "ip": "114.114.114.114",
+        "type": "datacenter",
+        "subdivision": "江苏",
+        "city": "南京",
+        "country": {"code": "CN", "name": "中国"},
+        "location": {"latitude": 34.7732, "longitude": 113.722, "time_zone": "Asia/Shanghai"},
+    }
+    CN_PUDONG = {
+        "ip": "183.192.1.1",
+        "type": "carrier",
+        "subdivision": "上海",
+        "city": "浦东新区",
+        "country": {"code": "CN", "name": "中国"},
+        "location": {"latitude": 31.2222, "longitude": 121.4581, "time_zone": "Asia/Shanghai"},
+    }
+
+    def setUp(self):
+        cache.clear()
+
+    def test_uses_ipchaxun_and_city_table_coords(self):
+        from accounts.geolocate import geolocate
+
+        set_policy(ipchaxun_api_key="ipk_live_test", observe_intel_daily_limit=50)
+        with patch("accounts.observe_intel.urlopen", return_value=FakeResponse(self.CN_NANJING)) as m:
+            geo = geolocate("114.114.114.114")
+        self.assertEqual(m.call_count, 1)
+        req = m.call_args.args[0]
+        self.assertIn("/api/v1/open/query?ip=114.114.114.114", req.full_url)
+        self.assertEqual(geo["country"], "中国")
+        self.assertEqual(geo["region"], "江苏")
+        self.assertEqual(geo["city"], "南京")
+        # 城市坐标表优先（不采信对不上的 API location）
+        self.assertAlmostEqual(geo["latitude"], 32.0603, places=3)
+        self.assertAlmostEqual(geo["longitude"], 118.7969, places=3)
+        # 同一 IP 第二次直接走缓存
+        with patch("accounts.observe_intel.urlopen") as m2:
+            geo2 = geolocate("114.114.114.114")
+            m2.assert_not_called()
+        self.assertEqual(geo2, geo)
+
+    def test_uses_api_location_when_city_unknown(self):
+        from accounts.geolocate import geolocate
+
+        set_policy(ipchaxun_api_key="ipk_live_test")
+        with patch("accounts.observe_intel.urlopen", return_value=FakeResponse(self.CN_PUDONG)):
+            geo = geolocate("183.192.1.1")
+        self.assertEqual(geo["region"], "上海")
+        self.assertEqual(geo["city"], "浦东新区")
+        self.assertAlmostEqual(geo["latitude"], 31.2222, places=3)
+        self.assertAlmostEqual(geo["longitude"], 121.4581, places=3)
+
+    def test_without_key_uses_ip2region_no_network(self):
+        from accounts.geolocate import geolocate
+
+        set_policy(ipchaxun_api_key="")
+        with patch("accounts.observe_intel.urlopen") as u, patch(
+            "accounts.geolocate._search_ip2region", return_value=("中国", "江苏", "南京")
+        ):
+            geo = geolocate("114.114.114.114")
+            u.assert_not_called()
+        self.assertEqual(geo["city"], "南京")
+        self.assertAlmostEqual(geo["latitude"], 32.0603, places=3)
+
+    def test_api_failure_falls_back_to_ip2region(self):
+        from accounts.geolocate import geolocate
+
+        set_policy(ipchaxun_api_key="ipk_live_test")
+        with patch("accounts.observe_intel.urlopen", side_effect=OSError("boom")), patch(
+            "accounts.geolocate._search_ip2region", return_value=("中国", "广东", "广州")
+        ):
+            geo = geolocate("1.2.3.4")
+        self.assertEqual(geo["city"], "广州")
+        # 失败被记录（退避/失败短缓存），同一 IP 再查不会重复打外网
+        with patch("accounts.observe_intel.urlopen") as u, patch(
+            "accounts.geolocate._search_ip2region", return_value=("中国", "广东", "广州")
+        ):
+            geolocate("1.2.3.4")
+            u.assert_not_called()
+
+    def test_private_ip_returns_empty_without_lookup(self):
+        from accounts.geolocate import geolocate
+
+        with patch("accounts.observe_intel.urlopen") as u:
+            self.assertEqual(geolocate("192.168.1.10"), {"city": "", "region": "", "country": "", "latitude": None, "longitude": None})
+            u.assert_not_called()
