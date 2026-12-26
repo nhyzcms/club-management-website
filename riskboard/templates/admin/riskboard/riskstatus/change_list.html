@@ -88,6 +88,7 @@ table.rk-tbl tr:last-child td{border-bottom:0}
         <th>档位</th>
         <th>命中信号（本桶）</th>
         <th>分类计分明细（最高 + 其余×0.5）</th>
+        <th>观察情报（ipchaxun）</th>
       </tr>
     </thead>
     <tbody>
@@ -103,6 +104,22 @@ table.rk-tbl tr:last-child td{border-bottom:0}
           {% for c in r.categories %}
           <span class="rk-cat"><code>{{ c.cat }}</code> {{ c.max }}/{{ c.sum }} → +{{ c.points }}</span>
           {% endfor %}
+        </td>
+        <td>
+          {% if r.intel %}
+          <div>
+            <span class="rk-chip">{{ r.intel.type|default:"?" }}</span>
+            {{ r.intel.country.name|default:"?" }} · AS{{ r.intel.asn.number|default:"?" }} {{ r.intel.asn.info|default:r.intel.asn.name }}
+          </div>
+          <div class="rk-muted">
+            proxy_score {{ r.intel.proxy_score|default_if_none:"—" }} ·
+            hosting {% if r.intel.is_hosting %}是{% elif r.intel.is_hosting == False %}否{% else %}—{% endif %} ·
+            威胁 {{ r.intel.threat.level|default:"—" }}{% if r.intel.threat.listed %}（listed）{% endif %}
+          </div>
+          {% for f in r.intel.risk_factors %}<span class="rk-chip">{{ f }}</span>{% endfor %}
+          {% else %}
+          <span class="rk-muted">—</span>
+          {% endif %}
         </td>
       </tr>
       {% endfor %}
