@@ -1,0 +1,10 @@
+[Unit]
+Description=Settle club song-request weekly reports
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker exec club-app /app/.venv/bin/python /app/manage.py songrequest_weekly
+ExecStartPost=/usr/bin/docker exec club-app /app/.venv/bin/python /app/manage.py flush_notifications
+TimeoutStartSec=10min

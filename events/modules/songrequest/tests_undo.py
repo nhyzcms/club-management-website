@@ -36,8 +36,7 @@ class UndoBroadcastTests(SongFixture):
         self.assertEqual(submission.status, SongSubmission.STATUS_PLAYED)
         self.assertEqual(student.success_count, 1)
 
-        resp = self.client.post(f"/events/song/broadcast/draws/{self.row.pk}/undo/played/")
-        self.assertEqual(resp.status_code, 200)
+        lifecycle.undo_played(self.row.pk, self.broadcaster)
         self.row.refresh_from_db()
         submission.refresh_from_db()
         student.refresh_from_db()
@@ -53,8 +52,7 @@ class UndoBroadcastTests(SongFixture):
         self.row.note = "原备注"
         self.row.save(update_fields=["note"])
         lifecycle.mark_played(self.row.pk, self.teacher)
-        resp = self.client.post(f"/events/song/broadcast/draws/{self.row.pk}/undo/played/")
-        self.assertEqual(resp.status_code, 200)
+        lifecycle.undo_played(self.row.pk, self.broadcaster)
         self.row.refresh_from_db()
         self.assertEqual(self.row.note, "原备注")
 
@@ -71,8 +69,7 @@ class UndoBroadcastTests(SongFixture):
         self.assertNotEqual(old.review_note, "原审核备注")
         self.assertEqual(self.row.note, "原曲链接失效，已补位")
 
-        resp = self.client.post(f"/events/song/broadcast/draws/{self.row.pk}/undo/invalid/")
-        self.assertEqual(resp.status_code, 200)
+        lifecycle.undo_invalid(self.row.pk, self.broadcaster)
         self.row.refresh_from_db()
         old.refresh_from_db()
         self.assertEqual(old.status, SongSubmission.STATUS_SCHEDULED)
@@ -103,8 +100,7 @@ class UndoBroadcastTests(SongFixture):
         self.assertIsNotNone(refill)
         self.assertNotEqual(refill.pk, invalid.pk)
 
-        resp = self.client.post(f"/events/song/broadcast/draws/{self.row.pk}/undo/invalid/")
-        self.assertEqual(resp.status_code, 200)
+        lifecycle.undo_invalid(self.row.pk, self.broadcaster)
         self.row.refresh_from_db()
         invalid.refresh_from_db()
         refill.refresh_from_db()
@@ -119,8 +115,8 @@ class UndoBroadcastTests(SongFixture):
     def test_undo_invalid_blocked_after_refill_played(self):
         lifecycle.mark_invalid(self.row.pk, self.teacher)
         lifecycle.mark_played(self.row.pk, self.teacher)
-        resp = self.client.post(f"/events/song/broadcast/draws/{self.row.pk}/undo/invalid/")
-        self.assertEqual(resp.status_code, 400)
+        with self.assertRaises(lifecycle.SongStateError):
+            lifecycle.undo_invalid(self.row.pk, self.broadcaster)
 
     def test_undo_requires_broadcast_permission(self):
         lifecycle.mark_played(self.row.pk, self.teacher)
@@ -129,11 +125,12 @@ class UndoBroadcastTests(SongFixture):
         resp = client.post(f"/events/song/broadcast/draws/{self.row.pk}/undo/played/")
         self.assertEqual(resp.status_code, 403)
 
-    def test_undo_played_blocked_for_archived_season(self):
+    def test_legacy_undo_is_retired(self):
         lifecycle.mark_played(self.row.pk, self.teacher)
-        SongSeason.objects.filter(pk=self.season.pk).update(status=SongSeason.STATUS_ARCHIVED)
         resp = self.client.post(f"/events/song/broadcast/draws/{self.row.pk}/undo/played/")
-        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.status_code, 410)
+        self.row.refresh_from_db()
+        self.assertEqual(self.row.status, SongDraw.STATUS_PLAYED)
 
 
 class UndoRedrawTests(SongFixture):
@@ -161,8 +158,7 @@ class UndoRedrawTests(SongFixture):
         old = SongSubmission.objects.get(pk=old_id)
         self.assertEqual(old.status, SongSubmission.STATUS_APPROVED)
 
-        resp = self.client.post(f"/events/song/admin/week/{self.row.pk}/undo-redraw/")
-        self.assertEqual(resp.status_code, 200)
+        draw.undo_redraw(self.row.pk, self.teacher)
         self.row.refresh_from_db()
         old.refresh_from_db()
         new = SongSubmission.objects.get(pk=new_id)
@@ -174,8 +170,8 @@ class UndoRedrawTests(SongFixture):
     def test_undo_redraw_blocked_after_play(self):
         draw.teacher_redraw(self.row.pk, self.teacher)
         lifecycle.mark_played(self.row.pk, self.teacher)
-        resp = self.client.post(f"/events/song/admin/week/{self.row.pk}/undo-redraw/")
-        self.assertEqual(resp.status_code, 400)
+        with self.assertRaises(lifecycle.SongStateError):
+            draw.undo_redraw(self.row.pk, self.teacher)
 
 
 class UndoReviewTests(SongFixture):

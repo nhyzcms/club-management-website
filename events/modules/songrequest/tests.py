@@ -772,6 +772,7 @@ class WeekReportTests(SongFixture):
 
     def test_admin_report_endpoint_returns_latest(self):
         self._finished_week()
+        report.finalize_finished_weeks(self.season, today=self.today)
         resp = self.client.get("/events/song/admin/report/")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["report"]["counts"]["selected"], 1)
@@ -1060,13 +1061,9 @@ class AdminConsoleTests(SongFixture):
         row = next(item for item in resp.data["results"] if item["id"] == self.submission.pk)
         self.assertTrue(row["can_undo_review"])
 
-        week = draw.ensure_week(self.season, self.today)
-        target = SongDraw.objects.filter(week=week).order_by("slot_index").first()
-        SongDraw.objects.filter(pk=target.pk).update(
-            submission=self.submission,
-            status=SongDraw.STATUS_SCHEDULED,
-            scheduled_date=self.today,
-        )
+        from . import queue
+
+        queue.refill(self.season)
         resp = self.client.get("/events/song/admin/submissions/")
         row = next(item for item in resp.data["results"] if item["id"] == self.submission.pk)
         self.assertFalse(row["can_undo_review"])

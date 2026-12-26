@@ -9,13 +9,13 @@ URL 挂在 ``/events/song/`` 下：
   ``broadcast/queue/<id>/invalid/``、``broadcast/queue/<id>/undo/played/``、
   ``broadcast/queue/<id>/undo/invalid/``
 
-旧的周排期接口（admin/week、broadcast/today …）保留不动，供历史归档与旧客户端
-使用；前端已全部切到本模块。
+旧周排期接口仅供读取历史记录；点歌操作统一由待播队列处理。
 """
 from __future__ import annotations
 
 from datetime import datetime, time, timedelta
 
+from django.db import transaction
 from django.utils import timezone
 from openpyxl import Workbook
 from rest_framework import status as http_status
@@ -74,16 +74,8 @@ def _item_payload(item: SongQueueItem, *, public: bool = False) -> dict:
         if not public:
             data["song"]["student_name"] = services.student_real_name(sub.student)
     if not public:
-        data["can_undo_redraw"] = bool(
-            item.status == SongQueueItem.STATUS_QUEUED
-            and item.replaces_id
-            and item.replaces is not None
-            and item.replaces.status == SongQueueItem.STATUS_REPLACED
-        )
-        data["can_undo_invalid"] = bool(
-            item.status == SongQueueItem.STATUS_INVALID
-            and item.replacements.filter(status=SongQueueItem.STATUS_QUEUED).exists()
-        )
+        data["can_undo_redraw"] = queue.can_undo(item, "redraw")
+        data["can_undo_invalid"] = queue.can_undo(item, "invalid")
     return data
 
 
@@ -100,7 +92,8 @@ def _queue_state(season) -> dict:
         .order_by("-decided_at", "-id")[:30]
     )
     last_export = (
-        SongQueueExport.objects.filter(season=season).order_by("-exported_at", "-id").first()
+        SongQueueExport.objects.filter(season=season, kind=SongQueueExport.Kind.MANUAL)
+        .order_by("-exported_at", "-id").first()
     )
     return {
         "season": _season_payload(season),
@@ -136,10 +129,7 @@ class AdminQueueView(APIView):
         if season is None:
             return Response({"season": None, "queue": [], "recent": []})
         if _season_writable(season):
-            try:
-                queue_report.maybe_run_weekly(season)  # 惰性每周任务 + 兜底补水
-            except Exception:  # noqa: BLE001 —— 读接口不因后台任务失败
-                queue.refill(season)
+            queue.refill(season)
         season.refresh_from_db(fields=["last_queued_grade_id", "queue_target_size"])
         return Response(_queue_state(season))
 
@@ -235,10 +225,12 @@ class AdminQueueExportView(APIView):
 
     permission_classes = [CanManageSong]
 
+    @transaction.atomic
     def get(self, request):
         season, error = _selected_season(request, required=True)
         if error:
             return error
+        season = SongSeason.objects.select_for_update(no_key=True).get(pk=season.pk)
         if _season_writable(season):
             queue.refill(season)
         items = list(
@@ -268,14 +260,17 @@ class AdminQueueExportView(APIView):
         meta.append(["水位", season.queue_target_size])
         meta.append(["行数", len(data)])
         meta.append(["说明", "管理员按此清单准备离线音频；清单若变化会提示重新导出。"])
-        snapshot = queue.export_snapshot(season, actor=request.user)
+        stamp = timezone.localtime(timezone.now(), SONG_TZ).strftime("%Y%m%d-%H%M")
+        response = _xlsx_response(workbook, f"song-queue-{stamp}.xlsx")
+        snapshot = queue.export_snapshot(
+            season, actor=request.user, submission_ids=[item.submission_id for item in items],
+        )
         lifecycle.audit(
             season, request.user, "export_queue",
             target_type="season", target_id=season.pk,
             detail={"count": len(data), "snapshot": snapshot.pk},
         )
-        stamp = timezone.localtime(timezone.now(), SONG_TZ).strftime("%Y%m%d-%H%M")
-        return _xlsx_response(workbook, f"song-queue-{stamp}.xlsx")
+        return response
 
 
 class AdminQueueReportView(APIView):
@@ -289,11 +284,6 @@ class AdminQueueReportView(APIView):
             return error
         if season is None:
             return Response({"season": None, "report": None, "weeks": []})
-        if _season_writable(season):
-            try:
-                queue_report.maybe_run_weekly(season)
-            except Exception:  # noqa: BLE001 —— 周报补发失败不拦读取
-                pass
         iso_year = request.query_params.get("iso_year")
         iso_week = request.query_params.get("iso_week")
         if iso_year and iso_week:
@@ -334,10 +324,7 @@ class BroadcastQueueView(APIView):
         if season is None:
             return Response({"season": None, "queue": [], "played_today": [], "recent_invalid": []})
         if _season_writable(season):
-            try:
-                queue_report.maybe_run_weekly(season)
-            except Exception:  # noqa: BLE001
-                queue.refill(season)
+            queue.refill(season)
         today = song_today()
         played_today = _played_today(season, today)
         last_played = (

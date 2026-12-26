@@ -5,18 +5,96 @@
 """
 from __future__ import annotations
 
-from django.test import TestCase
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
+from io import StringIO
+from zoneinfo import ZoneInfo
+from threading import Barrier
+from unittest.mock import patch
 
-from . import lifecycle, queue, queue_report
+from django.contrib.auth import get_user_model
+from django.core.management import CommandError, call_command
+from django.db import connections
+from django.test import TestCase, TransactionTestCase, skipUnlessDBFeature
+
+from . import lifecycle, queue, queue_report, services
 from .models import (
     SongClass,
     SongGrade,
     SongQueueExport,
     SongQueueItem,
     SongSeason,
+    SongStudent,
+    SongWeekReport,
     SongSubmission,
 )
 from .tests import SongFixture
+
+
+class ConcurrentPlaybackTests(TransactionTestCase):
+    @skipUnlessDBFeature("has_select_for_update")
+    def test_retried_confirmation_in_two_connections_counts_once(self):
+        season = SongSeason.objects.create(
+            name="concurrent playback", start_date=date(2026, 1, 1),
+            end_date=date(2026, 12, 31), status=SongSeason.STATUS_ACTIVE,
+        )
+        grade = SongGrade.objects.create(season=season, key="g1", label="高一")
+        klass = SongClass.objects.create(grade=grade, name="1班")
+        user = get_user_model().objects.create_user(username="concurrent-playback")
+        student = SongStudent.objects.create(season=season, user=user, grade=grade, klass=klass)
+        submission = SongSubmission.objects.create(
+            season=season, student=student, title="test", artist="test",
+            status=SongSubmission.STATUS_APPROVED, platform=SongSubmission.PLATFORM_NETEASE,
+        )
+        item, = queue.refill(season)
+        barrier = Barrier(2, timeout=10)
+
+        def confirm():
+            try:
+                barrier.wait()
+                return queue.mark_played(item.pk, user).status
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            operations = [executor.submit(confirm) for _ in range(2)]
+            self.assertEqual([op.result(timeout=20) for op in operations], [queue.PLAYED] * 2)
+        student.refresh_from_db()
+        submission.refresh_from_db()
+        self.assertEqual(student.success_count, 1)
+        self.assertEqual(submission.status, SongSubmission.STATUS_PLAYED)
+        self.assertEqual(season.audit_logs.filter(action="played").count(), 1)
+
+    @skipUnlessDBFeature("has_select_for_update")
+    def test_two_weekly_workers_create_only_one_report_notification(self):
+        from messaging.models import Notification
+
+        season = SongSeason.objects.create(
+            name="concurrent reports", start_date=date(2026, 1, 1),
+            end_date=date(2026, 12, 31), status=SongSeason.STATUS_ARCHIVED,
+        )
+        grade = SongGrade.objects.create(season=season, key="g1", label="高一")
+        manager = get_user_model().objects.create_superuser(username="concurrent-reports")
+        played_at = datetime(2026, 12, 27, 23, 5, tzinfo=ZoneInfo("Asia/Shanghai"))
+        SongQueueItem.objects.create(
+            season=season, grade=grade, position=1, status=queue.PLAYED, played_at=played_at,
+        )
+        barrier = Barrier(2, timeout=10)
+
+        def settle():
+            try:
+                barrier.wait()
+                return queue_report.finalize_week(season, 2026, 52, today=date(2026, 12, 28))
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            workers = [executor.submit(settle) for _ in range(2)]
+            self.assertEqual(sum(worker.result(timeout=20) is not None for worker in workers), 1)
+        self.assertEqual(SongWeekReport.objects.filter(season=season).count(), 1)
+        self.assertEqual(Notification.objects.filter(
+            recipient=manager, category="songrequest", event="week_report",
+        ).count(), 1)
 
 
 class QueueTestBase(SongFixture):
@@ -85,7 +163,16 @@ class RefillTests(QueueTestBase):
         self.seed(grade, one, 2, tag="c")
         self.seed(grade, two, 2, tag="d")
         added = queue.refill(self.season, target=2)
-        self.assertEqual([item.klass_id for item in added], [one.pk, two.pk])
+        self.assertCountEqual([item.klass_id for item in added], [one.pk, two.pk])
+
+    def test_ties_are_passed_to_random_choice(self):
+        grade = self.grades[0]
+        classes = list(grade.classes.all())
+        for klass in classes:
+            self.seed(grade, klass, tag="ties")
+        with patch.object(queue.random, "choice", return_value=classes[-1]) as choose:
+            self.assertEqual(queue.pick_class(self.season, grade), classes[-1])
+        self.assertCountEqual(choose.call_args.args[0], classes)
 
     def test_no_candidates_leaves_cursor_alone(self):
         self.assertEqual(queue.refill(self.season), [])
@@ -221,6 +308,54 @@ class RedrawTests(QueueTestBase):
         replacement.submission.refresh_from_db()
         self.assertEqual(replacement.submission.status, SongSubmission.STATUS_APPROVED)
 
+    def test_requeued_original_cannot_be_restored_again(self):
+        head = queue.queued_items(self.season).first()
+        replacement = queue.redraw(head.pk, self.teacher)
+        tail = queue.enqueue_one(self.season)
+        self.assertEqual(tail.submission_id, head.submission_id)
+        self.assertFalse(queue.can_undo(replacement, "redraw"))
+        with self.assertRaises(lifecycle.SongStateError):
+            queue.undo_redraw(replacement.pk, self.teacher)
+        self.assertEqual(
+            list(queue.queued_items(self.season).filter(submission=head.submission)), [tail],
+        )
+
+    def test_redraw_without_candidate_keeps_original(self):
+        queue.refill(self.season, target=3)
+        head = queue.queued_items(self.season).first()
+        with self.assertRaisesMessage(lifecycle.SongStateError, "已保留原曲"):
+            queue.redraw(head.pk, self.teacher)
+        head.refresh_from_db()
+        self.assertEqual(head.status, queue.QUEUED)
+        self.assertEqual(head.submission.status, SongSubmission.STATUS_SCHEDULED)
+
+
+class InvalidChainTests(QueueTestBase):
+    def test_undo_invalid_handles_the_current_occupant_of_the_position(self):
+        grade = self.grades[0]
+        self.seed(grade, grade.classes.first(), 3, tag="chain")
+        self.set_target(1)
+        original, = queue.refill(self.season)
+        queue.mark_invalid(original.pk, self.broadcaster)
+        first = queue.queued_items(self.season).get()
+        current = queue.redraw(first.pk, self.teacher)
+        queue.undo_invalid(original.pk, self.broadcaster)
+        current.refresh_from_db()
+        self.assertEqual(current.status, queue.REPLACED)
+        self.assertEqual(queue.queued_items(self.season).get(), original)
+
+    def test_played_descendant_blocks_undo_invalid(self):
+        grade = self.grades[0]
+        self.seed(grade, grade.classes.first(), 3, tag="chain-played")
+        self.set_target(1)
+        original, = queue.refill(self.season)
+        queue.mark_invalid(original.pk, self.broadcaster)
+        first = queue.queued_items(self.season).get()
+        current = queue.redraw(first.pk, self.teacher)
+        queue.mark_played(current.pk, self.broadcaster)
+        with self.assertRaisesMessage(lifecycle.SongStateError, "补位歌曲已经播放"):
+            queue.undo_invalid(original.pk, self.broadcaster)
+
 
 class WithdrawAndClassChangeTests(QueueTestBase):
     def test_withdraw_replaces_in_place(self):
@@ -274,6 +409,27 @@ class WithdrawAndClassChangeTests(QueueTestBase):
         self.assertEqual(replacement.grade_id, grade.pk)
         item.submission.refresh_from_db()
         self.assertEqual(item.submission.status, SongSubmission.STATUS_APPROVED)
+        self.assertFalse(queue.can_undo(replacement, "redraw"))
+        with self.assertRaises(lifecycle.SongStateError):
+            queue.undo_redraw(replacement.pk, self.teacher)
+
+    def test_profile_and_audit_roll_back_on_queue_failure(self):
+        grade = self.grades[0]
+        old_class, new_class = list(grade.classes.all())
+        submission, = self.seed(grade, old_class, tag="rollback")
+        item, = queue.refill(self.season)
+        student = submission.student
+        with patch.object(queue, "on_student_class_changed", side_effect=RuntimeError("queue")):
+            with self.assertRaisesMessage(RuntimeError, "queue"):
+                services.update_student_profile(
+                    student, real_name="", grade=grade, klass=new_class,
+                    unlock=False, actor=self.teacher,
+                )
+        student.refresh_from_db()
+        item.refresh_from_db()
+        self.assertEqual(student.klass_id, old_class.pk)
+        self.assertEqual(item.klass_id, old_class.pk)
+        self.assertFalse(self.season.audit_logs.filter(action="student_profile").exists())
 
 
 class ExportSnapshotTests(QueueTestBase):
@@ -407,6 +563,9 @@ class QueueApiTests(QueueTestBase):
             played_at=timezone.now() - timedelta(days=7),
         )
         resp = self.client.get("/events/song/admin/queue/report/")
+        self.assertIsNone(resp.data["report"])
+        call_command("songrequest_weekly", stdout=StringIO())
+        resp = self.client.get("/events/song/admin/queue/report/")
         self.assertEqual(resp.status_code, 200)
         report = resp.data["report"]
         self.assertIsNotNone(report)
@@ -445,53 +604,57 @@ class WeeklyCommandTests(QueueTestBase):
         self.assertIn("refilled", out.getvalue())
 
 
-class LazyWeeklyTests(QueueTestBase):
-    def test_last_sunday_23(self):
-        from datetime import datetime
-        from zoneinfo import ZoneInfo
+class ReliableWeeklyTests(QueueTestBase):
+    def setUp(self):
+        super().setUp()
+        self.zone = ZoneInfo("Asia/Shanghai")
+        self.sunday = datetime(2026, 12, 27, 23, 5, tzinfo=self.zone)
+        self.monday = datetime(2026, 12, 28, 0, 0, tzinfo=self.zone)
+        grade = self.grades[0]
+        self.seed(grade, grade.classes.first(), tag="report")
+        self.item, = queue.refill(self.season)
+        queue.mark_played(self.item.pk, self.broadcaster)
+        SongQueueItem.objects.filter(pk=self.item.pk).update(played_at=self.sunday)
 
-        tz = ZoneInfo("Asia/Shanghai")
-        # 2026-12-27 是周日
-        self.assertEqual(
-            queue_report.last_sunday_23(datetime(2026, 12, 27, 22, 0, tzinfo=tz)),
-            datetime(2026, 12, 20, 23, 0, tzinfo=tz),
-        )
-        self.assertEqual(
-            queue_report.last_sunday_23(datetime(2026, 12, 27, 23, 30, tzinfo=tz)),
-            datetime(2026, 12, 27, 23, 0, tzinfo=tz),
-        )
-        self.assertEqual(
-            queue_report.last_sunday_23(datetime(2026, 12, 28, 10, 0, tzinfo=tz)),
-            datetime(2026, 12, 27, 23, 0, tzinfo=tz),
-        )
+    def test_previous_iso_week_settles_at_monday_midnight_and_only_once(self):
+        with patch.object(queue_report, "notify_perm") as notify:
+            self.assertEqual(queue_report.finalize_finished_weeks(self.season, today=self.sunday.date()), [])
+            report, = queue_report.finalize_finished_weeks(self.season, today=self.monday.date())
+            self.assertEqual(report["week"]["label"], "2026-W52")
+            self.assertEqual(queue_report.finalize_finished_weeks(
+                self.season, today=(self.monday + timedelta(days=7)).date(),
+            ), [])
+            notify.assert_called_once()
 
-    def test_maybe_run_weekly_runs_once_per_week(self):
-        from datetime import timedelta
+    def test_archived_season_reports_retry_independently_of_snapshot(self):
+        self.season.status = SongSeason.STATUS_ARCHIVED
+        self.season.save(update_fields=["status"])
+        queue.export_snapshot(self.season)
+        with patch("events.management.commands.songrequest_weekly.song_today", return_value=self.monday.date()):
+            with patch.object(queue_report, "notify_perm", side_effect=RuntimeError("dispatch")):
+                with self.assertLogs("events.management.commands.songrequest_weekly", level="ERROR"):
+                    with self.assertRaises(CommandError):
+                        call_command("songrequest_weekly", stdout=StringIO())
+            self.assertFalse(SongWeekReport.objects.filter(season=self.season).exists())
+            out = StringIO()
+            call_command("songrequest_weekly", stdout=out)
+            self.assertIn("2026-W52", out.getvalue())
+            stored = SongWeekReport.objects.get(season=self.season)
+            self.assertIsNotNone(stored.sent_at)
 
-        from django.utils import timezone
+    def test_sent_report_preserves_original_rows_and_records_playback_undo(self):
+        report, = queue_report.finalize_finished_weeks(self.season, today=self.monday.date())
+        queue.undo_played(self.item.pk, self.broadcaster)
+        corrected = queue_report.report_for(self.season, 2026, 52)
+        self.assertEqual(corrected["rows"], report["rows"])
+        self.assertEqual(corrected["corrections"][0]["item_id"], self.item.pk)
 
-        for grade in self.grades:
-            self.seed(grade, grade.classes.get(name="1班"), 1, tag="lz")
-        self.set_target(3)
-        now = timezone.now()
-        self.assertTrue(queue_report.maybe_run_weekly(self.season, now=now))
-        self.assertEqual(queue.queued_count(self.season), 3)
-        self.assertTrue(
-            SongQueueExport.objects.filter(season=self.season, exported_by__isnull=True).exists()
-        )
-        self.assertFalse(queue_report.maybe_run_weekly(self.season, now=now))
-        # 下一周同一时间 → 再跑一次
-        self.assertTrue(queue_report.maybe_run_weekly(self.season, now=now + timedelta(days=7)))
-
-    def test_admin_queue_read_triggers_weekly_snapshot(self):
-        from rest_framework.test import APIClient
-
-        client = APIClient()
-        client.force_authenticate(user=self.teacher)
-        for grade in self.grades:
-            self.seed(grade, grade.classes.get(name="1班"), 1, tag="lz2")
-        resp = client.get("/events/song/admin/queue/")
-        self.assertEqual(resp.status_code, 200)
-        self.assertTrue(
-            SongQueueExport.objects.filter(season=self.season, exported_by__isnull=True).exists()
-        )
+    def test_auto_snapshot_cannot_clear_manual_export_warning(self):
+        queue.undo_played(self.item.pk, self.broadcaster)
+        queue.export_snapshot(self.season, actor=self.teacher)
+        queue.mark_invalid(self.item.pk, self.broadcaster)
+        self.assertTrue(queue.export_changed(self.season))
+        with patch("django.utils.timezone.now", return_value=self.monday):
+            self.assertIsNotNone(queue_report.weekly_snapshot(self.season))
+            self.assertIsNone(queue_report.weekly_snapshot(self.season))
+        self.assertTrue(queue.export_changed(self.season))
