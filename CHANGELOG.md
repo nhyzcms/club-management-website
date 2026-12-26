@@ -4,6 +4,25 @@
 
 _（下个版本待归类；发版时整段移到版本小节下。）_
 
+## [1.10.0] - 2026-12-27
+
+### Added
+
+- **security**: 安全中心设备 IP 定位改用 ipchaxun（回退 ip2region） (833229d)
+- **risk**: 观察档（30–59 分）接入 ipchaxun IP 情报，只读观察不改分档 (36fec3f)
+- **riskboard**: 风控「评分状态」页——当前小时桶每个 IP 前缀的分数/档位/信号 (1a81638)
+
+### Fixed
+
+- **legacy**: 修复 Netscape 4.8 新闻卡片图文间距 (edb8e1c)
+
+### Performance
+
+- **activities**: 分批导出问卷答卷 CSV (0606741)
+- **messaging**: 合并移动端未读角标请求 (cd0bf72)
+- **news**: 批量计算公开新闻的标签数量 (40d8682)
+- **accounts**: 精简导航待办计数请求 (6eaf156)
+
 ## [1.9.6] - 2026-12-26
 
 ### Added
