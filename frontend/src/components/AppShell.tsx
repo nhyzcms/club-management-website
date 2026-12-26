@@ -99,20 +99,27 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const [banner, setBanner] = useState<Banner | null>(null);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [showTop, setShowTop] = useState(false);
-  const { openLogin, authNonce, notifyAuthChange } = useLoginModal();
+  const { openLogin, authNonce, loadSession, notifyAuthChange } = useLoginModal();
   const policy = useSitePolicy();
   const embed = useEmbedMode();
   const { pref: themePref, setPref: setThemePref } = useTheme();
 
   useEffect(() => {
-    api.me()
+    let active = true;
+    loadSession()
       .then((d: any) => {
+        if (!active) return;
         setUser(d.user);
         setProfile(d.profile ?? {});
         setRoleVariant(d.role?.variant ?? "");
       })
-      .catch(() => { setUser(null); setRoleVariant(""); });
-  }, [authNonce]);
+      .catch(() => {
+        if (!active) return;
+        setUser(null);
+        setRoleVariant("");
+      });
+    return () => { active = false; };
+  }, [loadSession]);
 
   const showInbox = !!user && !!profile.is_verified;
   const showDm = showInbox && policy.dms_enabled;
