@@ -11,6 +11,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.models import is_verified
 from accounts.permissions import IsVerified
 from activities.models import Activity
 from common.policy import get_policy
@@ -374,6 +375,29 @@ class ConversationViewSet(viewsets.ModelViewSet):
         )
 
 
+def unread_notification_count(user):
+    return Notification.objects.filter(recipient=user, read_at__isnull=True).count()
+
+
+class UnreadSummaryView(APIView):
+    """移动端角标所需的会话状态、私信与站内通知计数。"""
+
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        user = request.user
+        signed_in = user.is_authenticated
+        dm_enabled = signed_in and get_policy().dms_enabled and is_verified(user)
+        return Response(
+            {
+                "signedIn": signed_in,
+                "dm": unread_message_count(user) if dm_enabled else 0,
+                "notif": unread_notification_count(user) if signed_in else 0,
+            },
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+
 class NotificationViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
     serializer_class = NotificationSerializer
     permission_classes = [IsAuthenticated]
@@ -388,8 +412,7 @@ class NotificationViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, view
 
     @action(detail=False, methods=["get"])
     def unread_count(self, request):
-        total = self.get_queryset().filter(read_at__isnull=True).count()
-        return Response({"total": total})
+        return Response({"total": unread_notification_count(request.user)})
 
     @action(detail=True, methods=["post"], url_path="mark_read")
     def mark_one_read(self, request, pk=None):
