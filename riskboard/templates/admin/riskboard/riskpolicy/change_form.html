@@ -24,6 +24,7 @@ table.rk-tbl tr:last-child td{border-bottom:0}
 
 {% block content %}
 <div class="rk-overview">
+  <p style="margin:0 0 10px"><a class="button" href="{% url 'admin:riskboard_riskstatus_changelist' %}">查看评分状态（IP → 分数）→</a></p>
   {% with o=risk_overview %}
   <div class="rk-cards">
     <div class="rk-card">

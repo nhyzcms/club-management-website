@@ -187,6 +187,153 @@ def histogram() -> dict[str, int]:
 
 
 # ---------------------------------------------------------------------------
+# 后台「评分状态」页枚举：当前小时桶里每个 IP 前缀 → 分数 / 分档 / 信号
+# ---------------------------------------------------------------------------
+
+
+def _cache_backend():
+    try:
+        from django.core.cache import caches
+
+        return caches["default"]
+    except Exception:  # pragma: no cover
+        return None
+
+
+def _iter_cache_keys(pattern: str) -> list[str]:
+    """列出缓存里匹配通配符 ``pattern`` 的完整 key（含缓存前缀）。
+
+    Redis 后端走底层 SCAN（不阻塞）；LocMem（本地/测试）直接看内部 dict。
+    仅用于后台只读展示——任何异常返回 []。
+    """
+    backend = _cache_backend()
+    if backend is None:
+        return []
+    try:
+        full_pattern = backend.make_key(pattern)
+        raw = getattr(backend, "_cache", None)
+        if raw is not None and hasattr(raw, "get_client"):
+            client = raw.get_client()
+            keys = []
+            for k in client.scan_iter(match=full_pattern, count=500):
+                keys.append(k.decode("utf-8", "replace") if isinstance(k, bytes) else str(k))
+            return keys
+        store = getattr(backend, "_cache", None)
+        if isinstance(store, dict):
+            import fnmatch
+
+            return [k for k in list(store.keys()) if fnmatch.fnmatch(k, full_pattern)]
+    except Exception:  # pragma: no cover - 缓存故障只显示空
+        return []
+    return []
+
+
+def _strip_cache_prefix(full_key: str, backend=None) -> str:
+    prefix = ""
+    try:
+        b = backend or _cache_backend()
+        if b is not None:
+            prefix = str(b.make_key(""))
+    except Exception:  # pragma: no cover
+        prefix = ""
+    return full_key[len(prefix):] if prefix and full_key.startswith(prefix) else full_key
+
+
+def active_scores(bucket: int | None = None, limit: int = 500) -> list[dict]:
+    """当前小时桶里有分的 IP 前缀（按分数降序）。
+
+    每项：``{"prefix", "score", "band", "categories": [{"cat","max","sum","points"}],
+    "signals": [signal, ...]}``；只读，给后台「评分状态」页用。上限 ``limit`` 个前缀。
+    """
+    import re
+
+    b = _bucket() if bucket is None else int(bucket)
+    backend = _cache_backend()
+    maxes: dict[str, dict[str, int]] = {}
+    sums: dict[str, dict[str, int]] = {}
+    flags: dict[str, list[str]] = {}
+
+    max_re = re.compile(rf"^rk:sc:max:{b}:(.+):([a-z_]+)$")
+    sum_re = re.compile(rf"^rk:sc:sum:{b}:(.+):([a-z_]+)$")
+    once_re = re.compile(rf"^rk:sc:once:{b}:(.+):([a-z0-9_]+)$")
+
+    def _val(logical: str) -> int:
+        try:
+            return int(cache.get(logical) or 0)
+        except Exception:  # pragma: no cover
+            return 0
+
+    for raw in _iter_cache_keys(f"rk:sc:max:{b}:*"):
+        logical = _strip_cache_prefix(raw, backend)
+        m = max_re.match(logical)
+        if not m:
+            continue
+        prefix, cat = m.group(1), m.group(2)
+        v = _val(logical)
+        if v > 0:
+            maxes.setdefault(prefix, {})[cat] = v
+
+    for raw in _iter_cache_keys(f"rk:sc:sum:{b}:*"):
+        logical = _strip_cache_prefix(raw, backend)
+        m = sum_re.match(logical)
+        if not m:
+            continue
+        prefix, cat = m.group(1), m.group(2)
+        sums.setdefault(prefix, {})[cat] = _val(logical)
+
+    for raw in _iter_cache_keys(f"rk:sc:once:{b}:*"):
+        logical = _strip_cache_prefix(raw, backend)
+        m = once_re.match(logical)
+        if not m:
+            continue
+        prefix, signal = m.group(1), m.group(2)
+        flags.setdefault(prefix, []).append(signal)
+
+    rows: list[dict] = []
+    for prefix, cat_max in maxes.items():
+        total = 0.0
+        cats = []
+        for cat in sorted(cat_max):
+            mx = cat_max[cat]
+            sm = sums.get(prefix, {}).get(cat, mx)
+            pts = mx + 0.5 * max(0, sm - mx)
+            total += pts
+            cats.append({"cat": cat, "max": mx, "sum": sm, "points": round(pts, 1)})
+        score = int(min(MAX_SCORE, round(total)))
+        rows.append(
+            {
+                "prefix": prefix,
+                "score": score,
+                "band": band_of(score),
+                "categories": cats,
+                "signals": sorted(flags.get(prefix, [])),
+            }
+        )
+    rows.sort(key=lambda r: (-r["score"], r["prefix"]))
+    return rows[: max(1, int(limit))]
+
+
+def day_signal_counts(day: str | None = None) -> dict[str, int]:
+    """某天（默认今天）各信号触发次数（``rk:sig:{day}:{signal}``），降序。"""
+    d = day or _day()
+    backend = _cache_backend()
+    head = f"rk:sig:{d}:"
+    out: dict[str, int] = {}
+    for raw in _iter_cache_keys(f"{head}*"):
+        logical = _strip_cache_prefix(raw, backend)
+        if not logical.startswith(head):
+            continue
+        name = logical[len(head):]
+        try:
+            val = int(cache.get(logical) or 0)
+        except Exception:  # pragma: no cover
+            val = 0
+        if val:
+            out[name] = val
+    return dict(sorted(out.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+# ---------------------------------------------------------------------------
 # 自学习取数：直方图分位数定阈建议 / 信号罕见度 / 挑战通过率（2026-12-25 §11）
 # ---------------------------------------------------------------------------
 

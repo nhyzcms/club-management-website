@@ -131,3 +131,84 @@ class AdminPageTest(TestCase):
         self.assertTrue(policy.risk_score_enabled)
         self.assertFalse(policy.risk_score_ban_enabled)
         self.assertEqual(policy.challenge_mode, "pow")
+
+
+class ActiveScoresTest(TestCase):
+    def setUp(self):
+        cache.clear()
+        set_policy(risk_score_enabled=True)
+
+    def test_lists_prefixes_sorted_with_categories_and_signals(self):
+        p1 = "203.0.113.5/32"
+        p2 = "198.51.100.7/32"
+        risk_score.note_signal(p1, "r1_scan")  # probe 50
+        risk_score.note_signal(p2, "new_token_burst")  # token 20
+        risk_score.note_signal(p2, "ip_hop")  # token 30 → 30 + 0.5*(50-30) = 40
+        rows = risk_score.active_scores()
+        self.assertEqual([r["prefix"] for r in rows], [p1, p2])
+        self.assertEqual(rows[0]["score"], 50)
+        self.assertEqual(rows[0]["band"], "observe")
+        self.assertIn("r1_scan", rows[0]["signals"])
+        self.assertEqual(rows[1]["score"], 40)
+        self.assertEqual(rows[1]["band"], "observe")
+        self.assertEqual({c["cat"] for c in rows[1]["categories"]}, {"token"})
+        self.assertEqual(sorted(rows[1]["signals"]), ["ip_hop", "new_token_burst"])
+
+    def test_ipv6_prefix_survives_key_parsing(self):
+        p6 = "2001:db8:abcd::/64"
+        risk_score.note_signal(p6, "r1_scan")
+        rows = risk_score.active_scores()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["prefix"], p6)
+        self.assertEqual(rows[0]["score"], 50)
+
+    def test_no_scores_when_disabled_or_empty(self):
+        set_policy(risk_score_enabled=False)
+        self.assertEqual(risk_score.note_signal("203.0.113.9/32", "r1_scan"), 0)
+        self.assertEqual(risk_score.active_scores(), [])
+
+    def test_day_signal_counts(self):
+        risk_score.note_signal("203.0.113.5/32", "r1_scan")
+        risk_score.note_signal("203.0.113.6/32", "r1_scan")
+        risk_score.note_signal("203.0.113.7/32", "write_burst")
+        self.assertEqual(
+            risk_score.day_signal_counts(), {"r1_scan": 2, "write_burst": 1},
+        )
+
+
+class ScoreStatusAdminTest(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.admin = User.objects.create_superuser(
+            username="score-admin", password="pw-test-123", email="a@example.com",
+        )
+        self.client = Client()
+        self.client.force_login(self.admin)
+
+    def test_page_renders_scores_and_filters(self):
+        set_policy(risk_score_enabled=True)
+        risk_score.note_signal("203.0.113.5/32", "r1_scan")
+        resp = self.client.get("/admin/riskboard/riskstatus/")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertIn("评分状态", body)
+        self.assertIn("203.0.113.5/32", body)
+        self.assertIn("r1_scan", body)
+        self.assertIn("probe", body)
+
+        resp = self.client.get("/admin/riskboard/riskstatus/?q=198.51")
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn("203.0.113.5/32", resp.content.decode())
+        self.assertIn("没有匹配", resp.content.decode())
+
+    def test_page_empty_state_and_disabled_banner(self):
+        resp = self.client.get("/admin/riskboard/riskstatus/")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertIn("没有任何 IP 前缀被记分", body)
+        self.assertIn("评分系统当前处于关闭状态", body)
+
+    def test_policy_page_links_to_score_status(self):
+        resp = self.client.get("/admin/riskboard/riskpolicy/1/change/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("/admin/riskboard/riskstatus/", resp.content.decode())
