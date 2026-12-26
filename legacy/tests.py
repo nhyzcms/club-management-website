@@ -2449,7 +2449,7 @@ class OldBrowserLandingTest(TestCase):
         self.assertIn("<!DOCTYPE HTML PUBLIC", self.html)
         self.assertIn("charset=gb2312", self.html)
         # IE3 忽略 <table align="center">；居中靠外层 100% 表格的 <td align="center">，
-        # 内层保持 620px 定宽。不用 <center>：IE8/IE9 会把按钮也一起居中。
+        # 内层保持 620px 定宽。不用 <center>：IE8/IE9 会把入口文字也一起居中。
         self.assertIn('align="center"', self.html)
         self.assertIn('align="left"', self.html)
         self.assertIn('width="620"', self.html)
@@ -2457,7 +2457,7 @@ class OldBrowserLandingTest(TestCase):
         self.assertNotIn("<style", self.html.lower())
         # HTML 4.01 不允许 <p> 里放块级 <table>；去掉外层 <p> 避免 IE3 解析异常。
         self.assertNotIn("<p><table", self.html.lower())
-        # IE6 跳过模块脚本，两个普通入口的位置仍在脚本之前。
+        # IE6 跳过模块脚本，三个普通入口仍在脚本之前。
         script = '<script type="module" src="/static/legacy/https-entry.js">'
         self.assertEqual(self.html.lower().count("<script"), 1)
         self.assertLess(self.html.index('href="/legacy/"'), self.html.index(script))
@@ -2479,9 +2479,12 @@ class OldBrowserLandingTest(TestCase):
         )
 
     def test_manual_links_cover_https_and_plain_http(self):
-        self.assertIn('href="https://8.153.145.175/"', self.html)
-        self.assertIn('href="/legacy/"', self.html)
-        self.assertIn('href="/legacy-retro/?charset=gbk"', self.html)
+        self.assertIn(
+            '<p><a id="full-site" href="https://8.153.145.175/">进入完整版(HTTPS, 适合现代浏览器)</a> | '
+            '<a href="/legacy/">只读精简版 (HTTP, 老浏览器入口)</a> | '
+            '<a href="/legacy-retro/?charset=gbk">Retro (GBK, 上古浏览器入口)</a></p>',
+            self.html,
+        )
 
     def test_page_names_the_cause_and_the_way_out(self):
         # 文案是这页唯一的说明渠道：说清「不是站点坏了」并给出精简版入口。
