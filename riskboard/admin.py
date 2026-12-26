@@ -34,6 +34,10 @@ class RiskPolicyAdmin(admin.ModelAdmin):
             "人机校验（8 个入口共用）",
             {"fields": ("challenge_mode", "challenge_difficulty")},
         ),
+        (
+            "观察期情报（ipchaxun.com.cn）",
+            {"fields": ("observe_intel_enabled", "ipchaxun_api_key", "observe_intel_daily_limit")},
+        ),
     )
 
     def has_add_permission(self, request):
