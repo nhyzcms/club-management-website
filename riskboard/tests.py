@@ -119,6 +119,7 @@ class AdminPageTest(TestCase):
             "risk_challenge_enabled": "on",
             "challenge_mode": "pow",
             "challenge_difficulty": "12",
+            "observe_intel_daily_limit": "200",
         })
         self.assertEqual(resp.status_code, 302)
         row = RiskPolicy.objects.get(pk=1)
@@ -212,3 +213,45 @@ class ScoreStatusAdminTest(TestCase):
         resp = self.client.get("/admin/riskboard/riskpolicy/1/change/")
         self.assertEqual(resp.status_code, 200)
         self.assertIn("/admin/riskboard/riskstatus/", resp.content.decode())
+
+
+class ObserveIntelAdminTest(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.admin = User.objects.create_superuser(
+            username="intel-admin", password="pw-test-123", email="intel@example.com",
+        )
+        self.client = Client()
+        self.client.force_login(self.admin)
+
+    def test_score_page_shows_intel(self):
+        from accounts import observe_intel
+
+        set_policy(risk_score_enabled=True, observe_intel_enabled=True)
+        prefix = "203.0.113.5/32"
+        risk_score.note_signal(prefix, "r1_scan")
+        cache.set(observe_intel.intel_key(prefix), {
+            "ip": "203.0.113.5", "type": "datacenter", "type_reason": "hosting ASN",
+            "proxy_score": 50, "is_hosting": True,
+            "asn": {"number": 64500, "name": "EXAMPLE-AS", "info": "示例云"},
+            "country": {"code": "US", "name": "美国"},
+            "threat": {"listed": False, "score": 0, "level": "low"},
+            "risk_factors": ["hosting"],
+            "fetched_at": "2026-12-27T04:00:00+08:00",
+        }, 3600)
+        resp = self.client.get("/admin/riskboard/riskstatus/")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertIn("观察情报", body)
+        self.assertIn("datacenter", body)
+        self.assertIn("示例云", body)
+        self.assertIn("proxy_score 50", body)
+
+    def test_policy_page_has_intel_fields(self):
+        resp = self.client.get("/admin/riskboard/riskpolicy/1/change/")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertIn("observe_intel_enabled", body)
+        self.assertIn("ipchaxun_api_key", body)
+        self.assertIn("observe_intel_daily_limit", body)
+        self.assertIn("观察期情报", body)

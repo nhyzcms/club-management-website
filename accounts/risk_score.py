@@ -137,6 +137,14 @@ def note_signal(prefix: str, signal: str, *, points: int | None = None) -> int:
         cache.incr(_hist_key(score))
     except Exception:  # pragma: no cover
         pass
+    # 观察档（30–59）：异步查一次 ipchaxun 情报（只读观察，失败/未开开关不影响计分）。
+    try:
+        if BAND_OBSERVE <= score < BAND_CHALLENGE:
+            from accounts import observe_intel
+
+            observe_intel.schedule(prefix)
+    except Exception:  # pragma: no cover
+        pass
     return score
 
 
