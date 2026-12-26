@@ -15,6 +15,7 @@ from common.models import Tag
 from tasks.serializers import CommentThreadHostMixin, SimpleUserSerializer
 
 from .models import COVER_MAX_SIZE, News, NewsDraft
+from .tag_counts import prefetch_news_tags, published_news_ids
 from .thumbnails import make_cover_thumbnail
 from attachments.models import Attachment
 from attachments.queries import attachments_of
@@ -64,8 +65,10 @@ class NewsTagSerializer(serializers.ModelSerializer):
         fields = ["id", "name", "color", "news_count"]
 
     def get_news_count(self, obj):
-        # 只计公开且已发布的新闻，避免标签云泄露未公开稿数量（审计 L-2）。
-        return obj.news.filter(public_q("news"), is_published=True).count()
+        if hasattr(obj, "news_count"):
+            return obj.news_count
+        # 写入响应中的标签可能刚发生变更，DRF 会清空原来的预取。
+        return obj.news.filter(pk__in=published_news_ids()).count()
 
 
 class NewsListSerializer(serializers.ModelSerializer):
@@ -185,7 +188,7 @@ class NewsDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializer):
             News.objects.filter(public_q("news"), is_published=True)
             .exclude(pk=obj.pk)
             .select_related("author", "author__profile")
-            .prefetch_related("tags")
+            .prefetch_related(prefetch_news_tags())
             .order_by("-published_at", "-created_at")[:3]
         )
         return NewsListSerializer(qs, many=True, context=self.context).data
