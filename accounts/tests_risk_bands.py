@@ -42,9 +42,13 @@ class ThrottleGateTest(TestCase):
         self.assertEqual(resp.json()["reason"], "risk_throttled")
 
     def test_html_navigation_429(self):
-        ok = self.client.get("/", HTTP_ACCEPT="text/html", REMOTE_ADDR="127.0.0.1")
+        ok = self.client.get(
+            "/version/", HTTP_ACCEPT="text/html", REMOTE_ADDR="127.0.0.1",
+        )
         self.assertEqual(ok.status_code, 200)
-        resp = self.client.get("/", HTTP_ACCEPT="text/html", REMOTE_ADDR="127.0.0.1")
+        resp = self.client.get(
+            "/version/", HTTP_ACCEPT="text/html", REMOTE_ADDR="127.0.0.1",
+        )
         # 导航请求的 429 会被站点统一的 ThrottleHTMLMiddleware 换成标准 429 页
         self.assertEqual(resp.status_code, 429)
         self.assertIn("后可重试", resp.content.decode())
