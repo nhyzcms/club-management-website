@@ -149,6 +149,8 @@ def _is_ie4(request):
 #: IE 1–3 都不认 UTF-8，中文页面统一用 GBK 字节 + GB2312 声明。
 #: IE1/IE2 只做象征式兼容：沿用 IE3 的 GBK 与降级分支，不追求完整排版。
 _OLD_IE_GBK_UA = re.compile(r"MSIE\s+[1-3](?:\.|\b)", re.IGNORECASE)
+# Navigator 3.04 on Win95 wraps Chinese inside tables when the GBK bytes are labelled GB2312.
+_NETSCAPE_304_WIN95_UA = "mozilla/3.04 (win95; u)"
 
 
 def _is_ie3(request):
@@ -505,11 +507,13 @@ def _render(template_name, context, status=200, request=None):
             use_gbk = selection == "gbk"
         else:
             selection = ""
+            use_gbk = is_ie3 or request.META.get("HTTP_USER_AGENT", "").lower() == _NETSCAPE_304_WIN95_UA
         query["charset"] = "utf-8"
         context["utf8_query"] = query.urlencode()
         query["charset"] = "gbk"
         context["gbk_query"] = query.urlencode()
         context["retro_charset"] = selection
+        context["form_charset"] = selection or ("gbk" if use_gbk else "")
         context["page_charset"] = "gb2312" if use_gbk else "utf-8"
     # 环境与版本逐页注入：横幅在 404 上也要出现（测试环境最容易撞见的就是 404）。
     for key, value in _site_meta(request).items():

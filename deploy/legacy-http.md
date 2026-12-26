@@ -195,7 +195,7 @@ curl -I http://8.153.145.175:52604/admin/     # 404
 
 # 80 的落地页与探测资源
 curl -I http://8.153.145.175/                 # 200 text/html; charset=gb2312 + Cache-Control: no-store
-curl -I -A "Mozilla/3.04 (Win95; I)" http://8.153.145.175/  # 同上
+curl -I -A "Mozilla/3.04 (Win95; U)" http://8.153.145.175/  # 同上
 curl -I http://8.153.145.175/old-browser/     # 同上
 curl -I http://8.153.145.175/static/legacy/https-entry.js  # 200 JavaScript
 curl -I https://8.153.145.175/static/legacy/blank.gif      # 200 image/gif

@@ -58,16 +58,16 @@
 <td width="2%">&nbsp;</td>
 <td width="26%" valign="top">
   <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
-  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">搜索新闻</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><font class="hd" color="#ffffff">搜索新闻</font></td></tr></table></td></tr>
   <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="8" cellspacing="0" border="0"><tr><td>
     <form method="get" action="{% url 'legacy_retro:news_list' %}" accept-charset="UTF-8">
-    {% if retro_charset %}<input type="hidden" name="charset" value="{{ retro_charset }}">{% endif %}
+    {% if form_charset %}<input type="hidden" name="charset" value="{{ form_charset }}">{% endif %}
     <input type="text" name="q" value="{{ keyword }}" size="18" maxlength="40"> <input type="submit" value="搜索">
     </form>
   </td></tr></table></td></tr>
   </table><br>
   <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
-  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">热门阅读</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><font class="hd" color="#ffffff">热门阅读</font></td></tr></table></td></tr>
   <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
   {% for n in hot %}
   <tr><td class="chip" valign="top">{{ forloop.counter|stringformat:"02d" }}.</td><td><a href="{% retro_url 'news_detail' n.id %}">{{ n.title }}</a><br><span class="date">阅读 {{ n.views }}</span></td></tr>
@@ -75,7 +75,7 @@
   </table></td></tr>
   </table><br>
   <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
-  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">标签</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><font class="hd" color="#ffffff">标签</font></td></tr></table></td></tr>
   <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="8" cellspacing="0" border="0"><tr><td>{% for t in tags %}<span class="chip">{{ t.name }} · {{ t.cnt }}</span> &nbsp;{% empty %}<span class="muted">暂无标签</span>{% endfor %}</td></tr></table></td></tr>
   </table>
 </td>

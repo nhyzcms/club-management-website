@@ -419,6 +419,31 @@ class IE3LayoutTest(LegacyTestCase):
 class OldBrowserRedirectTest(LegacyTestCase):
     """IE1–4 统一导流到 /legacy-retro/；IE5+ 和现代浏览器保持旧入口。"""
 
+    def test_netscape_304_defaults_to_gbk_with_gb2312_declaration(self):
+        ua = "Mozilla/3.04 (Win95; U)"
+        response = self.client.get("/legacy-retro/news/", HTTP_USER_AGENT=ua)
+        self.assertEqual(response["Content-Type"], "text/html; charset=gb2312")
+        body = response.content.decode("gbk")
+        self.assertIn('charset=gb2312', body)
+        self.assertIn('name="charset" value="gbk"', body)
+        self.assertIn("已过审的新闻标题", body)
+        vary = {header.strip().lower() for header in response["Vary"].split(",")}
+        self.assertIn("user-agent", vary)
+        self.assertNotIn("cookie", vary)
+
+        explicit = self.client.get("/legacy-retro/news/?charset=utf-8", HTTP_USER_AGENT=ua)
+        self.assertEqual(explicit["Content-Type"], "text/html; charset=utf-8")
+        other = self.client.get("/legacy-retro/news/", HTTP_USER_AGENT="Mozilla/3.03 (Win95; U)")
+        self.assertEqual(other["Content-Type"], "text/html; charset=utf-8")
+
+    def test_retro_dark_panels_have_html_foreground_colors(self):
+        home = self.client.get("/legacy-retro/").content.decode("utf-8")
+        self.assertIn('<font class="herotitle" color="#ffffff">', home)
+        self.assertIn('class="btndark" href="/"><font color="#eaf4ff">', home)
+        self.assertIn('<font class="hd" color="#ffffff">社团概览</font>', home)
+        self.assertIn('<font class="foot" color="#c7d7e6">', home)
+        self.assertIn('class="footlink" href="/"><font color="#8fc5ef">', home)
+
     def test_retro_encoding_choice_overrides_user_agent(self):
         gbk = self.client.get("/legacy-retro/?charset=gbk", HTTP_USER_AGENT="Mozilla/3.04 (Win95; I)")
         self.assertEqual(gbk["Content-Type"], "text/html; charset=gb2312")

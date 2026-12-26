@@ -27,7 +27,7 @@
 <td width="2%">&nbsp;</td>
 <td width="26%" valign="top">
   <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
-  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">文章信息</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><font class="hd" color="#ffffff">文章信息</font></td></tr></table></td></tr>
   <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
   <tr><td class="muted">发布</td><td align="right">{{ card.date|date:"Y.m.d" }}</td></tr>
   <tr><td class="muted">来源</td><td align="right">传媒社</td></tr>
@@ -36,7 +36,7 @@
   </table><br>
   {% if related %}
   <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
-  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">相关阅读</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><font class="hd" color="#ffffff">相关阅读</font></td></tr></table></td></tr>
   <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
   {% for r in related %}
   <tr><td><a href="{% retro_url 'news_detail' r.id %}">{{ r.title }}</a><br><span class="date">{{ r.date|date:"Y.m.d" }}</span></td></tr>

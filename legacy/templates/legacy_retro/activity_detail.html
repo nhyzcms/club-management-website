@@ -70,7 +70,7 @@
 <td width="2%">&nbsp;</td>
 <td width="26%" valign="top">
   <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
-  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">活动信息</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><font class="hd" color="#ffffff">活动信息</font></td></tr></table></td></tr>
   <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
   <tr><td class="muted">类型</td><td align="right">{{ card.type }}</td></tr>
   <tr><td class="muted">状态</td><td align="right">{{ card.state_label }}</td></tr>
@@ -82,7 +82,7 @@
   </table><br>
   {% if related %}
   <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
-  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">其它活动</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><font class="hd" color="#ffffff">其它活动</font></td></tr></table></td></tr>
   <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
   {% for r in related %}
   <tr><td><a href="{% retro_url 'activity_detail' r.id %}">{{ r.title }}</a><br><span class="date">{{ r.state_label }}{% if r.end %} · {{ r.end|date:"Y.m.d" }}{% endif %}</span></td></tr>

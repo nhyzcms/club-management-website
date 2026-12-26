@@ -33,7 +33,8 @@
 
 - 两套共用 `legacy/views.py`、`legacy/queries.py`、`legacy/images.py`、`legacy/sanitize.py`、`legacy/tests.py`；`_render()` 按 `request.legacy_retro` 切换模板目录与样式版本号。
 - 图片转码 `images._convert` 优先调用原生扩展 `club_native`（经 `common/native_image.py` 校验为 SOF0 baseline JPEG 后才落盘），未安装扩展、AVIF 等不支持格式或设 `NATIVE_IMAGE_ENABLED=0` 时自动回退 Pillow；token、缓存文件名与签名完全一致，切换实现无需清缓存。
-- retro 走同一套只读/限流/缓存/安全响应头。IE1–3 默认使用 GBK（`charset=gb2312`），其他 UA 默认 UTF-8。页首 ASCII 链接以 `?charset=gbk` / `?charset=utf-8` 覆盖默认值，站内导航、筛选、分页和搜索随请求携带该参数。共享缓存须保留原查询串并尊重 `Vary: User-Agent`。
+- retro 走同一套只读/限流/缓存/安全响应头。IE1–3 和实测 Netscape `Mozilla/3.04 (Win95; U)` 默认使用 GBK 字节并声明 `charset=gb2312`，其他 UA 默认 UTF-8。页首 ASCII 链接以 `?charset=gbk` / `?charset=utf-8` 覆盖默认值，站内导航、筛选、分页和搜索随请求携带该参数。共享缓存须保留原查询串并尊重 `Vary: User-Agent`。
+- Netscape 3.04 的探针显示 `gb2312` 声明下 GBK 扩展字「镕」可读，单栏和图文并排的中文均能自动换行。声明 `gbk` 时中文字可读，但长中文会撑宽表格。深色面板和其中的链接使用 `<font color>` 提供 HTML 前景色，保留原 CSS 类。
 
 ## 代码地图
 
