@@ -28,6 +28,7 @@ from .models import (
     UploadPolicy,
 )
 from .policy import invalidate_policy_cache
+from riskboard.models import RiskPolicy
 
 POLICY_MODEL_OF = {
     # AuthPolicy
@@ -71,6 +72,13 @@ POLICY_MODEL_OF = {
     "comments_enabled": ContentPolicy,
     "comment_max_depth": ContentPolicy,
     "dms_enabled": ContentPolicy,
+    # RiskPolicy（2026-12-25 新风控）
+    "risk_score_enabled": RiskPolicy,
+    "risk_challenge_enabled": RiskPolicy,
+    "risk_throttle_enabled": RiskPolicy,
+    "risk_score_ban_enabled": RiskPolicy,
+    "challenge_mode": RiskPolicy,
+    "challenge_difficulty": RiskPolicy,
 }
 
 

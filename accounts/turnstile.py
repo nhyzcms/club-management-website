@@ -25,8 +25,14 @@ def _secret_key():
 
 
 def challenge_mode() -> str:
-    """人机校验模式（2026-12-25 新风控）：``turnstile``（默认）/``pow``（自研）/``off``。"""
-    mode = str(getattr(settings, "CHALLENGE_MODE", "turnstile") or "turnstile").strip().lower()
+    """人机校验模式（后台「风控系统」可配）：``turnstile``（默认）/``pow``（自研）/``off``。"""
+    try:
+        from common.policy import get_policy
+
+        mode = str(getattr(get_policy(), "challenge_mode", "turnstile") or "turnstile")
+    except Exception:  # pragma: no cover - 策略读不到按默认
+        mode = "turnstile"
+    mode = mode.strip().lower()
     return mode if mode in ("turnstile", "pow", "off") else "turnstile"
 
 

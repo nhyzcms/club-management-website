@@ -5,6 +5,7 @@ from django.test import Client, TestCase, override_settings
 
 from accounts import risk_score
 from accounts.models import RiskBan
+from common.testing import set_policy
 
 PREFIX = "127.0.0.1/32"
 
@@ -14,12 +15,11 @@ def _fill(*signals: str) -> None:
         risk_score.note_signal(PREFIX, sig)
 
 
-@override_settings(
-    RISK_BAN_ENABLED=True, RISK_SCORE_ENABLED=True, RISK_THROTTLE_ENABLED=True,
-)
+@override_settings(RISK_BAN_ENABLED=True)
 class ThrottleGateTest(TestCase):
     def setUp(self):
         cache.clear()
+        set_policy(risk_score_enabled=True, risk_throttle_enabled=True)
         # r3_login_spray(credential 50) + ip_hop(token 30) = 80 → throttle 档
         _fill("r3_login_spray", "ip_hop")
         self.assertEqual(risk_score.band_of(risk_score.score_of(PREFIX)), "throttle")
@@ -40,10 +40,10 @@ class ThrottleGateTest(TestCase):
         self.assertIn("后可重试", resp.content.decode())
 
     def test_off_by_default(self):
-        with override_settings(RISK_THROTTLE_ENABLED=False):
-            resp = self.client.get(
-                "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
-            )
+        set_policy(risk_throttle_enabled=False)
+        resp = self.client.get(
+            "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
+        )
         self.assertEqual(resp.status_code, 200)
 
     def test_auth_entry_exempt(self):
@@ -62,12 +62,11 @@ class ThrottleGateTest(TestCase):
         self.assertEqual(resp.status_code, 200)
 
 
-@override_settings(
-    RISK_BAN_ENABLED=True, RISK_SCORE_ENABLED=True, RISK_SCORE_BAN_ENABLED=True,
-)
+@override_settings(RISK_BAN_ENABLED=True)
 class ScoreBanGateTest(TestCase):
     def setUp(self):
         cache.clear()
+        set_policy(risk_score_enabled=True, risk_score_ban_enabled=True)
         # r3_login_spray(credential 50) + ua_mismatch(token 60) = 110 → 截断 100 → ban 档
         _fill("r3_login_spray", "ua_mismatch")
         self.assertEqual(risk_score.band_of(risk_score.score_of(PREFIX)), "ban")
@@ -82,10 +81,10 @@ class ScoreBanGateTest(TestCase):
         )
 
     def test_off_by_default(self):
-        with override_settings(RISK_SCORE_BAN_ENABLED=False):
-            resp = self.client.get(
-                "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
-            )
+        set_policy(risk_score_ban_enabled=False)
+        resp = self.client.get(
+            "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
+        )
         self.assertEqual(resp.status_code, 200)
         self.assertFalse(RiskBan.objects.filter(rule="r9_score").exists())
 
