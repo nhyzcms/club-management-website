@@ -419,6 +419,25 @@ class IE3LayoutTest(LegacyTestCase):
 class OldBrowserRedirectTest(LegacyTestCase):
     """IE1–4 统一导流到 /legacy-retro/；IE5+ 和现代浏览器保持旧入口。"""
 
+    def test_retro_encoding_choice_overrides_user_agent(self):
+        gbk = self.client.get("/legacy-retro/?charset=gbk", HTTP_USER_AGENT="Mozilla/3.04 (Win95; I)")
+        self.assertEqual(gbk["Content-Type"], "text/html; charset=gb2312")
+        self.assertIn('charset=gb2312', gbk.content.decode("gbk"))
+        self.assertIn('href="/legacy-retro/news/?charset=gbk"', gbk.content.decode("gbk"))
+        self.assertFalse(gbk.cookies)
+
+        utf8 = self.client.get("/legacy-retro/?charset=utf-8", HTTP_USER_AGENT=IE3_UA)
+        self.assertEqual(utf8["Content-Type"], "text/html; charset=utf-8")
+        self.assertIn('charset=utf-8', utf8.content.decode("utf-8"))
+        self.assertIn('href="/legacy-retro/news/?charset=utf-8"', utf8.content.decode("utf-8"))
+
+    def test_retro_encoding_switch_keeps_search_and_page(self):
+        response = self.client.get("/legacy-retro/news/?q=%D0%C2%CE%C5&page=2&charset=gbk")
+        body = response.content.decode("gbk")
+        self.assertIn('name="q" value="新闻"', body)
+        self.assertIn('name="charset" value="gbk"', body)
+        self.assertIn('href="?q=%E6%96%B0%E9%97%BB&amp;page=2&amp;charset=utf-8"', body)
+
     def test_ie1_to_ie4_redirects(self):
         for ua in (IE1_UA, IE2_UA, IE3_UA, IE4_UA):
             response = self.client.get("/legacy/", headers={"user-agent": ua})
@@ -2401,8 +2420,10 @@ class OldBrowserLandingTest(TestCase):
         self.assertNotIn("<style", self.html.lower())
         # HTML 4.01 不允许 <p> 里放块级 <table>；去掉外层 <p> 避免 IE3 解析异常。
         self.assertNotIn("<p><table", self.html.lower())
-        # IE6 里任何外链都可能拖慢甚至拖垮首屏，页面必须一眼就能开。
-        self.assertNotIn("<script", self.html.lower())
+        # IE6 跳过模块脚本，两个普通入口的位置仍在脚本之前。
+        script = '<script type="module" src="/static/legacy/https-entry.js">'
+        self.assertEqual(self.html.lower().count("<script"), 1)
+        self.assertLess(self.html.index('href="/legacy/"'), self.html.index(script))
         self.assertNotIn('rel="stylesheet"', self.html)
         self.assertNotIn("@import", self.html)
 
@@ -2420,15 +2441,15 @@ class OldBrowserLandingTest(TestCase):
             'IE3 会忽略 <table align="center">，居中必须由外层单元格承担',
         )
 
-    def test_links_stay_on_plain_http(self):
-        # 落地页只能往明文里带：出现 https 链接，IE6 点下去就是握手失败。
-        self.assertNotIn("https://", self.html)
+    def test_manual_links_cover_https_and_plain_http(self):
+        self.assertIn('href="https://8.153.145.175/"', self.html)
         self.assertIn('href="/legacy/"', self.html)
+        self.assertIn('href="/legacy-retro/?charset=gbk"', self.html)
 
     def test_page_names_the_cause_and_the_way_out(self):
         # 文案是这页唯一的说明渠道：说清「不是站点坏了」并给出精简版入口。
         self.assertIn("精简版", self.html)
-        self.assertIn("TLS1.2", self.html)
+        self.assertIn("TLS 1.2", self.html)
 
 
 class LegacyCssCompatTest(TestCase):

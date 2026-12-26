@@ -1,7 +1,8 @@
 {% extends "legacy_retro/base.html" %}
+{% load retro_links %}
 {% block title %}{{ card.title }} · 教程集锦{% endblock %}
 {% block content %}
-<span class="crumb"><a href="{% url 'legacy_retro:home' %}">主页</a> / <a href="{% url 'legacy_retro:tutorials_list' %}">教程集锦</a> / {{ card.title }}</span><br><br>
+<span class="crumb"><a href="{% retro_url 'home' %}">主页</a> / <a href="{% retro_url 'tutorials_list' %}">教程集锦</a> / {{ card.title }}</span><br><br>
 <span class="pagehead">{{ card.title }}</span><br>
 <span class="smalldim">{{ card.uploader }} · {{ card.views }} 播放 · {{ card.favorites }} 收藏 · {{ card.date|date:"Y.m.d" }}</span>
 <hr size="1" noshade>
@@ -20,7 +21,7 @@
     <p class="small">文件名：{{ card.file_name }}</p>
     {% else %}<p class="small">原件暂不可用。</p>{% endif %}
     <hr size="1" noshade>
-    <a href="{% url 'legacy_retro:tutorials_list' %}">&laquo; 返回教程列表</a>
+    <a href="{% retro_url 'tutorials_list' %}">&laquo; 返回教程列表</a>
   </td></tr></table>
   </td></tr></table>
   {% if card.desc %}

@@ -33,7 +33,7 @@
 
 - 两套共用 `legacy/views.py`、`legacy/queries.py`、`legacy/images.py`、`legacy/sanitize.py`、`legacy/tests.py`；`_render()` 按 `request.legacy_retro` 切换模板目录与样式版本号。
 - 图片转码 `images._convert` 优先调用原生扩展 `club_native`（经 `common/native_image.py` 校验为 SOF0 baseline JPEG 后才落盘），未安装扩展、AVIF 等不支持格式或设 `NATIVE_IMAGE_ENABLED=0` 时自动回退 Pillow；token、缓存文件名与签名完全一致，切换实现无需清缓存。
-- retro 走同一套只读/限流/缓存/安全响应头；IE3 访问 retro 时 `_render()` 仍按 GBK（`charset=gb2312`）输出。
+- retro 走同一套只读/限流/缓存/安全响应头。IE1–3 默认使用 GBK（`charset=gb2312`），其他 UA 默认 UTF-8。页首 ASCII 链接以 `?charset=gbk` / `?charset=utf-8` 覆盖默认值，站内导航、筛选、分页和搜索随请求携带该参数。共享缓存须保留原查询串并尊重 `Vary: User-Agent`。
 
 ## 代码地图
 

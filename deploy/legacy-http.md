@@ -16,24 +16,11 @@
 - 主站不变：生产 `https://8.153.145.175/`，测试 `https://8.153.145.175:52603/`。
 - HTTPS 443 与明文 80 双入口并存；**HTTP 只给 legacy 只读页（含 retro 前端）**，不是整站明文。`/legacy-retro/` 是任意浏览器可访问的隐藏入口，不设访问限制。
 - **IE1–4 访问 `/legacy/…` 会被应用中间件 302 到 `/legacy-retro/…`（保留子路径与查询串）；`/legacy-new/…` 是旧预览地址，301 到 `/legacy-retro/…`。** nginx 不能只代理 `/legacy/`：**80 和 443 都要把 `/legacy-retro/` 与 `/legacy-new` 代理给应用**，否则会落进 `location /` 的 404 或 SPA 兜底。
-- 80 按 UA 分流到 `/old-browser/` 落地页的规则（MSIE 1–8、Trident 4–7、Opera 8–9、Firefox 3）见 `legacy/README.md`；`/legacy/`、`/legacy-retro/`、`/legacy-new`、`/static/legacy/` 等路径在 80 上直接用 `^~` 前缀命中，不再被 `/` 的 302 拦走。
-- 测试的明文入口不出现在页面上：生产 IP 带 HSTS，页脚若挂 `http://…:52604/` 会被现代浏览器升级到 `https://…:52604/`，而 52604 只监听明文 → 400。
+- 80 上的 `/legacy/`、`/legacy-retro/`、`/legacy-new`、`/static/legacy/` 等路径直接命中各自配置，其余 GET / HEAD 使用 `/old-browser/` 的内容。
 
 ## 生产 nginx:80
 
-80 承担两件事：给旧浏览器一个能打开的落地页（`/old-browser/`），其余走 HTTPS。**80 与 443 都要补 `/legacy-retro/`、`/legacy-new` 的代理**（见本节 `location` 与「生产 nginx:443」）；443 的 `/legacy/` 保持原样，不要改成 301 到 HTTP（原因见下）。
-
-先在 `http` 上下文（`conf.d/*.conf` 顶部即可）定义老浏览器判定。只认确定的旧 UA，其余默认 0——现代浏览器、机器人、App 壳都继续走 HTTPS 301：
-
-```nginx
-map $http_user_agent $club_old_browser {
-    default 0;
-    "~*MSIE [1-8]\."    1;   # IE1–8
-    "~*Trident/[4-7]\." 1;   # IE9/10/11 的兼容模式（能握手，但跑不了 ES2020）
-    "~*Opera/[89]\."    1;
-    "~*Firefox/3\."     1;
-}
-```
+落地页保留完整版、只读精简版和 Retro (GBK) 普通链接。支持主站所需现代语法的浏览器会尝试加载同主机 443 上的 `/static/legacy/blank.gif`，图片成功加载才自动进入原 HTTPS 地址。浏览器地址栏保留原路径、查询串和片段，脚本遇到错误或超时则保留落地页。明确访问旧入口时也可以直接使用其明文地址。
 
 ```nginx
 server {
@@ -53,7 +40,7 @@ server {
     }
 
     # IE1–4 从 /legacy/ 302 到 /legacy-retro/，新前端必须也能被代理到。
-    # ^~ 先于 location / 命中，老浏览器不会被 UA 分流拦到落地页。
+    # ^~ 先于 location / 命中，直接访问 retro 时跳过落地页。
     location = /legacy-retro { return 301 /legacy-retro/; }
     location ^~ /legacy-retro/ {
         proxy_pass http://unix:/opt/club/run/gunicorn.sock;
@@ -72,18 +59,20 @@ server {
     }
 
     # 老浏览器落地页：static/legacy/old-browser.html 的 collectstatic 产物（GBK/GB2312，
-    # 纯 HTML 属性/表格布局，不含 <style>）。alias 指单个文件，gunicorn 挂了也能回；
+    # HTML 属性/表格布局，脚本为可选增强）。alias 指单个文件，gunicorn 挂了也能回；
     # 不要继承 server 级的 charset utf-8；IE3 不认 UTF-8，响应头/meta 都要 GB2312。
     location = /old-browser/ {
         alias /opt/club/staticfiles/legacy/old-browser.html;
         default_type text/html;
         charset gb2312;
+        add_header Cache-Control "no-store" always;
     }
     # 若 /old-browser/ 用 rewrite 落到静态路径，这个精确匹配也要保留 GB2312。
     location = /static/legacy/old-browser.html {
         alias /opt/club/staticfiles/legacy/old-browser.html;
         default_type text/html;
         charset gb2312;
+        add_header Cache-Control "no-store" always;
     }
 
     # 与现有 443 server 的静态/媒体配置一致（nginx alias；DEBUG=0 时应用不代静态文件）。
@@ -91,27 +80,19 @@ server {
     location ^~ /media/         { alias /opt/club/data/media/; }
 
     location / {
-        # 同一 URL 按 UA 给不同状态码，必须声明变体头：少了它，301 可能被缓存给
-        # 所有 UA，现代浏览器也会被拖进落地页。
-        add_header Vary User-Agent always;
-        add_header Cache-Control "no-store" always;
-
-        # if 里只放 return（nginx 官方认可的唯一安全用法），别写 proxy_pass。
-        if ($club_old_browser) { return 302 /old-browser/; }
-        return 301 https://$host$request_uri;
+        if ($request_method !~ ^(GET|HEAD)$) { return 301 https://$host$request_uri; }
+        rewrite ^ /old-browser/ last;
     }
 }
 ```
 
 **为什么必须在 80 分流**：443 只收 TLS 1.2+（强制 TLS 1.0/1.1 会 `tlsv1 alert protocol version`），而 XP 上的 IE6/7 最高只到 TLS 1.0，握手阶段就被拒，服务器一个字节的 HTTP 都发不出去。所以「在 HTTPS 页面里提示旧浏览器再跳 legacy」对它们等于不存在——它们只能走明文 80。
 
-IE6 的实际路径：输入 `8.153.145.175` → 80 → `302 /old-browser/` → 看说明 → 点「进入精简版」→ `/legacy/`，全程不碰 TLS。IE1–4 到 `/legacy/…` 后由应用中间件 302 去 `/legacy-retro/…`。
-
-**不要**把生产 443 的 `location /legacy/` 改成 301 到 HTTP：生产 IP 有 HSTS，现代浏览器会 HTTP→HTTPS→301→HTTP 循环。HTTPS legacy 保留给现代浏览器，IE6 直接走 80。
+IE6 从 80 读到落地页，点「进入只读精简版」走 `/legacy/`。Netscape 3.04 可以点 `Retro (GBK)` 直接走 `/legacy-retro/?charset=gbk`。IE1–4 发起 `/legacy/…` 请求时，仍由应用中间件转到 `/legacy-retro/…`。
 
 ## 生产 nginx:443（现有 server 内补）
 
-443 的 `/legacy/` 保持原样，但现有 443 server 里也要补 retro 与新前端地址的代理（同样 `^~` 先于 SPA 的 `location /`）：
+443 的 `/legacy/` 保持原样。确认 `/static/legacy/blank.gif` 从既有静态资源路径返回有效 GIF，本机才能完成 HTTPS 探测。现有 443 server 里也要补 retro 与新前端地址的代理（同样 `^~` 先于 SPA 的 `location /`）：
 
 ```nginx
     # /legacy-retro/ 是 IE1–4 被中间件 302 之后的真实落点，必须走应用。
@@ -212,12 +193,14 @@ curl -I https://8.153.145.175/legacy-retro/   # 200
 curl -I https://8.153.145.175:52603/legacy-retro/  # 200
 curl -I http://8.153.145.175:52604/admin/     # 404
 
-# 80 的 UA 分流
-curl -I http://8.153.145.175/                 # 301 → https，且带 Vary: User-Agent
-curl -I -A "Mozilla/2.0 (compatible; MSIE 1.0; Windows 95)" http://8.153.145.175/   # 302 → /old-browser/
-curl -I -A "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)" http://8.153.145.175/   # 302 → /old-browser/
-curl -I http://8.153.145.175/old-browser/     # 200 text/html
-curl -I -A "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)" http://8.153.145.175/legacy/  # 200（不在 302 名单里）
+# 80 的落地页与探测资源
+curl -I http://8.153.145.175/                 # 200 text/html; charset=gb2312 + Cache-Control: no-store
+curl -I -A "Mozilla/3.04 (Win95; I)" http://8.153.145.175/  # 同上
+curl -I http://8.153.145.175/old-browser/     # 同上
+curl -I http://8.153.145.175/static/legacy/https-entry.js  # 200 JavaScript
+curl -I https://8.153.145.175/static/legacy/blank.gif      # 200 image/gif
+curl -I -A "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)" http://8.153.145.175/legacy/  # 200
+curl -I 'http://8.153.145.175/legacy-retro/news/?charset=gbk'  # 200 charset=gb2312
 
 # retro / 旧预览地址（HTTPS 与明文 80 都要通）
 curl -I http://8.153.145.175/legacy-retro/    # 200

@@ -1,7 +1,8 @@
 {% extends "legacy_retro/base.html" %}
+{% load retro_links %}
 {% block title %}{{ card.title }} · 南汇一中传媒社{% endblock %}
 {% block content %}
-<span class="crumb"><a href="{% url 'legacy_retro:home' %}">主页</a> / <a href="{% url 'legacy_retro:activities_list' %}">活动</a> / {{ card.title }}</span><br><br>
+<span class="crumb"><a href="{% retro_url 'home' %}">主页</a> / <a href="{% retro_url 'activities_list' %}">活动</a> / {{ card.title }}</span><br><br>
 <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
 <td width="72%" valign="top">
   <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
@@ -62,7 +63,7 @@
     {% endif %}
     {% if card.type_key == "survey" %}<p class="small">本活动为调研，精简版不显示问卷题目，也不接收作答；参与请使用<a href="/">完整版</a>。</p>{% endif %}
     <hr size="1" noshade>
-    <a href="{% url 'legacy_retro:activities_list' %}">&laquo; 返回活动列表</a>
+    <a href="{% retro_url 'activities_list' %}">&laquo; 返回活动列表</a>
   </td></tr></table>
   </td></tr></table>
 </td>
@@ -84,7 +85,7 @@
   <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">其它活动</span></td></tr></table></td></tr>
   <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
   {% for r in related %}
-  <tr><td><a href="{% url 'legacy_retro:activity_detail' r.id %}">{{ r.title }}</a><br><span class="date">{{ r.state_label }}{% if r.end %} · {{ r.end|date:"Y.m.d" }}{% endif %}</span></td></tr>
+  <tr><td><a href="{% retro_url 'activity_detail' r.id %}">{{ r.title }}</a><br><span class="date">{{ r.state_label }}{% if r.end %} · {{ r.end|date:"Y.m.d" }}{% endif %}</span></td></tr>
   {% endfor %}
   </table></td></tr>
   </table>
