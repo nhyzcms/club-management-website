@@ -652,6 +652,11 @@ class SongQueueExport(models.Model):
     自动补水追加的新歌在比较范围之外，不会误报。
     """
 
+    class Kind(models.TextChoices):
+        MANUAL = "manual", "人工导出"
+        AUTOMATIC = "automatic", "自动快照"
+
+    kind = models.CharField("快照来源", max_length=12, choices=Kind.choices, default=Kind.MANUAL)
     season = models.ForeignKey(
         SongSeason, verbose_name="学期", on_delete=models.CASCADE, related_name="queue_exports",
     )
@@ -682,6 +687,8 @@ class SongWeekReport(models.Model):
     iso_year = models.PositiveSmallIntegerField("ISO 年")
     iso_week = models.PositiveSmallIntegerField("ISO 周")
     sent_at = models.DateTimeField("发送时间", null=True, blank=True)
+    snapshot = models.JSONField("已发送周报", default=dict, blank=True)
+    corrections = models.JSONField("发送后更正", default=list, blank=True)
     created_at = models.DateTimeField("创建时间", auto_now_add=True)
 
     class Meta:

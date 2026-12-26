@@ -1521,6 +1521,11 @@ export default function SongManagePage() {
                     {report.counts.replaced > 0 && ` · 替换 ${report.counts.replaced}`}
                     {report.reported_at ? " · 通知已发送" : " · 通知待发送"}
                   </p>
+                  {report.corrections?.map((entry) => (
+                    <p className="muted" key={entry.item_id + "-" + entry.at}>
+                      播放更正 · 已撤销《{entry.title}》的播放记录
+                    </p>
+                  ))}
                   {report.rows.length === 0 ? (
                     <p className="muted">这一周没有播放记录。</p>
                   ) : (

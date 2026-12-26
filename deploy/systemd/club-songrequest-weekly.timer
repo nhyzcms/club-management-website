@@ -1,0 +1,9 @@
+[Unit]
+Description=Settle and retry club song-request weekly reports
+
+[Timer]
+OnCalendar=*-*-* *:05/15:00 Asia/Shanghai
+Persistent=true
+
+[Install]
+WantedBy=timers.target
