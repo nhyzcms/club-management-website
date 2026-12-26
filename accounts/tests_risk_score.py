@@ -11,22 +11,31 @@ from django.core.cache import cache
 from django.test import RequestFactory, TestCase, override_settings
 
 from accounts import challenge, risk_score, turnstile
+from common.testing import set_policy
 
 
-class RiskScoreTest(TestCase):
+class RiskScoreDefaultsTest(TestCase):
     def setUp(self):
         cache.clear()
 
     def test_disabled_by_default(self):
         self.assertFalse(risk_score.enabled())
         self.assertFalse(risk_score.challenge_enabled())
+        self.assertFalse(risk_score.throttle_enabled())
+        self.assertFalse(risk_score.score_ban_enabled())
 
-    @override_settings(RISK_SCORE_ENABLED=True, RISK_CHALLENGE_ENABLED=True)
+
+class RiskScoreTest(TestCase):
+    def setUp(self):
+        cache.clear()
+        set_policy(risk_score_enabled=True)
+
     def test_challenge_enabled_requires_both(self):
+        set_policy(risk_challenge_enabled=True)
         self.assertTrue(risk_score.challenge_enabled())
 
-    @override_settings(RISK_SCORE_ENABLED=True, RISK_CHALLENGE_ENABLED=False)
     def test_challenge_off_when_only_score_on(self):
+        set_policy(risk_challenge_enabled=False)
         self.assertTrue(risk_score.enabled())
         self.assertFalse(risk_score.challenge_enabled())
 
@@ -76,8 +85,8 @@ class ChallengeTest(TestCase):
         self.assertIn("crypto.subtle.digest", body)
         self.assertNotIn("challenges.cloudflare.com", body)
 
-    @override_settings(RISK_CHALLENGE_DIFFICULTY=8)
     def test_verify_sets_pass_cookie_then_has_pass(self):
+        set_policy(challenge_difficulty=8)
         salt = "a" * 32
         difficulty = 8
         expires = int(time.time()) + 100
@@ -104,8 +113,8 @@ class ChallengeTest(TestCase):
         # 没带 cookie → 不过
         self.assertFalse(challenge.has_pass(RequestFactory().get("/", REMOTE_ADDR="127.0.0.1")))
 
-    @override_settings(RISK_CHALLENGE_DIFFICULTY=8)
     def test_verify_rejects_bad_proof(self):
+        set_policy(challenge_difficulty=8)
         salt = "b" * 32
         difficulty = 8
         expires = int(time.time()) + 100
@@ -153,8 +162,8 @@ class PowChallengeModeTest(TestCase):
         self.assertEqual(resp.status_code, 200)
         return resp.json()
 
-    @override_settings(CHALLENGE_MODE="pow", RISK_CHALLENGE_DIFFICULTY=8)
     def test_issue_then_verify_token(self):
+        set_policy(challenge_mode="pow", challenge_difficulty=8)
         q = self._issue()
         nonce = _solve(q["salt"], q["difficulty"])
         token = json.dumps({**q, "nonce": nonce})
@@ -162,23 +171,25 @@ class PowChallengeModeTest(TestCase):
         # 一次性：同 token 再验不通过
         self.assertFalse(turnstile.passes_turnstile(None, token))
 
-    @override_settings(CHALLENGE_MODE="pow", RISK_CHALLENGE_DIFFICULTY=8)
     def test_rejects_bad_or_empty(self):
+        set_policy(challenge_mode="pow", challenge_difficulty=8)
         self.assertFalse(turnstile.passes_turnstile(None, ""))
         self.assertFalse(turnstile.passes_turnstile(None, "not-json"))
         q = self._issue()
         self.assertFalse(turnstile.passes_turnstile(None, json.dumps({**q, "nonce": "1", "sig": "0" * 32})))
 
-    @override_settings(CHALLENGE_MODE="pow", TURNSTILE_SITE_KEY="k", TURNSTILE_SECRET_KEY="s")
+    @override_settings(TURNSTILE_SITE_KEY="k", TURNSTILE_SECRET_KEY="s")
     def test_public_fields_switch_to_pow(self):
+        set_policy(challenge_mode="pow")
         fields = turnstile.public_turnstile_fields()
         self.assertEqual(fields["challenge_mode"], "pow")
         self.assertTrue(fields["pow_challenge_enabled"])
         self.assertFalse(fields["turnstile_enabled"])
         self.assertEqual(fields["turnstile_site_key"], "")
 
-    @override_settings(CHALLENGE_MODE="off", TURNSTILE_SITE_KEY="k", TURNSTILE_SECRET_KEY="s")
+    @override_settings(TURNSTILE_SITE_KEY="k", TURNSTILE_SECRET_KEY="s")
     def test_off_mode_passes(self):
+        set_policy(challenge_mode="off")
         self.assertTrue(turnstile.passes_turnstile(None, ""))
         fields = turnstile.public_turnstile_fields()
         self.assertEqual(fields["challenge_mode"], "off")
@@ -190,6 +201,7 @@ class SelfLearningTest(TestCase):
 
     def setUp(self):
         cache.clear()
+        set_policy(risk_score_enabled=True)
 
     def test_hints_need_min_samples(self):
         risk_score.note_signal("192.0.2.1/32", "r1_scan")
