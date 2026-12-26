@@ -438,11 +438,23 @@ class OldBrowserRedirectTest(LegacyTestCase):
 
     def test_retro_dark_panels_have_html_foreground_colors(self):
         home = self.client.get("/legacy-retro/").content.decode("utf-8")
-        self.assertIn('<font class="herotitle" color="#ffffff">', home)
+        self.assertIn('<font class="herotitle" color="#ffffff" size="7"><b>', home)
         self.assertIn('class="btndark" href="/"><font color="#eaf4ff">', home)
         self.assertIn('<font class="hd" color="#ffffff">社团概览</font>', home)
         self.assertIn('<font class="foot" color="#c7d7e6">', home)
         self.assertIn('class="footlink" href="/"><font color="#8fc5ef">', home)
+
+    def test_retro_uses_ascii_separators_and_html_heading_sizes(self):
+        ua = "Mozilla/3.04 (Win95; U)"
+        home = self.client.get("/legacy-retro/?charset=gbk", HTTP_USER_AGENT=ua).content.decode("gbk")
+        self.assertNotIn("&nbsp;|&nbsp;", home)
+        self.assertIn(">首页</a> |", home)
+        self.assertIn('class="brandlink" href="/legacy-retro/?charset=gbk"><font size="5"><b>', home)
+        self.assertIn('<font class="sectiontitle" size="4"><b>最新消息</b></font>', home)
+
+        news = self.client.get("/legacy-retro/news/", HTTP_USER_AGENT=ua).content.decode("gbk")
+        self.assertIn('<font class="pagehead" size="5"><b>新闻</b></font>', news)
+        self.assertIn('<font size="4"><b>已过审的新闻标题</b></font>', news)
 
     def test_retro_encoding_choice_overrides_user_agent(self):
         gbk = self.client.get("/legacy-retro/?charset=gbk", HTTP_USER_AGENT="Mozilla/3.04 (Win95; I)")

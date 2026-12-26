@@ -19,6 +19,7 @@ h5 { color: #052b56; font-size: 14px; font-weight: bold; }
 .smalldim { color: #6b7686; }
 .date { color: #6b7686; }
 .titlelink { color: #0756a2; font-size: 20px; font-weight: bold; text-decoration: none; }
+a.brandlink font, a.titlelink font { font-size: inherit; }
 .summary { color: #334155; }
 .sectiontitle { color: #052b56; font-size: 20px; font-weight: bold; }
 .foot { color: #c7d7e6; }

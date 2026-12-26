@@ -8,7 +8,7 @@
   <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
   <table width="100%" cellpadding="14" cellspacing="0" border="0"><tr><td>
     <h1>{{ card.title }}</h1>
-    <span class="date">{{ author }} &nbsp;·&nbsp; {{ card.date|date:"Y.m.d" }} &nbsp;·&nbsp; 阅读 {{ card.views }} &nbsp;·&nbsp; 来源：传媒社</span>
+    <span class="date">{{ author }} · {{ card.date|date:"Y.m.d" }} · 阅读 {{ card.views }} · 来源：传媒社</span>
     {% if cover_fallback %}<br><br><table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center"><img src="{{ cover_fallback }}" alt="{{ card.title }}" width="600" border="0"></td></tr></table>
     {% elif cover %}<br><br><table width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td align="center"><img src="{{ cover }}" alt="{{ card.title }}" width="600" border="0"></td></tr></table>
     {% elif cover_note %}<p class="smalldim">{{ cover_note }}，因此这里不显示封面。</p>{% endif %}

@@ -3,7 +3,7 @@
 {% block title %}教程集锦 · 南汇一中传媒社{% endblock %}
 {% block content %}
 <span class="crumb"><a href="{% retro_url 'home' %}">主页</a> / 教程集锦</span><br><br>
-<span class="pagehead">常用教程集锦</span><br>
+<font class="pagehead" size="5"><b>常用教程集锦</b></font><br>
 <span class="smalldim">视频与文档条目。精简版只提供查看与下载，不含收藏与评论。</span>
 <hr size="1" noshade>
 <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
@@ -19,7 +19,7 @@
   </td>
   <td valign="top">
     <span class="date">{{ item.date|date:"Y.m.d" }} · <span class="chip">{{ item.type }}</span>{% if item.uploader %} · {{ item.uploader }}{% endif %}</span><br>
-    <a class="titlelink" href="{% retro_url 'tutorial_detail' item.id %}">{{ item.title }}</a><br>
+    <a class="titlelink" href="{% retro_url 'tutorial_detail' item.id %}"><font size="4"><b>{{ item.title }}</b></font></a><br>
     {% if item.desc %}<span class="summary">{{ item.desc }}</span><br>{% endif %}
     <span class="smalldim">{{ item.views }} 播放 · {{ item.favorites }} 收藏</span>
   </td>

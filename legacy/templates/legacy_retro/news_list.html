@@ -3,7 +3,7 @@
 {% block title %}新闻 · 南汇一中传媒社{% endblock %}
 {% block content %}
 <span class="crumb"><a href="{% retro_url 'home' %}">主页</a> / 新闻</span><br><br>
-<span class="pagehead">新闻</span><br>
+<font class="pagehead" size="5"><b>新闻</b></font><br>
 <span class="smalldim">社团公告、回顾与通知。</span>
 <hr size="1" noshade>
 <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
@@ -19,9 +19,9 @@
   </td>
   <td valign="top">
     <span class="tagblue">头条</span><br><br>
-    <a class="titlelink" href="{% retro_url 'news_detail' feature.id %}">{{ feature.title }}</a><br>
+    <a class="titlelink" href="{% retro_url 'news_detail' feature.id %}"><font size="4"><b>{{ feature.title }}</b></font></a><br>
     {% if feature.summary %}<span class="summary">{{ feature.summary }}</span><br>{% endif %}<br>
-    <span class="date">{{ feature.date|date:"Y.m.d" }} &nbsp;·&nbsp; {{ feature.author }} &nbsp;·&nbsp; 阅读 {{ feature.views }}</span>
+    <span class="date">{{ feature.date|date:"Y.m.d" }} · {{ feature.author }} · 阅读 {{ feature.views }}</span>
   </td>
   </tr></table>
   </td></tr></table><br>
@@ -38,7 +38,7 @@
   </td>
   <td valign="top">
     <span class="date">{{ item.date|date:"Y.m.d" }}</span><br>
-    <a class="titlelink" href="{% retro_url 'news_detail' item.id %}">{{ item.title }}</a><br>
+    <a class="titlelink" href="{% retro_url 'news_detail' item.id %}"><font size="4"><b>{{ item.title }}</b></font></a><br>
     {% if item.summary %}<span class="summary">{{ item.summary }}</span><br>{% endif %}
     <span class="smalldim">阅读 {{ item.views }}</span>
   </td>

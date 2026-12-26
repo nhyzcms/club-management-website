@@ -5,8 +5,8 @@
 <table width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#052b56"><tr><td>
 <table width="98%" cellpadding="20" cellspacing="0" border="0" align="center"><tr><td>
 <font class="badge" color="#a9d1f5">上海市南汇第一中学 · 传媒社</font><br><br>
-<font class="herotitle" color="#ffffff">用镜头记录青春</font><br>
-<font class="accent" color="#7cc4f5">以创新展望未来</font><br><br>
+<font class="herotitle" color="#ffffff" size="7"><b>用镜头记录青春</b></font><br>
+<font class="accent" color="#7cc4f5" size="7"><b>以创新展望未来</b></font><br><br>
 <font class="herosub" color="#dbe9f7">校园影像、新媒体作品的策展窗口；加入社团、社团动态与活动，一站式直达。</font><br><br>
 <table cellpadding="0" cellspacing="0" border="0"><tr>
 <td align="center" valign="middle" bgcolor="#ffffff" width="130" height="30"><a class="btnlight" href="{% retro_url 'about' %}">了解社团</a></td>
@@ -39,14 +39,14 @@
 <td width="2%">&nbsp;</td>
 <td width="72%" valign="top">
   <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
-  <td><span class="sectiontitle">最新消息</span></td>
+  <td><font class="sectiontitle" size="4"><b>最新消息</b></font></td>
   <td align="right"><span class="small">来自主站新闻栏目，按发布时间倒序。 <a href="{% retro_url 'news_list' %}">查看全部 &raquo;</a></span></td>
   </tr></table>
   <hr size="1" noshade>
   {% for item in news %}
   <table width="100%" cellpadding="0" cellspacing="0" border="0">
   <tr><td class="date">{{ item.date|date:"Y.m.d" }}</td></tr>
-  <tr><td><a class="titlelink" href="{% retro_url 'news_detail' item.id %}">{{ item.title }}</a></td></tr>
+  <tr><td><a class="titlelink" href="{% retro_url 'news_detail' item.id %}"><font size="4"><b>{{ item.title }}</b></font></a></td></tr>
   {% if item.summary %}<tr><td class="summary">{{ item.summary }}</td></tr>{% endif %}
   </table>
   <hr size="1" noshade>
@@ -55,13 +55,13 @@
   {% endfor %}
   <br>
   <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
-  <td><span class="sectiontitle">近期活动</span></td>
+  <td><font class="sectiontitle" size="4"><b>近期活动</b></font></td>
   <td align="right"><span class="small">只显示对游客公开的活动。 <a href="{% retro_url 'activities_list' %}">查看全部 &raquo;</a></span></td>
   </tr></table>
   <hr size="1" noshade>
   {% for item in activities %}
   <table width="100%" cellpadding="0" cellspacing="0" border="0">
-  <tr><td><a class="titlelink" href="{% retro_url 'activity_detail' item.id %}">{{ item.title }}</a></td></tr>
+  <tr><td><a class="titlelink" href="{% retro_url 'activity_detail' item.id %}"><font size="4"><b>{{ item.title }}</b></font></a></td></tr>
   <tr><td class="small"><span class="chip">{{ item.state_label }}</span> &nbsp;<span class="muted">{{ item.type }}</span> &nbsp;<span class="muted">{% if item.permanent %}长期有效{% elif item.end %}截止 {{ item.end|date:"Y.m.d" }}{% else %}不限{% endif %}</span></td></tr>
   </table>
   <hr size="1" noshade>

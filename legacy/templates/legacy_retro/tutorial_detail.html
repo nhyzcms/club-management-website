@@ -3,7 +3,7 @@
 {% block title %}{{ card.title }} · 教程集锦{% endblock %}
 {% block content %}
 <span class="crumb"><a href="{% retro_url 'home' %}">主页</a> / <a href="{% retro_url 'tutorials_list' %}">教程集锦</a> / {{ card.title }}</span><br><br>
-<span class="pagehead">{{ card.title }}</span><br>
+<font class="pagehead" size="5"><b>{{ card.title }}</b></font><br>
 <span class="smalldim">{{ card.uploader }} · {{ card.views }} 播放 · {{ card.favorites }} 收藏 · {{ card.date|date:"Y.m.d" }}</span>
 <hr size="1" noshade>
 <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>

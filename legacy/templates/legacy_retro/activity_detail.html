@@ -12,7 +12,7 @@
       <td valign="middle"><table cellpadding="0" cellspacing="0" border="0" bgcolor="#a9d9b8"><tr><td><table cellpadding="3" cellspacing="0" border="0" bgcolor="#eaf7ef"><tr><td><span class="taggreen">{{ card.state_label }}</span></td></tr></table></td></tr></table></td>
       <td width="6">&nbsp;</td>
       <td valign="middle"><table cellpadding="0" cellspacing="0" border="0" bgcolor="#b3d9fb"><tr><td><table cellpadding="3" cellspacing="0" border="0" bgcolor="#ecf5fe"><tr><td><span class="tagblue">{{ card.type }}</span></td></tr></table></td></tr></table></td>
-      <td valign="middle"><span class="date">&nbsp;·&nbsp; {{ card.audience }} &nbsp;·&nbsp; {{ card.creator|default:"传媒社" }} &nbsp;·&nbsp; {{ card.created|date:"Y.m.d" }}</span></td>
+      <td valign="middle"><span class="date">· {{ card.audience }} · {{ card.creator|default:"传媒社" }} · {{ card.created|date:"Y.m.d" }}</span></td>
     </tr></table>
     <hr size="1" noshade>
     <table width="100%" cellpadding="5" cellspacing="0" border="0"><tr><td class="muted" width="80">时间</td><td align="right">{% if card.permanent %}长期有效{% elif card.end %}{{ card.end|date:"Y.m.d H:i" }} 截止{% else %}不限{% endif %}</td></tr></table>
@@ -46,7 +46,7 @@
       {% if e.cover_src %}<img src="{{ e.cover }}" alt="{{ e.title }}" width="280" border="0">
       {% elif e.cover %}<img src="{{ e.cover }}" alt="{{ e.title }}" width="280" border="0">
       {% else %}<table width="280" height="150" cellpadding="0" cellspacing="0" border="0" bgcolor="#eef2f7"><tr><td align="center" valign="middle"><span class="muted">{{ e.cover_note|default:"暂无配图" }}</span></td></tr></table>{% endif %}
-      <br><br><span class="titlelink">{{ e.title }}</span>{% if e.votes %}<br><span class="smalldim">{{ e.votes }} 票</span>{% endif %}
+      <br><br><font class="titlelink" size="4"><b>{{ e.title }}</b></font>{% if e.votes %}<br><span class="smalldim">{{ e.votes }} 票</span>{% endif %}
     </td>
     </tr></table>
     </td></tr></table>
