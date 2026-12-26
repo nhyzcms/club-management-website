@@ -8,7 +8,9 @@ from datetime import timedelta
 
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -19,6 +21,7 @@ from reviews.test_helpers import approve_activity
 from tasks.models import Task
 
 INBOX = "/auth/inbox/"
+INBOX_COUNT = "/auth/inbox/count/"
 ACTIVITIES = "/activities/activities/"
 
 
@@ -33,13 +36,15 @@ class InboxGateTest(TestCase):
         self.client = APIClient()
 
     def test_anonymous_denied(self):
-        resp = self.client.get(INBOX)
-        self.assertIn(resp.status_code, (401, 403))
+        for url in (INBOX, INBOX_COUNT):
+            with self.subTest(url=url):
+                self.assertIn(self.client.get(url).status_code, (401, 403))
 
     def test_visitor_denied(self):
         visitor = User.objects.create_user(username="vis", password="x")
         self.client.force_authenticate(visitor)
         self.assertEqual(self.client.get(INBOX).status_code, 403)
+        self.assertEqual(self.client.get(INBOX_COUNT).status_code, 403)
 
     def test_staff_allowed_via_appointment(self):
         staff = User.objects.create_user(username="staff", password="x", is_staff=True)
@@ -65,6 +70,7 @@ class InboxGateTest(TestCase):
         self.assertIsNone(body["previous"])
         self.assertEqual(body["count"], 0)
         self.assertEqual(body["results"], [])
+        self.assertEqual(self.client.get(INBOX_COUNT).json(), {"count": 0})
 
     def test_superuser_allowed_via_appointment(self):
         root = User.objects.create_superuser(username="root", password="x")
@@ -143,6 +149,7 @@ class InboxActivityDebtTest(TestCase):
 
     def test_vote_removes_deliberation_row(self):
         a = self._deliberation()
+        self.assertEqual(self.client.get(INBOX_COUNT).json(), {"count": 1})
         opt = a.options.order_by("order").first()
         vote = self.client.post(
             f"{ACTIVITIES}{a.pk}/vote/",
@@ -150,7 +157,34 @@ class InboxActivityDebtTest(TestCase):
             format="json",
         )
         self.assertEqual(vote.status_code, 200)
+        self.assertEqual(self.client.get(INBOX_COUNT).json(), {"count": 0})
         self.assertIsNone(self._row_for(a.pk))
+
+    def test_count_matches_mixed_inbox_and_uses_fewer_queries(self):
+        self._deliberation()
+        self._collection()
+        self._exhibition(voting_enabled=False)
+        task = Task.objects.create(
+            title="待完成", creator=self.author, assignee=self.member, status="in_progress",
+        )
+        task.collaborators.add(self.member, self.author)
+        Task.objects.create(
+            title="待验收", creator=self.member, assignee=self.author, status="reviewing",
+        )
+        Task.objects.create(
+            title="已完成", creator=self.author, assignee=self.member, status="completed",
+        )
+
+        with CaptureQueriesContext(connection) as count_queries:
+            count_response = self.client.get(INBOX_COUNT)
+        with CaptureQueriesContext(connection) as list_queries:
+            list_response = self.client.get(INBOX)
+
+        self.assertEqual(count_response.status_code, 200)
+        self.assertEqual(list_response.status_code, 200)
+        self.assertEqual(list_response.json()["count"], 4)
+        self.assertEqual(count_response.json(), {"count": list_response.json()["count"]})
+        self.assertLess(len(count_queries), len(list_queries))
 
     def test_creator_still_owes_own_open_deliberation(self):
         a = self._deliberation()

@@ -127,9 +127,15 @@ export default function AppShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!showInbox) { setInboxCount(0); return; }
-    api.inbox()
-      .then((d: any) => setInboxCount(Number(d?.count) || 0))
-      .catch(() => setInboxCount(0));
+    const controller = new AbortController();
+    api.inboxCount(controller.signal)
+      .then(({ count }) => {
+        if (!controller.signal.aborted) setInboxCount(count);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setInboxCount(0);
+      });
+    return () => controller.abort();
   }, [showInbox, authNonce, location.pathname]);
 
   useEffect(() => {
