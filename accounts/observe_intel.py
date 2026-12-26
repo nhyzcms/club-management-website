@@ -119,6 +119,7 @@ def normalize(data: dict) -> dict:
                     factors.append(str(item)[:80])
         else:
             factors.append(str(item)[:80])
+    location = data.get("location") or {}
     return {
         "ip": str(data.get("ip") or ""),
         "type": str(data.get("type") or ""),
@@ -133,6 +134,13 @@ def normalize(data: dict) -> dict:
         "country": {
             "code": str(country.get("code") or ""),
             "name": str(country.get("name") or ""),
+        },
+        "subdivision": str(data.get("subdivision") or ""),
+        "city": str(data.get("city") or ""),
+        "location": {
+            "latitude": location.get("latitude"),
+            "longitude": location.get("longitude"),
+            "time_zone": str(location.get("time_zone") or ""),
         },
         "threat": {
             "listed": bool(threat.get("listed")),
@@ -153,7 +161,7 @@ def get_intel(prefix: str) -> dict | None:
     return value if isinstance(value, dict) else None
 
 
-def fetch_intel(prefix: str, key: str | None = None) -> dict:
+def fetch_intel(prefix: str, key: str | None = None, *, timeout: float = HTTP_TIMEOUT) -> dict:
     """真正发起 HTTP 查询；有 API Key 走 Open API，否则走公开接口。失败抛异常。"""
     api_key_value = api_key() if key is None else key
     ip = query_ip(prefix)
@@ -165,7 +173,7 @@ def fetch_intel(prefix: str, key: str | None = None) -> dict:
         url = f"{PUBLIC_ENDPOINT}?{params}"
         headers = {"Accept": "application/json"}
     req = Request(url, headers=headers, method="GET")
-    with urlopen(req, timeout=HTTP_TIMEOUT) as resp:  # noqa: S310 - 固定 https 域名
+    with urlopen(req, timeout=timeout) as resp:  # noqa: S310 - 固定 https 域名
         raw = resp.read()
     data = json.loads(raw.decode("utf-8", "replace"))
     return normalize(data)
@@ -218,6 +226,19 @@ def _worker(prefix: str) -> None:
         logger.exception("observe_intel worker failed prefix=%s", prefix)
 
 
+def _reserve_budget() -> bool:
+    """占今日一次查询预算（失败/退避时返回 False）。"""
+    try:
+        if cache.get(BACKOFF_KEY):
+            return False
+        day_key = _day_calls_key()
+        cache.add(day_key, 0, timeout=2 * 24 * 3600)
+        used = int(cache.incr(day_key) or 0)
+    except Exception:  # pragma: no cover - 缓存故障直接跳过
+        return False
+    return used <= daily_limit()
+
+
 def schedule(prefix: str) -> bool:
     """observe 档命中时调用：满足条件就起后台线程查一次；不阻塞、不抛异常。"""
     if not prefix or not enabled():
@@ -229,12 +250,9 @@ def schedule(prefix: str) -> bool:
             return False
         if not cache.add(_job_key(prefix), 1, timeout=JOB_TTL):
             return False
-        day_key = _day_calls_key()
-        cache.add(day_key, 0, timeout=2 * 24 * 3600)
-        used = int(cache.incr(day_key) or 0)
     except Exception:  # pragma: no cover - 缓存故障直接跳过
         return False
-    if used > daily_limit():
+    if not _reserve_budget():
         return False
     try:
         note_stat("intel_query")
@@ -248,6 +266,38 @@ def schedule(prefix: str) -> bool:
         logger.exception("observe_intel 启动线程失败 prefix=%s", prefix)
         return False
     return True
+
+
+def lookup_intel(ip: str, *, timeout: float = HTTP_TIMEOUT) -> dict | None:
+    """同步查询单个 IP 情报（安全中心 geolocate 用）。
+
+    仅当配置了 API Key 时才发请求（没 Key 返回 None → 调用方退回 ip2region）；
+    带 24h 缓存、退避和每日预算（与观察档共用 observe_intel_daily_limit）。
+    """
+    if not ip or not api_key():
+        return None
+    try:
+        cached = cache.get(intel_key(ip))
+        if isinstance(cached, dict):
+            return cached
+    except Exception:  # pragma: no cover
+        pass
+    if not _reserve_budget():
+        return None
+    try:
+        intel = fetch_intel(ip, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - fail-open
+        _record_failure(ip, exc)
+        return None
+    try:
+        cache.set(intel_key(ip), intel, INTEL_TTL)
+    except Exception:  # pragma: no cover
+        pass
+    try:
+        note_stat("intel_hit")
+    except Exception:  # pragma: no cover
+        pass
+    return intel
 
 
 def status() -> dict:
