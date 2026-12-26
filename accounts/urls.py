@@ -3,7 +3,7 @@ from rest_framework.routers import DefaultRouter
 
 from . import challenge, security_center, login_challenge, views
 from .identity_review import IdentityReviewViewSet
-from .inbox import InboxView
+from .inbox import InboxCountView, InboxView
 from .password_reset_review import PasswordResetRequestViewSet
 
 router = DefaultRouter()
@@ -14,6 +14,7 @@ router.register(
 
 urlpatterns = [
     path("inbox/", InboxView.as_view(), name="inbox"),
+    path("inbox/count/", InboxCountView.as_view(), name="inbox_count"),
     path("login/", views.login_view, name="login"),
     path("login/challenge/", login_challenge.challenge_send_view, name="login_challenge_send"),
     path("login/challenge/verify/", login_challenge.challenge_verify_view, name="login_challenge_verify"),

@@ -6,7 +6,9 @@ from unittest.mock import patch
 from django.contrib.auth.models import AnonymousUser, Group, Permission, User
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
 from django.test import TestCase, RequestFactory
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from PIL import Image
 from rest_framework.test import APIClient
@@ -742,10 +744,10 @@ class NewsTagCountPrivacyTest(TestCase):
     def setUp(self):
         self.author = _info(User.objects.create_user(username="tag_info", password="x"))
         self.tag = Tag.objects.create(name="校园", color="#123456")
-        public = approve_news(News.objects.create(
+        self.public = approve_news(News.objects.create(
             title="公开", author=self.author, is_published=True,
         ))
-        public.tags.add(self.tag)
+        self.public.tags.add(self.tag)
         draft = News.objects.create(title="未公开", author=self.author, is_published=False)
         draft.tags.add(self.tag)
 
@@ -755,3 +757,30 @@ class NewsTagCountPrivacyTest(TestCase):
         rows = resp.data["results"] if isinstance(resp.data, dict) else resp.data
         row = next(r for r in rows if r["id"] == self.tag.pk)
         self.assertEqual(row["news_count"], 1)
+
+    def test_shared_tag_counts_all_public_articles_even_inside_each_article(self):
+        other = approve_news(News.objects.create(title="其他公开稿", author=self.author))
+        other.tags.add(self.tag)
+        client = APIClient()
+        listing = client.get("/news/news/").json()["results"]
+        detail = client.get(f"/news/news/{self.public.pk}/").json()
+        self.assertEqual(len(listing), 2)
+        for article in [*listing, detail, *detail["related"]]:
+            self.assertEqual(article["tags"][0]["news_count"], 2)
+
+    def test_read_query_count_stays_constant_with_more_tags(self):
+        client = APIClient()
+        urls = ("/news/news/", "/news/news/tags/", f"/news/news/{self.public.pk}/")
+        # Warm up device state and establish the view record for the detail request.
+        for url in urls:
+            self.assertEqual(client.get(url).status_code, 200)
+        baseline = []
+        for url in urls:
+            with CaptureQueriesContext(connection) as queries:
+                self.assertEqual(client.get(url).status_code, 200)
+            baseline.append(len(queries))
+
+        self.public.tags.add(*(Tag.objects.create(name=f"额外标签 {i}") for i in range(8)))
+        for url, expected in zip(urls, baseline):
+            with self.subTest(url=url), self.assertNumQueries(expected):
+                self.assertEqual(client.get(url).status_code, 200)
