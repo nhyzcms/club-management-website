@@ -1,0 +1,149 @@
+"""风控后台总览（只读）：给 Django admin「风控系统」变更页顶部的状态区喂数据。"""
+from __future__ import annotations
+
+from datetime import timedelta
+
+from django.core.cache import cache
+from django.urls import reverse
+from django.utils import timezone
+
+from accounts.risk import STAT_KEY
+from accounts.risk_rules import BAN_RULES
+
+#: 每日计数（与 manage.py risk_report 同源，key = ``rk:stat:<日子>:<名>``）。
+_BASE_METRICS = (
+    ("requests", "请求"),
+    ("not_found", "404"),
+    ("scan_hit", "扫描路径"),
+    ("login_spray", "撞库信号"),
+    ("flag_token_burst", "发号爆发"),
+    ("flag_ip_hop", "令牌跳 IP"),
+    ("blocked", "已拦截"),
+    ("challenge_shown", "挑战页"),
+    ("challenge_pass", "挑战通过"),
+    ("throttled", "限流 429"),
+    ("write_burst", "写突发"),
+)
+
+
+def _stat(day: str, name: str) -> int:
+    try:
+        return int(cache.get(STAT_KEY.format(day=day, name=name)) or 0)
+    except Exception:  # pragma: no cover - 缓存故障只显示 0
+        return 0
+
+
+def _safe(fn, default=None):
+    try:
+        return fn()
+    except Exception:  # pragma: no cover - 总览失败不能把后台页面搞 500
+        return default
+
+
+def collect(days: int = 7) -> dict:
+    """汇总风控状态：今日/近 N 日计数、分数直方图、阈值建议、挑战反馈、封禁概况。"""
+    from accounts import risk_score
+
+    days = max(1, int(days))
+    today = timezone.localdate()
+    day_strs = [(today - timedelta(days=offset)).strftime("%Y%m%d") for offset in range(days)]
+    today_str = today.strftime("%Y%m%d")
+
+    metrics_meta = list(_BASE_METRICS) + [
+        (rule.stat, f"封禁·{rule.label}") for rule in BAN_RULES.values()
+    ]
+    metrics = []
+    for key, label in metrics_meta:
+        metrics.append({
+            "key": key,
+            "label": label,
+            "today": _stat(today_str, key),
+            "week": sum(_stat(d, key) for d in day_strs),
+        })
+
+    today_of = {m["key"]: m["today"] for m in metrics}
+    dist = _safe(lambda: risk_score.score_distribution(days), {}) or {}
+    max_count = max(dist.values()) if dist else 0
+    dist_rows = [
+        {
+            "bucket": bucket,
+            "label": f"{bucket}–{bucket + 9}",
+            "count": dist[bucket],
+            "pct": round(dist[bucket] * 100 / max_count) if max_count else 0,
+        }
+        for bucket in sorted(dist)
+    ]
+    hints = _safe(lambda: risk_score.threshold_hints(days), {}) or {}
+    challenge = _safe(lambda: risk_score.challenge_stats(days), {}) or {}
+    if challenge.get("shown"):
+        challenge["pass_pct"] = round(challenge["passed"] * 100 / challenge["shown"])
+
+    from common.policy import get_policy
+
+    policy = _safe(get_policy)
+    score_on = bool(getattr(policy, "risk_score_enabled", False))
+    challenge_on = score_on and bool(getattr(policy, "risk_challenge_enabled", False))
+    throttle_on = score_on and bool(getattr(policy, "risk_throttle_enabled", False))
+    score_ban_on = score_on and bool(getattr(policy, "risk_score_ban_enabled", False))
+
+    bands = [
+        {"name": "allow", "range": f"0–{risk_score.BAND_OBSERVE - 1}", "action": "放行", "enabled": True},
+        {
+            "name": "observe",
+            "range": f"{risk_score.BAND_OBSERVE}–{risk_score.BAND_CHALLENGE - 1}",
+            "action": "只观察（记分，不拦）",
+            "enabled": True,
+        },
+        {
+            "name": "challenge",
+            "range": f"{risk_score.BAND_CHALLENGE}–{risk_score.BAND_THROTTLE - 1}",
+            "action": "PoW 挑战页",
+            "enabled": challenge_on,
+        },
+        {
+            "name": "throttle",
+            "range": f"{risk_score.BAND_THROTTLE}–{risk_score.BAND_BAN - 1}",
+            "action": "限流 429 + Retry-After",
+            "enabled": throttle_on,
+        },
+        {
+            "name": "ban",
+            "range": f"≥{risk_score.BAND_BAN}",
+            "action": "封禁（r9_score 阶梯）",
+            "enabled": score_ban_on,
+        },
+    ]
+
+    active_bans = 0
+    recent_bans = []
+    try:
+        from accounts.models import RiskBan
+
+        active_bans = RiskBan.objects.filter(
+            status=RiskBan.STATUS_ACTIVE, expires_at__gt=timezone.now(),
+        ).count()
+        recent_bans = list(RiskBan.objects.order_by("-created_at")[:8])
+    except Exception:  # pragma: no cover
+        pass
+
+    return {
+        "days": days,
+        "today": today_str,
+        "score_enabled": score_on,
+        "challenge_enabled": challenge_on,
+        "throttle_enabled": throttle_on,
+        "score_ban_enabled": score_ban_on,
+        "challenge_mode": getattr(policy, "challenge_mode", "turnstile"),
+        "difficulty": getattr(policy, "challenge_difficulty", 16),
+        "metrics": metrics,
+        "throttled_today": today_of.get("throttled", 0),
+        "blocked_today": today_of.get("blocked", 0),
+        "dist": dist_rows,
+        "dist_total": sum(dist.values()) if dist else 0,
+        "hints": hints,
+        "challenge": challenge,
+        "bands": bands,
+        "active_bans": active_bans,
+        "recent_bans": recent_bans,
+        "ban_url": _safe(lambda: reverse("admin:accounts_riskban_changelist"), ""),
+    }

@@ -6,23 +6,26 @@
 2. **zip 压缩包**——只作传输外壳：抽出包内最合适的那张图落进 media，**压缩包本身
    从不持久化**（解压完即丢弃），并防 zip-slip / zip bomb。
 
-切片是**同步**的（不引入队列与后台任务框架）：本项目部署规模下 8192×4096 全量分层
-约数秒，换来「失败如实回报、无悬挂状态」。切片失败不丢记录——置 ``status=failed``
-+ ``error``，可经 ``POST /panorama/panoramas/{id}/reprocess/`` 或管理命令重来。
+切片同步执行，每个 worker 同时处理一张全景。首次切片失败时标记失败并保留原图；
+重新切片失败时，已经发布的产物继续可用。
 """
 from __future__ import annotations
 
 import contextlib
 import io
+import logging
 import os
 import shutil
 import tempfile
+import threading
 import uuid
 import zipfile
 
 from django.core.files import File
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
+from django.db import transaction
+from django.utils import timezone
 from PIL import Image, UnidentifiedImageError
 
 from common.policy import format_byte_cap, get_policy
@@ -41,6 +44,11 @@ from .tiling import (
     build_native_tiles,
     build_preview_and_thumb,
 )
+
+logger = logging.getLogger(__name__)
+
+# Limit decoded full-size images to one per worker, including Pillow fallback.
+_TILING_SLOT = threading.BoundedSemaphore()
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 ARCHIVE_EXTENSIONS = {".zip"}
@@ -250,35 +258,57 @@ def import_panorama(
 
 def process_panorama(panorama: Panorama) -> Panorama:
     """（重新）切片：读存档原图 → 多级层级图 + 预览 + 缩略图 → ``status=ready``。"""
+    with _TILING_SLOT:
+        return _replace_panorama_assets(panorama)
+
+
+def _replace_panorama_assets(panorama: Panorama) -> Panorama:
+    fields = ["source", "tile_dir", "tile_levels", "preview_name", "thumb_name", "status", "error"]
+    panorama.refresh_from_db(fields=fields)
     if not panorama.source:
         raise ValueError("该条目没有可用的原图")
 
-    panorama.delete_assets()
-    with default_storage.open(panorama.source.name, "rb") as handle:
-        raw_bytes = handle.read()
-
-    tile_dir = new_tile_dir()
-    native = build_native_tiles(raw_bytes, tile_dir)
-    if native is not None:
-        levels, preview_bytes, thumb_bytes = native
-    else:
-        with Image.open(io.BytesIO(raw_bytes)) as img:
-            rgb = img.convert("RGB")
-            levels = build_level_images(rgb, tile_dir)
-            preview_bytes, thumb_bytes = build_preview_and_thumb(rgb)
-
-    panorama.tile_dir = tile_dir
-    panorama.tile_levels = levels
-    panorama.preview_name = default_storage.save(
-        f"panorama/assets/preview-{uuid.uuid4().hex}.jpg", ContentFile(preview_bytes),
+    old_assets = Panorama(
+        tile_dir=panorama.tile_dir,
+        preview_name=panorama.preview_name,
+        thumb_name=panorama.thumb_name,
     )
-    panorama.thumb_name = default_storage.save(
-        f"panorama/assets/thumb-{uuid.uuid4().hex}.jpg", ContentFile(thumb_bytes),
-    )
-    panorama.status = Panorama.STATUS_READY
-    panorama.error = ""
-    panorama.save(update_fields=[
-        "tile_dir", "tile_levels", "preview_name", "thumb_name",
-        "status", "error", "updated_at",
-    ])
+    new_assets = Panorama(tile_dir=new_tile_dir())
+    try:
+        with default_storage.open(panorama.source.name, "rb") as handle:
+            raw_bytes = handle.read()
+        native = build_native_tiles(raw_bytes, new_assets.tile_dir)
+        if native is not None:
+            levels, preview_bytes, thumb_bytes = native
+        else:
+            with Image.open(io.BytesIO(raw_bytes)) as img:
+                rgb = img.convert("RGB")
+                levels = build_level_images(rgb, new_assets.tile_dir)
+                preview_bytes, thumb_bytes = build_preview_and_thumb(rgb)
+
+        new_assets.preview_name = default_storage.save(
+            f"panorama/assets/preview-{uuid.uuid4().hex}.jpg", ContentFile(preview_bytes),
+        )
+        new_assets.thumb_name = default_storage.save(
+            f"panorama/assets/thumb-{uuid.uuid4().hex}.jpg", ContentFile(thumb_bytes),
+        )
+        # Another worker may have replaced or deleted this record during encoding.
+        updated = Panorama.objects.filter(
+            pk=panorama.pk, tile_dir=old_assets.tile_dir, source=panorama.source.name,
+        ).update(
+            tile_dir=new_assets.tile_dir, tile_levels=levels, preview_name=new_assets.preview_name,
+            thumb_name=new_assets.thumb_name, status=Panorama.STATUS_READY, error="",
+            updated_at=timezone.now(),
+        )
+        if not updated:
+            raise ValueError("全景图已被更新或删除，请刷新后重试")
+    except Exception:
+        try:
+            new_assets.delete_assets()
+        except Exception:
+            logger.exception("Could not remove incomplete panorama assets (id=%s)", panorama.pk)
+        raise
+
+    transaction.on_commit(old_assets.delete_assets, robust=True)
+    panorama.refresh_from_db()
     return panorama

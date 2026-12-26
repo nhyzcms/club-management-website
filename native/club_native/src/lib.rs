@@ -456,6 +456,34 @@ fn python_round_mul_div(width: u32, source_h: u32, source_w: u32) -> u32 {
     ((num as f64) / (source_w as f64)).round_ties_even().max(1.0) as u32
 }
 
+/// Decode at half size only when the largest requested layer matches it exactly.
+fn decode_panorama_half(
+    data: &[u8],
+    level_widths: &[u32],
+    preview_width: u32,
+    thumb_width: u32,
+    max_pixels: u64,
+) -> Option<(u32, u32, Vec<u8>)> {
+    let largest = level_widths.iter().copied().max()?;
+    if largest == 0 || preview_width > largest || thumb_width > largest {
+        return None;
+    }
+    let opts = DecoderOptions::new_fast().jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut decoder = JpegDecoder::new_with_options(Cursor::new(data), opts);
+    decoder.decode_headers().ok()?;
+    let (width, height) = decoder.dimensions()?;
+    if width as u32 != largest.checked_mul(2)?
+        || height % 2 != 0
+        || !within_pixel_limit(width as u64, height as u64, max_pixels)
+    {
+        return None;
+    }
+    let scale = JpegScale::Half;
+    let mut pixels = vec![0; decoder.scaled_output_buffer_size(scale)?];
+    decoder.decode_scaled_into(scale, &mut pixels).ok()?;
+    Some((largest, (height / 2) as u32, pixels))
+}
+
 fn panorama_jpegs_impl(
     data: &[u8],
     level_widths: &[u32],
@@ -470,20 +498,24 @@ fn panorama_jpegs_impl(
     // 全景图与 services.process_panorama 一致：`img.convert("RGB")`（不做 EXIF transpose、
     // RGBA 走 to_rgb8 直接丢弃 alpha 通道，与 Pillow convert("RGB") 行为一致）。
     let (dw, dh, master): (u32, u32, Vec<u8>) = if is_jpeg(data) {
-        let opts = DecoderOptions::new_fast().jpeg_set_out_colorspace(ColorSpace::RGB);
-        let mut dec = JpegDecoder::new_with_options(Cursor::new(data), opts);
-        dec.decode_headers().ok()?;
-        let (w0, h0) = dec.dimensions()?;
-        if !within_pixel_limit(w0 as u64, h0 as u64, max_pixels) {
-            return None;
+        if let Some(decoded) = decode_panorama_half(data, level_widths, preview_width, thumb_width, max_pixels) {
+            decoded
+        } else {
+            let opts = DecoderOptions::new_fast().jpeg_set_out_colorspace(ColorSpace::RGB);
+            let mut dec = JpegDecoder::new_with_options(Cursor::new(data), opts);
+            dec.decode_headers().ok()?;
+            let (w0, h0) = dec.dimensions()?;
+            if !within_pixel_limit(w0 as u64, h0 as u64, max_pixels) {
+                return None;
+            }
+            let mut px = dec.decode().ok()?;
+            let need = w0.checked_mul(h0)?.checked_mul(3)?;
+            if px.len() < need {
+                return None;
+            }
+            px.truncate(need);
+            (w0 as u32, h0 as u32, px)
         }
-        let mut px = dec.decode().ok()?;
-        let need = w0.checked_mul(h0)?.checked_mul(3)?;
-        if px.len() < need {
-            return None;
-        }
-        px.truncate(need);
-        (w0 as u32, h0 as u32, px)
     } else {
         let (_hw, _hh, img) = decode_png_webp_pixels(data, max_pixels)?;
         let rgb = img.to_rgb8();
@@ -495,33 +527,7 @@ fn panorama_jpegs_impl(
         levels.push(dw.max(1));
     }
 
-    let mut level_results: Vec<(u32, u32, u32, Vec<u8>)> = Vec::with_capacity(levels.len());
-    let mut prev_dims: (u32, u32) = (dw, dh);
-    let mut prev_owned: Option<Vec<u8>> = None;
-    for z in (0..levels.len()).rev() {
-        let tw = levels[z];
-        let (pw, ph) = prev_dims;
-        let th = python_round_mul_div(tw, ph, pw);
-        let cur_ref: &[u8] = match &prev_owned {
-            None => master.as_slice(),
-            Some(v) => v.as_slice(),
-        };
-        let mut next_owned: Option<Vec<u8>> = None;
-        let slice_ref: &[u8] = if pw == tw && ph == th {
-            cur_ref
-        } else {
-            next_owned = lanczos_resize_to(cur_ref, pw, ph, tw, th, false);
-            next_owned.as_deref()?
-        };
-        let jpg = encode_jpeg(slice_ref, tw, th, quality, true)?;
-        level_results.push((z as u32, tw, th, jpg));
-        prev_dims = (tw, th);
-        prev_owned = next_owned; // 旧一层位图在此立即释放，峰值内存只保留相邻两层
-    }
-    level_results.reverse(); // z=0（最小层）在前，与 build_level_images 一致
-    drop(prev_owned);
-
-    // preview / thumb 始终从原 master 缩放（与 build_preview_and_thumb 一致）
+    // 预览和缩略图从同一解码缓冲缩放。
     let mut preview_bytes = Vec::new();
     let mut thumb_bytes = Vec::new();
     for (idx, wtarget) in [preview_width.min(dw).max(1), thumb_width.min(dw).max(1)]
@@ -545,6 +551,24 @@ fn panorama_jpegs_impl(
             thumb_bytes = jpg;
         }
     }
+    // Reuse the current layer buffer and release the full-size RGB image
+    // after the first resize, before encoding the largest layer.
+    let mut current = master;
+    let mut current_width = dw;
+    let mut current_height = dh;
+    let mut level_results = Vec::with_capacity(levels.len());
+    for (z, &width) in levels.iter().enumerate().rev() {
+        let height = python_round_mul_div(width, current_height, current_width);
+        if (width, height) != (current_width, current_height) {
+            current = lanczos_resize_to(
+                &current, current_width, current_height, width, height, false,
+            )?;
+        }
+        let jpg = encode_jpeg(&current, width, height, quality, true)?;
+        level_results.push((z as u32, width, height, jpg));
+        (current_width, current_height) = (width, height);
+    }
+    level_results.reverse();
     Some((level_results, preview_bytes, thumb_bytes))
 }
 

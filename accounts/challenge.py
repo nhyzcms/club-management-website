@@ -46,7 +46,10 @@ def _prefix(request) -> str:
 
 def _difficulty() -> int:
     try:
-        return max(8, min(24, int(getattr(settings, "RISK_CHALLENGE_DIFFICULTY", DEFAULT_DIFFICULTY))))
+        from common.policy import get_policy
+
+        value = getattr(get_policy(), "challenge_difficulty", DEFAULT_DIFFICULTY)
+        return max(8, min(24, int(value)))
     except Exception:  # pragma: no cover
         return DEFAULT_DIFFICULTY
 

@@ -53,8 +53,9 @@ from common.policy import (
     invalidate_policy_cache,
 )
 from common.testing import set_policy
+from riskboard.models import RiskPolicy
 
-POLICY_MODELS = (AuthPolicy, ContentPolicy, RateLimitPolicy, UploadPolicy)
+POLICY_MODELS = (AuthPolicy, ContentPolicy, RateLimitPolicy, UploadPolicy, RiskPolicy)
 
 
 class SitePolicyDefaultsTest(TestCase):

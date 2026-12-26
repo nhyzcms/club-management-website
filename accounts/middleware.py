@@ -540,24 +540,45 @@ class RiskGuardMiddleware:
         except Exception:  # pragma: no cover - 判定故障 = 放行
             logger.exception("risk guard 判定失败 path=%s", request.path)
 
-        # 2026-12-25 新风控：评分档位 = challenge 且无有效 risk_pass → 出 PoW 挑战页
-        # （默认关：RISK_CHALLENGE_ENABLED=1 才生效；只拦导航类请求，API fetch 不拦）。
+        # 2026-12-25 新风控：评分档位处置（各档独立开关，默认关）：
+        #   challenge（60–79）→ 无 risk_pass 时出 PoW 挑战页（仅导航请求）
+        #   throttle（80–99）→ 429 + Retry-After（登录用户豁免，与封禁一致）
+        #   ban（≥100）      → 落 r9_score 封禁台账（RiskBan 阶梯）并拦当前请求（仅匿名）
         if not legacy:
             try:
                 from . import challenge, risk_score
                 from .utils import get_client_ip
 
-                if (
-                    risk_score.challenge_enabled()
-                    and challenge.wants_challenge_html(request)
-                    and not challenge.has_pass(request)
-                ):
-                    prefix = risk.ip_prefix(get_client_ip(request) or "")
-                    if prefix and risk_score.band_of(risk_score.score_of(prefix)) == "challenge":
+                prefix = risk.ip_prefix(get_client_ip(request) or "")
+                score = risk_score.score_of(prefix) if prefix else 0
+                band = risk_score.band_of(score) if prefix else "allow"
+
+                if band == "challenge":
+                    if (
+                        risk_score.challenge_enabled()
+                        and challenge.wants_challenge_html(request)
+                        and not challenge.has_pass(request)
+                    ):
                         risk.note_stat("challenge")
                         return challenge.challenge_response(request)
+                elif band == "throttle":
+                    path = getattr(request, "path", "") or ""
+                    if (
+                        risk_score.throttle_enabled()
+                        and not path.startswith(risk.EXEMPT_PREFIXES)
+                        and risk._should_score(request)
+                    ):
+                        risk.note_stat("throttled")
+                        return risk_score.throttled_response(request, prefix)
+                elif band == "ban":
+                    if risk_score.score_ban_enabled() and risk._should_score(request):
+                        risk.create_ban(prefix, "r9_score", evidence={"score": score})
+                        ban = risk.active_ban(request)
+                        if ban and risk.should_block(request, ban):
+                            risk.note_stat("blocked")
+                            return risk.blocked_response(request, ban)
             except Exception:  # pragma: no cover - 风控故障不阻断
-                logger.exception("risk challenge gate 失败 path=%s", request.path)
+                logger.exception("risk band gate 失败 path=%s", request.path)
 
         response = self.get_response(request)
 

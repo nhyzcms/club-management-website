@@ -4,9 +4,11 @@
 - 键：IP 前缀（IPv4 ``/32``、IPv6 ``/64``，与 ``accounts.risk.ip_prefix`` 同款）。
 - 信号按 1 小时桶累加：同一信号同一 prefix 每小时只记一次（防同一波刷满）。
 - 类别内收益递减：同 category 只取最高分，其余 ×0.5；总分截断 0–100。
-- 开关（env，默认关）：
-    ``RISK_SCORE_ENABLED``      — 算分 + 记直方图（影子，不做任何处置）
-    ``RISK_CHALLENGE_ENABLED``  — 分数到 challenge 档时真的出挑战页
+- 开关（后台「风控系统」→ RiskPolicy，默认全关）：
+    ``risk_score_enabled``      — 评分总开关（关 = 信号不计分）
+    ``risk_challenge_enabled``  — 分数到 challenge 档时出 PoW 挑战页
+    ``risk_throttle_enabled``   — 分数到 throttle 档时回 429 + Retry-After
+    ``risk_score_ban_enabled``  — 分数到 ban 档时落 RiskBan（r9_score）
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ import time
 
 from django.conf import settings
 from django.core.cache import cache
+from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
@@ -50,14 +53,34 @@ SIGNALS: dict[str, tuple[str, int]] = {
 CATEGORIES = tuple(sorted({cat for cat, _ in SIGNALS.values()}))
 
 
+def _policy():
+    try:
+        from common.policy import get_policy
+
+        return get_policy()
+    except Exception:  # pragma: no cover - 策略读不到 = 全关（宁可少拦）
+        return None
+
+
 def enabled() -> bool:
-    """影子开关：算了分也没有任何处置，只写统计。"""
-    return bool(getattr(settings, "RISK_SCORE_ENABLED", False))
+    """评分系统总开关（后台「风控系统」→ risk_score_enabled）。关 = 信号不计分。"""
+    policy = _policy()
+    return bool(getattr(policy, "risk_score_enabled", False)) if policy else False
 
 
 def challenge_enabled() -> bool:
-    """真要出挑战页。必须先开 ``RISK_SCORE_ENABLED``。"""
-    return bool(getattr(settings, "RISK_CHALLENGE_ENABLED", False)) and enabled()
+    """真要出挑战页。必须先开评分总开关。"""
+    return enabled() and bool(getattr(_policy(), "risk_challenge_enabled", False))
+
+
+def throttle_enabled() -> bool:
+    """评分到 throttle 档（80–99）真的回 429 + Retry-After。必须先开评分总开关。"""
+    return enabled() and bool(getattr(_policy(), "risk_throttle_enabled", False))
+
+
+def score_ban_enabled() -> bool:
+    """评分到 ban 档（≥100）真的落 RiskBan（r9_score 阶梯）。必须先开评分总开关。"""
+    return enabled() and bool(getattr(_policy(), "risk_score_ban_enabled", False))
 
 
 def _bucket(now: float | None = None) -> int:
@@ -83,7 +106,7 @@ def _hist_key(score: int) -> str:
 
 def note_signal(prefix: str, signal: str, *, points: int | None = None) -> int:
     """记一枚信号，返回当前分数（缓存故障返回 0，绝不抛）。"""
-    if not prefix:
+    if not prefix or not enabled():
         return 0
     cat, default_pts = SIGNALS.get(signal, ("misc", 10))
     pts = default_pts if points is None else int(points)
@@ -265,3 +288,58 @@ def challenge_stats(days: int = 7) -> dict:
             continue
     rate = round(passed / shown, 3) if shown else None
     return {"shown": shown, "passed": passed, "pass_rate": rate}
+
+
+# ---------------------------------------------------------------------------
+# throttle 档响应：429 + Retry-After（到当前小时桶结束，最多 1 小时）
+# ---------------------------------------------------------------------------
+
+_THROTTLED_HTML = """<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>请求太频繁</title>
+<style>
+body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f5f6f8;
+ color:#1f2329;padding:24px;font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}}
+.card{{width:100%;max-width:420px;background:#fff;border-radius:16px;padding:30px 26px;text-align:center;
+ box-shadow:0 8px 30px rgba(15,23,42,.08)}}
+h1{{font-size:18px;margin:0 0 10px}} p{{margin:0 0 8px;color:#4b5563;font-size:14px}}
+</style></head><body><main class="card">
+<h1>请求太频繁</h1>
+<p>当前网络（<code>{prefix}</code>）短时间内的请求过多，请在约 <b>{minutes}</b> 分钟后重试。</p>
+<p>继续操作前可以刷新页面；如果这是误判，请稍后再试。</p>
+</main></body></html>"""
+
+
+def retry_after_seconds(now: float | None = None) -> int:
+    """距离当前小时桶结束的秒数（评分桶以 1 小时为周期，换桶后分数自然回落）。"""
+    t = time.time() if now is None else now
+    return max(1, int(BUCKET_SECONDS - (t % BUCKET_SECONDS)))
+
+
+def throttled_response(request, prefix: str = ""):
+    """throttle 档的 429 响应：JSON（API）或短 HTML（导航），带 Retry-After。"""
+    retry = retry_after_seconds()
+    accept = ""
+    try:
+        accept = request.headers.get("Accept", "") or ""
+    except Exception:  # pragma: no cover
+        pass
+    if "text/html" in accept:
+        from django.utils.html import escape
+
+        body = _THROTTLED_HTML.format(
+            prefix=escape(prefix or ""), minutes=max(1, retry // 60),
+        )
+        resp = HttpResponse(body, status=429, content_type="text/html; charset=utf-8")
+    else:
+        resp = JsonResponse(
+            {
+                "detail": "请求过于频繁，请稍后重试。",
+                "reason": "risk_throttled",
+                "retry_after": retry,
+            },
+            status=429,
+        )
+    resp["Retry-After"] = str(retry)
+    return resp

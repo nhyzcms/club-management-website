@@ -9,6 +9,7 @@ import shutil
 import tempfile
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 from django.contrib.auth.models import Permission, User
 from django.core.files.storage import default_storage
@@ -246,13 +247,13 @@ class PanoramaApiTest(_MediaRootMixin, TestCase):
     """接口层：能力键、权限门禁、可见性、取片模板、删除回收。"""
 
     def setUp(self):
-        self.manager = User.objects.create_user(username="manager", password="pw-12345")
+        self.manager = User.objects.create_user(username="manager")
         self.manager.user_permissions.add(
             Permission.objects.get(
                 codename="manage_panoramas", content_type__app_label="about",
             )
         )
-        self.plain = User.objects.create_user(username="plain", password="pw-12345")
+        self.plain = User.objects.create_user(username="plain")
 
     def _create(self):
         return self.client.post(
@@ -317,11 +318,35 @@ class PanoramaApiTest(_MediaRootMixin, TestCase):
         self.client.force_login(self.manager)
         created = self._create().json()
         before = Panorama.objects.get(pk=created["id"]).tile_dir
-        response = self.client.post(f"/panorama/panoramas/{created['id']}/reprocess/")
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(f"/panorama/panoramas/{created['id']}/reprocess/")
+            self.assertTrue(default_storage.exists(f"{before}/0.jpg"))
         self.assertEqual(response.status_code, 200)
         after = Panorama.objects.get(pk=created["id"]).tile_dir
         self.assertNotEqual(before, after)
         self.assertFalse(default_storage.exists(f"{before}/0.jpg"))
+
+    def test_failed_reprocess_keeps_published_assets_and_removes_partial_output(self):
+        self.client.force_login(self.manager)
+        created = self._create().json()
+        before = Panorama.objects.get(pk=created["id"])
+        files_before = sorted(_media_files())
+        save = default_storage.save
+
+        def fail_thumbnail(name, content, *args, **kwargs):
+            if name.startswith("panorama/assets/thumb-"):
+                raise OSError("thumbnail write failed")
+            return save(name, content, *args, **kwargs)
+
+        with mock.patch.object(default_storage, "save", side_effect=fail_thumbnail):
+            response = self.client.post(f"/panorama/panoramas/{before.pk}/reprocess/")
+        self.assertEqual(response.status_code, 400)
+        after = Panorama.objects.get(pk=before.pk)
+        self.assertEqual(after.status, Panorama.STATUS_READY)
+        self.assertEqual(after.tile_dir, before.tile_dir)
+        self.assertEqual(sorted(_media_files()), files_before)
+        self.client.logout()
+        self.assertEqual(self.client.get(f"/panorama/panoramas/{before.pk}/").status_code, 200)
 
 
 class ImportStaticPanoramasCommandTest(_MediaRootMixin, TestCase):
@@ -355,7 +380,7 @@ class PanoramaMetadataPrivacyTest(_MediaRootMixin, TestCase):
 
     def setUp(self):
         super().setUp()
-        self.manager = User.objects.create_user(username="pano_mgr", password="pw-12345")
+        self.manager = User.objects.create_user(username="pano_mgr")
         self.manager.user_permissions.add(
             Permission.objects.get(
                 codename="manage_panoramas", content_type__app_label="about",
@@ -366,9 +391,9 @@ class PanoramaMetadataPrivacyTest(_MediaRootMixin, TestCase):
             metadata={
                 "make": "DJI", "model": "Mavic 3",
                 "dji": {
-                    "drone-dji:GpsLatitude": 31.23,
-                    "drone-dji:GpsLongitude": 121.47,
-                    "drone-dji:SerialNumber": "SN123",
+                    "drone-dji:GpsLatitude": 0.0,
+                    "drone-dji:GpsLongitude": 0.0,
+                    "drone-dji:SerialNumber": "SYNTHETIC-TEST-FIXTURE",
                 },
                 "GPano:ProjectionType": "equirectangular",
             },
@@ -386,4 +411,4 @@ class PanoramaMetadataPrivacyTest(_MediaRootMixin, TestCase):
     def test_manager_sees_full_metadata(self):
         self.client.force_login(self.manager)
         body = self.client.get(f"/panorama/panoramas/{self.pano.pk}/").json()
-        self.assertEqual(body["metadata"]["dji"]["drone-dji:SerialNumber"], "SN123")
+        self.assertEqual(body["metadata"]["dji"]["drone-dji:SerialNumber"], "SYNTHETIC-TEST-FIXTURE")

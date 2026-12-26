@@ -9,6 +9,7 @@ from django.core.cache import cache
 from django.test import RequestFactory, TestCase, override_settings
 
 from accounts import risk, risk_score
+from common.testing import set_policy
 
 IP = "203.0.113.50"
 
@@ -25,6 +26,7 @@ def _req(path="/", ip=IP, method="get"):
 class RiskSignalRulesTest(TestCase):
     def setUp(self):
         cache.clear()
+        set_policy(risk_score_enabled=True)
 
     def test_distinct_404_paths_emit_signal(self):
         for i in range(risk.DISTINCT_404_THRESHOLD):
