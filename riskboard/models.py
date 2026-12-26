@@ -72,3 +72,11 @@ class RiskPolicy(_SingletonPolicy):
     class Meta:
         verbose_name = "风控开关"
         verbose_name_plural = "风控开关"
+
+class RiskStatus(RiskPolicy):
+    """虚模型（proxy）：只给 Django admin「风控状态」页当挂靠点，不建表、不读本表数据。"""
+
+    class Meta:
+        proxy = True
+        verbose_name = "评分状态"
+        verbose_name_plural = "评分状态"
