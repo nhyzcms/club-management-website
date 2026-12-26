@@ -49,7 +49,7 @@ def dispatch(
         if not site_enabled(user, source_key):
             continue  # 用户已拒绝接收该源的站内通知：整体静默
         row, created = _open_notification(user, source_key, event, data, dedup_key)
-        _push(row)  # 聚合命中的也推一次：前端据此刷新列表与未读徽标
+        transaction.on_commit(lambda row=row: _push(row))  # 前端刷新时通知已可读
         if created:
             _deliver(row)
         rows.append(row)

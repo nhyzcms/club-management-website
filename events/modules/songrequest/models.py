@@ -595,6 +595,20 @@ class SongQueueItem(models.Model):
         "self", verbose_name="替换自", null=True, blank=True,
         on_delete=models.SET_NULL, related_name="replacements",
     )
+    class ReplacementReason(models.TextChoices):
+        REDRAW = "redraw", "教师重抽"
+        INVALID = "invalid", "链接失效"
+        WITHDRAWN = "withdrawn", "学生撤回"
+        CLASS_CHANGED = "class_changed", "学生改班"
+        STRUCTURE_CHANGED = "structure_changed", "年级或班级停用"
+
+    replacement_reason = models.CharField(
+        "替换原因", max_length=20, choices=ReplacementReason.choices, blank=True, default="",
+    )
+    legacy_draw = models.OneToOneField(
+        "SongDraw", verbose_name="原排期记录", null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="queue_item",
+    )
     played_at = models.DateTimeField("播放时间", null=True, blank=True)
     decided_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, verbose_name="操作人", null=True, blank=True,
@@ -613,8 +627,13 @@ class SongQueueItem(models.Model):
         constraints = [
             models.UniqueConstraint(
                 fields=["season", "position"],
-                condition=Q(status="queued"),
-                name="songrequest_one_queued_per_position",
+                condition=Q(status__in=["queued", "played"]),
+                name="songrequest_one_effective_pos",
+            ),
+            models.UniqueConstraint(
+                fields=["submission"],
+                condition=Q(status__in=["queued", "played"], submission__isnull=False),
+                name="songrequest_one_effective_song",
             ),
         ]
         indexes = [

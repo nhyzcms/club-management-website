@@ -11,7 +11,7 @@
   下一个启用年级开始环形扫描，抽到就更新游标；一整圈都没候选就停手（游标
   不动）。**原位补位绝不推进游标**；
 - **选班**：同年级里「有效次数最少」的班（有效次数 = 该班 queued + played
-  的条目数，实时算）；并列按 sort / id；
+  的条目数，实时算）；并列时随机；
 - **原位补位**：链接失效 / 学生撤回 / 教师重抽 / 学生改班 → 原条目保留
   （invalid / withdrawn / replaced），同一个 position 新建一条 queued
   （``replaces`` 指向原条目），历史与补位链完整保留；
@@ -29,12 +29,12 @@ import random
 
 from django.db import transaction
 from django.db.models import Count, F, Max, Q
-from django.db.models.functions import Greatest
 from django.utils import timezone
 
 from . import lifecycle
 from .models import (
     SongClass,
+    SongDraw,
     SongGrade,
     SongQueueExport,
     SongQueueItem,
@@ -48,6 +48,7 @@ PLAYED = SongQueueItem.STATUS_PLAYED
 INVALID = SongQueueItem.STATUS_INVALID
 WITHDRAWN = SongQueueItem.STATUS_WITHDRAWN
 REPLACED = SongQueueItem.STATUS_REPLACED
+Reason = SongQueueItem.ReplacementReason
 
 
 # --------------------------------------------------------------------------- #
@@ -64,10 +65,22 @@ def queued_count(season) -> int:
 
 def effective_class_count(season, klass_id) -> int:
     """某班「有效次数」= queued + played 条目数（实时算，不存冗余字段）。"""
-    return SongQueueItem.objects.filter(
+    queued_and_played = SongQueueItem.objects.filter(
         season=season, klass_id=klass_id,
         status__in=SongQueueItem.EFFECTIVE_STATUSES,
     ).count()
+    return queued_and_played + _legacy_plays(season).filter(klass_id=klass_id).values(
+        "submission_id",
+    ).distinct().count()
+
+
+def _legacy_plays(season):
+    queued_plays = SongQueueItem.objects.filter(
+        season=season, status=PLAYED, submission_id__isnull=False,
+    ).values("submission_id")
+    return SongDraw.objects.filter(
+        week__season=season, status=SongDraw.STATUS_PLAYED, submission_id__isnull=False,
+    ).exclude(submission_id__in=queued_plays).order_by()
 
 
 def next_position(season) -> int:
@@ -80,19 +93,20 @@ def candidate_submissions(season, klass, *, exclude_ids=None):
     qs = SongSubmission.objects.filter(
         season=season,
         student__klass=klass,
+        student__grade_id=klass.grade_id,
         status=SongSubmission.STATUS_APPROVED,
         student__success_count=0,
-    )
+    ).exclude(queue_items__status__in=SongQueueItem.EFFECTIVE_STATUSES)
     if exclude_ids:
         qs = qs.exclude(pk__in=list(exclude_ids))
     return qs
 
 
 def pick_class(season, grade, *, exclude_ids=None) -> SongClass | None:
-    """同年级里选「有效次数最少」且有候选的班（并列按 sort / id）。"""
+    """同年级里选「有效次数最少」且有候选的班（并列时随机）。"""
     if grade is None or not grade.active:
         return None
-    classes = list(SongClass.objects.filter(grade=grade, active=True).order_by("sort", "id"))
+    classes = list(SongClass.objects.filter(grade=grade, active=True))
     if not classes:
         return None
     counts = {
@@ -102,15 +116,18 @@ def pick_class(season, grade, *, exclude_ids=None) -> SongClass | None:
             status__in=SongQueueItem.EFFECTIVE_STATUSES,
         ).values("klass_id").annotate(n=Count("id"))
     }
-    best = None
-    best_key = None
-    for klass in classes:
-        if not candidate_submissions(season, klass, exclude_ids=exclude_ids).exists():
-            continue
-        key = (counts.get(klass.pk, 0), klass.sort, klass.pk)
-        if best_key is None or key < best_key:
-            best, best_key = klass, key
-    return best
+    for row in _legacy_plays(season).filter(klass__in=classes).values("klass_id").annotate(
+        n=Count("submission_id", distinct=True),
+    ):
+        counts[row["klass_id"]] = counts.get(row["klass_id"], 0) + row["n"]
+    eligible = [
+        klass for klass in classes
+        if candidate_submissions(season, klass, exclude_ids=exclude_ids).exists()
+    ]
+    if not eligible:
+        return None
+    minimum = min(counts.get(klass.pk, 0) for klass in eligible)
+    return random.choice([klass for klass in eligible if counts.get(klass.pk, 0) == minimum])
 
 
 def _next_grade_with_class(season, *, exclude_ids=None):
@@ -142,6 +159,8 @@ def _assign_submission(season, klass, *, exclude_ids=None) -> SongSubmission | N
             SongSubmission.objects.select_for_update(of=("self",))
             .filter(
                 pk=sid,
+                student__klass=klass,
+                student__grade_id=klass.grade_id,
                 status=SongSubmission.STATUS_APPROVED,
                 student__success_count=0,
             )
@@ -156,11 +175,12 @@ def _assign_submission(season, klass, *, exclude_ids=None) -> SongSubmission | N
 # 写：入列 / 补水（调用方须已锁 SongSeason 行）
 # --------------------------------------------------------------------------- #
 def _create_queued_item(
-    season, *, position, grade, klass, submission, replaces=None, note="",
+    season, *, position, grade, klass, submission, replaces=None, replacement_reason="",
 ) -> SongQueueItem:
     item = SongQueueItem.objects.create(
         season=season, position=position, grade=grade, klass=klass,
-        submission=submission, status=QUEUED, replaces=replaces, note=note,
+        submission=submission, status=QUEUED, replaces=replaces,
+        replacement_reason=replacement_reason,
     )
     submission.status = SongSubmission.STATUS_SCHEDULED
     submission.save(update_fields=["status", "updated_at"])
@@ -185,6 +205,8 @@ def _enqueue_locked(season, *, exclude_ids=None) -> SongQueueItem | None:
 
 
 def _refill_locked(season, *, target=None) -> list[SongQueueItem]:
+    if season.status == SongSeason.STATUS_ARCHIVED:
+        return []
     target = season.queue_target_size if target is None else target
     added: list[SongQueueItem] = []
     while queued_count(season) < target:
@@ -198,18 +220,20 @@ def _refill_locked(season, *, target=None) -> list[SongQueueItem]:
 def refill(season, *, target=None) -> list[SongQueueItem]:
     """把待播队列补到水位 K（默认 queue_target_size）。幂等，锁学期行。"""
     with transaction.atomic():
-        locked = SongSeason.objects.select_for_update().get(pk=season.pk)
+        locked = SongSeason.objects.select_for_update(no_key=True).get(pk=season.pk)
         return _refill_locked(locked, target=target)
 
 
 def enqueue_one(season) -> SongQueueItem | None:
     """管理员手动「补充抽取」：队尾再追加一首（不受水位限制）。"""
     with transaction.atomic():
-        locked = SongSeason.objects.select_for_update().get(pk=season.pk)
+        locked = SongSeason.objects.select_for_update(no_key=True).get(pk=season.pk)
+        if locked.status == SongSeason.STATUS_ARCHIVED:
+            return None
         return _enqueue_locked(locked)
 
 
-def _in_place_refill_locked(season, *, original: SongQueueItem, actor=None) -> SongQueueItem | None:
+def _in_place_refill_locked(season, *, original: SongQueueItem, reason) -> SongQueueItem | None:
     """原位补位：同年级按有效次数最少重抽一首，继承原 position、replaces 指向原条目。"""
     if not original.grade.active:
         return None
@@ -222,7 +246,7 @@ def _in_place_refill_locked(season, *, original: SongQueueItem, actor=None) -> S
         return None
     return _create_queued_item(
         season, position=original.position, grade=original.grade, klass=klass,
-        submission=submission, replaces=original,
+        submission=submission, replaces=original, replacement_reason=reason,
     )
 
 
@@ -231,13 +255,47 @@ def _lock_season_for_item(item_id: int) -> tuple[SongSeason, SongQueueItem]:
     season_id = SongQueueItem.objects.filter(pk=item_id).values_list("season_id", flat=True).first()
     if season_id is None:
         raise SongQueueItem.DoesNotExist
-    season = SongSeason.objects.select_for_update().get(pk=season_id)
+    season = SongSeason.objects.select_for_update(no_key=True).get(pk=season_id)
+    if season.status == SongSeason.STATUS_ARCHIVED:
+        raise lifecycle.SongStateError("该学期已归档")
     item = (
-        SongQueueItem.objects.select_for_update()
+        SongQueueItem.objects.select_for_update(of=("self",))
         .select_related("grade", "klass", "submission__student__user", "replaces")
         .get(pk=item_id)
     )
     return season, item
+
+
+def _validate_student(item, submission, student, *, success_count=0):
+    if (
+        item.grade_id != student.grade_id
+        or not item.grade.active
+        or not item.klass_id
+        or item.klass_id != student.klass_id
+        or not item.klass.active
+    ):
+        raise lifecycle.SongStateError("学生班级或年级已变化或停用")
+    if student.success_count != success_count:
+        raise lifecycle.SongStateError("该同学的播放次数已变化")
+    if SongSubmission.objects.filter(
+        student_id=submission.student_id, status__in=SongSubmission.POOL_STATUSES,
+    ).exclude(pk=submission.pk).exists():
+        raise lifecycle.SongStateError("该同学已有其他待播 / 已排期歌曲")
+    if SongQueueItem.objects.filter(
+        submission=submission, status__in=SongQueueItem.EFFECTIVE_STATUSES,
+    ).exclude(pk=item.pk).exists():
+        raise lifecycle.SongStateError("这首歌已有其他待播或播放记录")
+
+
+def _locked_submission(item):
+    submission = (
+        SongSubmission.objects.select_for_update(of=("self",))
+        .select_related("student__user").filter(pk=item.submission_id).first()
+    )
+    if submission is None:
+        raise lifecycle.SongStateError("原歌曲已不存在")
+    student = SongStudent.objects.select_for_update().get(pk=submission.student_id)
+    return submission, student
 
 
 # --------------------------------------------------------------------------- #
@@ -247,6 +305,8 @@ def mark_played(item_id: int, actor) -> SongQueueItem:
     """广播台「已播放」：只认队首；投稿 → played，学生成功次数 +1，然后补水。"""
     with transaction.atomic():
         season, item = _lock_season_for_item(item_id)
+        if season.status != SongSeason.STATUS_ACTIVE:
+            raise lifecycle.SongStateError("只能操作当前进行中的学期")
         if item.status == PLAYED:
             return item
         if item.status != QUEUED:
@@ -257,7 +317,10 @@ def mark_played(item_id: int, actor) -> SongQueueItem:
         if head_id != item.pk:
             raise lifecycle.SongStateError("只能确认队首的歌曲；请按队列顺序播放")
         now = timezone.now()
-        submission = item.submission
+        submission, student = _locked_submission(item)
+        if submission.status != SongSubmission.STATUS_SCHEDULED:
+            raise lifecycle.SongStateError("歌曲已不在排期中")
+        _validate_student(item, submission, student)
         submission.status = SongSubmission.STATUS_PLAYED
         submission.played_at = now
         submission.save(update_fields=["status", "played_at", "updated_at"])
@@ -304,15 +367,16 @@ def undo_played(item_id: int, actor) -> SongQueueItem:
         )
         if last_played is None or last_played.pk != item.pk:
             raise lifecycle.SongStateError("只能撤销最近一次播放（防止乱序）")
-        submission = item.submission
-        if submission is None or submission.status != SongSubmission.STATUS_PLAYED:
+        submission, student = _locked_submission(item)
+        if submission.status != SongSubmission.STATUS_PLAYED:
             raise lifecycle.SongStateError("这条记录没有可撤销的播放")
+        _validate_student(item, submission, student, success_count=1)
         now = timezone.now()
         submission.status = SongSubmission.STATUS_SCHEDULED
         submission.played_at = None
         submission.save(update_fields=["status", "played_at", "updated_at"])
         SongStudent.objects.filter(pk=submission.student_id).update(
-            success_count=Greatest(F("success_count") - 1, 0),
+            success_count=F("success_count") - 1,
         )
         item.status = QUEUED
         item.played_at = None
@@ -333,23 +397,27 @@ def mark_invalid(item_id: int, actor, note: str = "") -> SongQueueItem:
     同位置同年级原位补位；该年级没有候选 → 退到队尾补水。"""
     with transaction.atomic():
         season, item = _lock_season_for_item(item_id)
+        if season.status != SongSeason.STATUS_ACTIVE:
+            raise lifecycle.SongStateError("只能操作当前进行中的学期")
         if item.status == INVALID:
             return item
         if item.status != QUEUED:
             raise lifecycle.SongStateError("只有待播队列里的歌曲可以标记为链接失效")
         now = timezone.now()
-        submission = item.submission
-        if submission is not None:
-            submission.status = SongSubmission.STATUS_INVALID
-            submission.review_note = (note or "播放当日链接失效")[:500]
-            submission.save(update_fields=["status", "review_note", "updated_at"])
-            lifecycle._notify(  # noqa: SLF001
-                submission.student.user, "invalid", submission,
-                {"note": submission.review_note},
-            )
-            from .services import refund_quota_for_invalid
+        submission, student = _locked_submission(item)
+        if submission.status != SongSubmission.STATUS_SCHEDULED:
+            raise lifecycle.SongStateError("歌曲已不在排期中")
+        _validate_student(item, submission, student)
+        submission.status = SongSubmission.STATUS_INVALID
+        submission.review_note = (note or "播放当日链接失效")[:500]
+        submission.save(update_fields=["status", "review_note", "updated_at"])
+        lifecycle._notify(  # noqa: SLF001
+            submission.student.user, "invalid", submission,
+            {"note": submission.review_note},
+        )
+        from .services import refund_quota_for_invalid
 
-            refund_quota_for_invalid(submission, actor=actor)
+        refund_quota_for_invalid(submission, actor=actor)
         item.status = INVALID
         item.decided_by = actor if getattr(actor, "pk", None) else None
         item.decided_at = now
@@ -358,12 +426,40 @@ def mark_invalid(item_id: int, actor, note: str = "") -> SongQueueItem:
         lifecycle.audit(
             season, actor, "invalid",
             target_type="queue", target_id=item.pk,
-            detail={"submission": submission.pk if submission else None},
+            detail={"submission": submission.pk},
         )
-        replacement = _in_place_refill_locked(season, original=item, actor=actor)
+        replacement = _in_place_refill_locked(season, original=item, reason=Reason.INVALID)
         if replacement is None:
             _refill_locked(season)
     return item
+
+
+def _invalid_replacement(item):
+    if item.status != INVALID:
+        raise lifecycle.SongStateError("这条记录没有可撤销的链接失效操作")
+    # 所有后续原位补位复用这个位置，包括多次重抽或失效产生的后代。
+    occupants = SongQueueItem.objects.filter(
+        season_id=item.season_id, position=item.position,
+        status__in=SongQueueItem.EFFECTIVE_STATUSES,
+    )
+    replacement = occupants.first()
+    if replacement is not None and replacement.status == PLAYED:
+        raise lifecycle.SongStateError("补位歌曲已经播放，不能撤销链接失效")
+    return replacement
+
+
+def _return_replacement(item, actor, note):
+    submission, _student = _locked_submission(item)
+    if submission.status != SongSubmission.STATUS_SCHEDULED:
+        raise lifecycle.SongStateError("补位歌曲状态已变化，不能撤销")
+    submission.status = SongSubmission.STATUS_APPROVED
+    submission.save(update_fields=["status", "updated_at"])
+    item.status = REPLACED
+    item.decided_by = actor if getattr(actor, "pk", None) else None
+    item.decided_at = timezone.now()
+    item.note = note
+    item.save(update_fields=["status", "decided_by", "decided_at", "note", "updated_at"])
+    lifecycle.notify_correction(submission, "你的歌曲回到待播池")
 
 
 def undo_invalid(item_id: int, actor) -> SongQueueItem:
@@ -371,39 +467,13 @@ def undo_invalid(item_id: int, actor) -> SongQueueItem:
     补位歌已播 → 禁止撤销。"""
     with transaction.atomic():
         season, item = _lock_season_for_item(item_id)
-        if item.status != INVALID:
-            raise lifecycle.SongStateError("这条记录没有可撤销的链接失效操作")
-        if item.replacements.filter(status=PLAYED).exists():
-            raise lifecycle.SongStateError("补位歌曲已经播放，不能撤销链接失效")
-        submission = (
-            SongSubmission.objects.select_for_update()
-            .select_related("student__user")
-            .filter(pk=item.submission_id)
-            .first()
-        )
-        if submission is None:
-            raise lifecycle.SongStateError("原歌曲已不存在")
+        replacement = _invalid_replacement(item)
+        submission, student = _locked_submission(item)
         if submission.status != SongSubmission.STATUS_INVALID:
             raise lifecycle.SongStateError("原歌曲状态已变化，不能撤销")
-        replacement = item.replacements.filter(status=QUEUED).order_by("-id").first()
+        _validate_student(item, submission, student)
         if replacement is not None:
-            refill_sub = replacement.submission
-            if refill_sub is not None and refill_sub.status == SongSubmission.STATUS_SCHEDULED:
-                refill_sub.status = SongSubmission.STATUS_APPROVED
-                refill_sub.save(update_fields=["status", "updated_at"])
-                lifecycle.notify_correction(refill_sub, "你的歌曲回到待播池")
-            replacement.status = REPLACED
-            replacement.decided_by = actor if getattr(actor, "pk", None) else None
-            replacement.decided_at = timezone.now()
-            replacement.note = "撤销链接失效，退回待播池"
-            replacement.save(update_fields=["status", "decided_by", "decided_at", "note", "updated_at"])
-        if SongSubmission.objects.filter(
-            student_id=submission.student_id, status__in=SongSubmission.POOL_STATUSES,
-        ).exclude(pk=submission.pk).exists():
-            raise lifecycle.SongStateError("该同学已有其他待播 / 已排期歌曲，不能恢复这首")
-        student = SongStudent.objects.select_for_update().get(pk=submission.student_id)
-        if student.success_count >= lifecycle._success_limit():  # noqa: SLF001
-            raise lifecycle.SongStateError("该同学本学期已有一首歌被播放，不能恢复这首")
+            _return_replacement(replacement, actor, "撤销链接失效，退回待播池")
         submission.status = SongSubmission.STATUS_SCHEDULED
         submission.review_note = ""
         submission.save(update_fields=["status", "review_note", "updated_at"])
@@ -426,7 +496,7 @@ def undo_invalid(item_id: int, actor) -> SongQueueItem:
 # --------------------------------------------------------------------------- #
 # 原位重抽 / 撤销重抽
 # --------------------------------------------------------------------------- #
-def redraw(item_id: int, actor) -> SongQueueItem | None:
+def redraw(item_id: int, actor) -> SongQueueItem:
     """原位重抽：原条目 → replaced（投稿回待播池），同位置同年级另抽一首。"""
     with transaction.atomic():
         season, item = _lock_season_for_item(item_id)
@@ -435,18 +505,20 @@ def redraw(item_id: int, actor) -> SongQueueItem | None:
         if item.status != QUEUED:
             raise lifecycle.SongStateError("只有待播中的条目可以重抽")
         now = timezone.now()
-        old = item.submission
-        if old is not None and old.status == SongSubmission.STATUS_SCHEDULED:
-            old.status = SongSubmission.STATUS_APPROVED
-            old.save(update_fields=["status", "updated_at"])
+        old, student = _locked_submission(item)
+        if old.status != SongSubmission.STATUS_SCHEDULED:
+            raise lifecycle.SongStateError("歌曲已不在排期中")
+        _validate_student(item, old, student)
         item.status = REPLACED
         item.decided_by = actor if getattr(actor, "pk", None) else None
         item.decided_at = now
         item.note = "教师重抽"
         item.save(update_fields=["status", "decided_by", "decided_at", "note", "updated_at"])
-        replacement = _in_place_refill_locked(season, original=item, actor=actor)
+        replacement = _in_place_refill_locked(season, original=item, reason=Reason.REDRAW)
         if replacement is None:
-            _refill_locked(season)
+            raise lifecycle.SongStateError("本年级没有其他候选歌曲，已保留原曲")
+        old.status = SongSubmission.STATUS_APPROVED
+        old.save(update_fields=["status", "updated_at"])
         lifecycle.audit(
             season, actor, "redraw",
             target_type="queue", target_id=item.pk,
@@ -456,45 +528,54 @@ def redraw(item_id: int, actor) -> SongQueueItem | None:
     return replacement
 
 
+def _redraw_original(item):
+    original = item.replaces
+    if (
+        item.status != QUEUED
+        or item.replacement_reason != Reason.REDRAW
+        or original is None
+        or original.status != REPLACED
+    ):
+        raise lifecycle.SongStateError("这条记录没有可撤销的教师重抽")
+    return original
+
+
+def can_undo(item, action):
+    """使用与写入相同的业务检查，提交时在锁内再确认。"""
+    try:
+        if action == "redraw":
+            original = _redraw_original(item)
+            replacement = item
+            expected_status = SongSubmission.STATUS_APPROVED
+        else:
+            replacement = _invalid_replacement(item)
+            original = item
+            expected_status = SongSubmission.STATUS_INVALID
+        submission = original.submission
+        if submission is None or submission.status != expected_status:
+            return False
+        if replacement is not None and (
+            replacement.submission is None
+            or replacement.submission.status != SongSubmission.STATUS_SCHEDULED
+        ):
+            return False
+        _validate_student(original, submission, submission.student)
+    except lifecycle.SongStateError:
+        return False
+    return True
+
+
 def undo_redraw(item_id: int, actor) -> SongQueueItem:
     """撤销原位重抽：``item_id`` 是补位条目；新曲回待播池，原条目 / 原曲恢复。"""
     with transaction.atomic():
         season, item = _lock_season_for_item(item_id)
-        if item.status == PLAYED:
-            raise lifecycle.SongStateError("新歌曲已经播放，不能撤销重抽")
-        if item.status != QUEUED:
-            raise lifecycle.SongStateError("这条记录没有可撤销的重抽操作")
-        original = item.replaces
-        if original is None or original.status != REPLACED:
-            raise lifecycle.SongStateError("这条记录没有可撤销的重抽操作")
-        old = (
-            SongSubmission.objects.select_for_update()
-            .select_related("student__user")
-            .filter(pk=original.submission_id)
-            .first()
-        )
-        if old is None:
-            raise lifecycle.SongStateError("原歌曲已不存在")
-        if old.status not in (SongSubmission.STATUS_APPROVED, SongSubmission.STATUS_SCHEDULED):
-            raise lifecycle.SongStateError("原歌曲状态已变化，不能撤销")
-        if SongSubmission.objects.filter(
-            student_id=old.student_id, status__in=SongSubmission.POOL_STATUSES,
-        ).exclude(pk=old.pk).exists():
-            raise lifecycle.SongStateError("该同学已有其他待播 / 已排期歌曲，不能恢复这首")
-        student = SongStudent.objects.select_for_update().get(pk=old.student_id)
-        if student.success_count >= lifecycle._success_limit():  # noqa: SLF001
-            raise lifecycle.SongStateError("该同学本学期已有一首歌被播放，不能恢复这首")
+        original = _redraw_original(item)
+        old, student = _locked_submission(original)
+        if old.status != SongSubmission.STATUS_APPROVED:
+            raise lifecycle.SongStateError("原歌曲已重新排期或状态已变化，不能撤销")
+        _validate_student(original, old, student)
+        _return_replacement(item, actor, "撤销重抽，退回待播池")
         now = timezone.now()
-        new_sub = item.submission
-        if new_sub is not None and new_sub.status == SongSubmission.STATUS_SCHEDULED:
-            new_sub.status = SongSubmission.STATUS_APPROVED
-            new_sub.save(update_fields=["status", "updated_at"])
-            lifecycle.notify_correction(new_sub, "你的歌曲回到待播池")
-        item.status = REPLACED
-        item.decided_by = actor if getattr(actor, "pk", None) else None
-        item.decided_at = now
-        item.note = "撤销重抽，退回待播池"
-        item.save(update_fields=["status", "decided_by", "decided_at", "note", "updated_at"])
         old.status = SongSubmission.STATUS_SCHEDULED
         old.save(update_fields=["status", "updated_at"])
         original.status = QUEUED
@@ -516,9 +597,9 @@ def undo_redraw(item_id: int, actor) -> SongQueueItem:
 def on_submission_withdrawn(submission: SongSubmission, actor) -> SongQueueItem | None:
     """学生撤回已入队的投稿：条目 → withdrawn，同位置同年级原位补位。"""
     with transaction.atomic():
-        season = SongSeason.objects.select_for_update().get(pk=submission.season_id)
+        season = SongSeason.objects.select_for_update(no_key=True).get(pk=submission.season_id)
         item = (
-            SongQueueItem.objects.select_for_update()
+            SongQueueItem.objects.select_for_update(of=("self",))
             .select_related("grade", "klass", "submission")
             .filter(season=season, submission_id=submission.pk, status=QUEUED)
             .order_by("-id")
@@ -532,7 +613,7 @@ def on_submission_withdrawn(submission: SongSubmission, actor) -> SongQueueItem 
         item.decided_at = now
         item.note = "本人撤回"
         item.save(update_fields=["status", "decided_by", "decided_at", "note", "updated_at"])
-        replacement = _in_place_refill_locked(season, original=item, actor=actor)
+        replacement = _in_place_refill_locked(season, original=item, reason=Reason.WITHDRAWN)
         if replacement is None:
             _refill_locked(season)
         lifecycle.audit(
@@ -551,9 +632,9 @@ def on_student_class_changed(student: SongStudent, *, actor) -> None:
     - 跨年级改班 → 条目 replaced、投稿回待播池，原位置按原年级原位补位。
     """
     with transaction.atomic():
-        season = SongSeason.objects.select_for_update().get(pk=student.season_id)
+        season = SongSeason.objects.select_for_update(no_key=True).get(pk=student.season_id)
         items = list(
-            SongQueueItem.objects.select_for_update()
+            SongQueueItem.objects.select_for_update(of=("self",))
             .select_related("submission", "grade")
             .filter(season=season, submission__student_id=student.pk, status=QUEUED)
         )
@@ -573,7 +654,7 @@ def on_student_class_changed(student: SongStudent, *, actor) -> None:
             item.decided_at = now
             item.note = "学生改班，原位补位"
             item.save(update_fields=["status", "decided_by", "decided_at", "note", "updated_at"])
-            replacement = _in_place_refill_locked(season, original=item, actor=actor)
+            replacement = _in_place_refill_locked(season, original=item, reason=Reason.CLASS_CHANGED)
             if replacement is None:
                 _refill_locked(season)
             lifecycle.audit(
@@ -595,9 +676,9 @@ def on_structure_changed(
     if not grade_ids and not class_ids:
         return
     with transaction.atomic():
-        locked = SongSeason.objects.select_for_update().get(pk=season.pk)
+        locked = SongSeason.objects.select_for_update(no_key=True).get(pk=season.pk)
         items = list(
-            SongQueueItem.objects.select_for_update()
+            SongQueueItem.objects.select_for_update(of=("self",))
             .select_related("submission", "grade")
             .filter(season=locked, status=QUEUED)
             .filter(Q(grade_id__in=grade_ids) | Q(klass_id__in=class_ids))
@@ -615,7 +696,7 @@ def on_structure_changed(
             item.decided_at = now
             item.note = "年级 / 班级停用，原位补位"
             item.save(update_fields=["status", "decided_by", "decided_at", "note", "updated_at"])
-            _in_place_refill_locked(locked, original=item, actor=actor)
+            _in_place_refill_locked(locked, original=item, reason=Reason.STRUCTURE_CHANGED)
             lifecycle.audit(
                 locked, actor, "structure_change",
                 target_type="queue", target_id=item.pk,
@@ -630,7 +711,7 @@ def on_structure_changed(
 def export_snapshot(season, *, actor=None) -> SongQueueExport:
     """导出待播歌单时记录快照（当前 queued 的歌曲 ID 有序列表）。"""
     with transaction.atomic():
-        locked = SongSeason.objects.select_for_update().get(pk=season.pk)
+        locked = SongSeason.objects.select_for_update(no_key=True).get(pk=season.pk)
         ids = [sid for sid in queued_items(locked).values_list("submission_id", flat=True) if sid]
         return SongQueueExport.objects.create(
             season=locked,

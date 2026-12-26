@@ -45,7 +45,6 @@ from .models import (
     SongDayStop,
     SongDraw,
     SongGrade,
-    SongNextWeekExport,
     SongRule,
     SongSeason,
     SongStudent,
@@ -61,7 +60,6 @@ from .serializers import (
     AIConfigProbeInput,
     AnnouncementUploadInput,
     ConfigInput,
-    DrawActionInput,
     MetadataPreviewInput,
     ProfileInput,
     ReviewInput,
@@ -1135,6 +1133,7 @@ class AdminConfigView(APIView):
 
         with transaction.atomic():
             if not is_new:
+                season = SongSeason.objects.select_for_update(no_key=True).get(pk=season.pk)
                 snapshots.snapshot_season(season, request.user)
             # 唯一约束要求：先把别的 active 归档，再把目标设为 active。
             if target_status == SongSeason.STATUS_ACTIVE:
@@ -1186,34 +1185,14 @@ class AdminConfigView(APIView):
                 transaction.set_rollback(True)
                 return Response({"detail": str(exc)}, status=400)
 
-            # 停用班级 / 年级后，已排期或待排期的 draw 不能再指向停用对象。
-            # 统一交给 populate_draw：班级停用会回池换班，年级停用会释放歌曲
-            # 并置空缺；这样不会出现“配置里已删掉，广播台还在播”的情况。
-            affected_draws = (
-                SongDraw.objects.filter(week__season=season)
-                .filter(
-                    Q(grade_id__in=deactivated_grade_ids)
-                    | Q(klass_id__in=deactivated_class_ids)
-                )
-                .exclude(status__in=[SongDraw.STATUS_PLAYED, SongDraw.STATUS_INVALID])
-                .select_related("grade", "klass", "submission", "week__season")
-            )
-            reassigned_draws = 0
-            for affected in affected_draws:
-                draw_mod.populate_draw(affected, season)
-                reassigned_draws += 1
-
             # 新队列模型：停用年级 / 班级后，队列里指向停用对象的条目也要换掉。
-            try:
-                from . import queue as queue_mod
+            from . import queue as queue_mod
 
-                queue_mod.on_structure_changed(
-                    season, actor=request.user,
-                    deactivated_grade_ids=deactivated_grade_ids,
-                    deactivated_class_ids=deactivated_class_ids,
-                )
-            except Exception:  # noqa: BLE001 —— 队列侧兜底不影响配置保存
-                pass
+            queue_mod.on_structure_changed(
+                season, actor=request.user,
+                deactivated_grade_ids=deactivated_grade_ids,
+                deactivated_class_ids=deactivated_class_ids,
+            )
 
             rule_data = data.get("rule") or {}
             if is_new:
@@ -1241,7 +1220,7 @@ class AdminConfigView(APIView):
                 "grades": len(data["grades"]),
                 "deactivated_grades": deactivated_grades,
                 "deactivated_classes": deactivated_classes,
-                "reassigned_draws": reassigned_draws,
+                "reassigned_draws": 0,
                 "run_weekdays": season.run_weekdays,
             },
         )
@@ -1650,14 +1629,6 @@ class AdminWeekView(APIView):
             return error
         if season is None:
             return Response({"season": None, "week": None, "draws": [], "carry": []})
-        today = song_today()
-        in_term = season.start_date <= today <= season.end_date
-        if season.status != SongSeason.STATUS_ARCHIVED:
-            try:
-                report_mod.finalize_finished_weeks(season, today=today)
-            except Exception:  # noqa: BLE001 —— 周报补发失败不拦排期页
-                pass
-
         iso_year = request.query_params.get("iso_year")
         iso_week = request.query_params.get("iso_week")
         week = None
@@ -1670,11 +1641,8 @@ class AdminWeekView(APIView):
                 return Response({"detail": "周次参数不正确"}, status=400)
             if week is None:
                 return Response({"detail": "该周没有排期"}, status=404)
-        elif season.status == SongSeason.STATUS_ARCHIVED or not in_term:
-            # 历史 / 学期结束但未归档：不按「今天」新建周计划，只展示最后一个已有周。
-            week = season.weeks.order_by("-iso_year", "-iso_week").first()
         else:
-            week = draw_mod.ensure_week(season, today)
+            week = season.weeks.order_by("-iso_year", "-iso_week").first()
 
         draws = []
         if week is not None:
@@ -1703,52 +1671,13 @@ class AdminWeekView(APIView):
         })
 
 
-class AdminRedrawView(APIView):
-    permission_classes = [CanManageSong]
-
-    def post(self, request, draw_id: int):
-        draw = (
-            SongDraw.objects.filter(pk=draw_id)
-            .select_related("week__season", "grade", "klass", "submission")
-            .first()
-        )
-        if draw is None:
-            return Response({"detail": "抽取记录不存在"}, status=404)
-        blocked = _archived_guard(draw.week.season)
-        if blocked:
-            return blocked
-        try:
-            row = draw_mod.teacher_redraw(draw_id, request.user)
-        except SongDraw.DoesNotExist:
-            return Response({"detail": "抽取记录不存在"}, status=404)
-        except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
-        return Response({"draw": _draw_payload(row)})
-
-
-class AdminRedrawUndoView(APIView):
-    """撤销教师重抽：新曲回待播池，原班 / 原曲恢复。"""
+class RetiredAdminScheduleView(APIView):
+    """旧排期写接口统一返回切换提示。"""
 
     permission_classes = [CanManageSong]
 
-    def post(self, request, draw_id: int):
-        draw = (
-            SongDraw.objects.filter(pk=draw_id)
-            .select_related("week__season")
-            .first()
-        )
-        if draw is None:
-            return Response({"detail": "抽取记录不存在"}, status=404)
-        blocked = _archived_guard(draw.week.season)
-        if blocked:
-            return blocked
-        try:
-            row = draw_mod.undo_redraw(draw_id, request.user)
-        except SongDraw.DoesNotExist:
-            return Response({"detail": "抽取记录不存在"}, status=404)
-        except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
-        return Response({"draw": _draw_payload(row)})
+    def post(self, request, **kwargs):
+        return Response({"detail": "旧周排期已停用，请使用待播队列。"}, status=410)
 
 
 class AdminStatsView(APIView):
@@ -1799,12 +1728,6 @@ class AdminWeekReportView(APIView):
             return error
         if season is None:
             return Response({"season": None, "report": None, "weeks": []})
-        if season.status != SongSeason.STATUS_ARCHIVED:
-            try:
-                report_mod.finalize_finished_weeks(season)
-            except Exception:  # noqa: BLE001 —— 周报补发失败不拦读取
-                pass
-
         iso_year = request.query_params.get("iso_year")
         iso_week = request.query_params.get("iso_week")
         if iso_year and iso_week:
@@ -2239,14 +2162,17 @@ class AdminStudentProfileView(APIView):
                 return Response({"detail": "班级不存在或已停用"}, status=400)
         if not data.get("real_name") and grade is None and not data.get("unlock"):
             return Response({"detail": "没有要修改的内容"}, status=400)
-        student = services.update_student_profile(
-            student,
-            real_name=data.get("real_name", ""),
-            grade=grade,
-            klass=klass,
-            unlock=bool(data.get("unlock")),
-            actor=request.user,
-        )
+        try:
+            student = services.update_student_profile(
+                student,
+                real_name=data.get("real_name", ""),
+                grade=grade,
+                klass=klass,
+                unlock=bool(data.get("unlock")),
+                actor=request.user,
+            )
+        except services.SubmissionError as exc:
+            return Response({"detail": str(exc)}, status=400)
         return Response({"student": {
             "id": student.pk,
             "real_name": services.student_real_name(student),
@@ -2601,34 +2527,6 @@ class AdminExportScheduleView(APIView):
         )
 
 
-class AdminNextWeekGenerateView(APIView):
-    """提前生成下一周排期（周前准备离线歌单用）。"""
-
-    permission_classes = [CanManageSong]
-
-    def post(self, request):
-        season, error = _selected_season(request, required=True)
-        if error:
-            return error
-        blocked = _archived_guard(season)
-        if blocked:
-            return blocked
-        try:
-            result = draw_mod.generate_next_week(season)
-        except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
-        lifecycle.audit(
-            season, request.user, "generate_next_week",
-            target_type="season", target_id=season.pk,
-            detail={
-                "iso_year": result["iso_year"],
-                "iso_week": result["iso_week"],
-                "count": result["count"],
-            },
-        )
-        return Response(result)
-
-
 class AdminNextWeekExportView(APIView):
     """导出次周准备歌单（xlsx）：当周未处理顺延歌曲 + 下周已抽中歌曲。"""
 
@@ -2653,7 +2551,7 @@ class AdminNextWeekExportView(APIView):
             )
         if not draws or not any(draw.scheduled_date for draw in draws):
             return Response(
-                {"detail": "还没有生成下周排期：请先点「提前生成下周排期」"},
+                {"detail": "还没有生成下周排期：请使用管理台的待播队列导出歌单"},
                 status=400,
             )
         columns = [
@@ -2694,18 +2592,6 @@ class AdminNextWeekExportView(APIView):
         meta.append(["清单版本", fingerprint[:12]])
         meta.append(["行数", len(data)])
         meta.append(["说明", "管理员按此清单自行准备离线音频文件；清单如有变化需重新导出。"])
-        SongNextWeekExport.objects.update_or_create(
-            season=season, iso_year=iso_year, iso_week=iso_week,
-            defaults={"fingerprint": fingerprint, "exported_by": request.user},
-        )
-        lifecycle.audit(
-            season, request.user, "export_next_week",
-            target_type="week", target_id=week.pk,
-            detail={
-                "iso_year": iso_year, "iso_week": iso_week,
-                "count": len(data), "fingerprint": fingerprint[:12],
-            },
-        )
         return _xlsx_response(
             workbook,
             f"song-next-week-{iso_year}-W{iso_week:02d}-{now_local.strftime('%Y%m%d-%H%M')}.xlsx",
@@ -2734,7 +2620,10 @@ class BroadcastTodayView(APIView):
                 "season": None, "draws": [], "stopped": False, "next_day": None,
             })
         today = song_today()
-        rows = draw_mod.ensure_day(season, today)
+        rows = list(
+            SongDraw.objects.filter(week__season=season, scheduled_date=today)
+            .select_related("grade", "klass", "submission", "week").order_by("slot_index", "pk")
+        )
         stopped = SongDayStop.objects.filter(season=season, date=today).exists()
         no_candidate = bool(
             not rows and not stopped and season.is_running_on(today)
@@ -2767,92 +2656,8 @@ class BroadcastTodayView(APIView):
         })
 
 
-class BroadcastDrawActionView(APIView):
+class RetiredBroadcastScheduleView(APIView):
     permission_classes = [CanBroadcastSong]
 
-    def post(self, request, draw_id: int):
-        serializer = DrawActionInput(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        action = serializer.validated_data["action"]
-        draw = (
-            SongDraw.objects.filter(pk=draw_id)
-            .select_related("week__season")
-            .first()
-        )
-        if draw is None:
-            return Response({"detail": "抽取记录不存在"}, status=404)
-        blocked = _archived_guard(draw.week.season)
-        if blocked:
-            return blocked
-        active = _season()
-        if active is None or draw.week.season_id != active.pk:
-            return Response(
-                {"detail": "只能操作当前进行中的学期"},
-                status=http_status.HTTP_400_BAD_REQUEST,
-            )
-        try:
-            if action == "played":
-                row = lifecycle.mark_played(draw_id, request.user)
-            else:
-                row = lifecycle.mark_invalid(
-                    draw_id, request.user, serializer.validated_data.get("note", ""),
-                )
-        except SongDraw.DoesNotExist:
-            return Response({"detail": "抽取记录不存在"}, status=404)
-        except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
-        return Response({"draw": _draw_payload(row)})
-
-
-class BroadcastDrawUndoView(APIView):
-    """撤销广播台误操作：已播放 / 链接失效。"""
-
-    permission_classes = [CanBroadcastSong]
-
-    def post(self, request, draw_id: int, action: str):
-        draw = (
-            SongDraw.objects.filter(pk=draw_id)
-            .select_related("week__season")
-            .first()
-        )
-        if draw is None:
-            return Response({"detail": "抽取记录不存在"}, status=404)
-        blocked = _archived_guard(draw.week.season)
-        if blocked:
-            return blocked
-        try:
-            if action == "played":
-                row = lifecycle.undo_played(draw_id, request.user)
-            elif action == "invalid":
-                row = lifecycle.undo_invalid(draw_id, request.user)
-            else:
-                return Response({"detail": "未知的撤销动作"}, status=400)
-        except SongDraw.DoesNotExist:
-            return Response({"detail": "抽取记录不存在"}, status=404)
-        except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
-        return Response({"draw": _draw_payload(row)})
-
-
-class BroadcastStopView(APIView):
-    permission_classes = [CanBroadcastSong]
-
-    def post(self, request):
-        season = _season()
-        if season is None:
-            return Response({"detail": "当前没有进行中的学期"}, status=400)
-        count = lifecycle.stop_day(season, song_today(), request.user)
-        return Response({"count": count, "stopped": True})
-
-
-class BroadcastResumeView(APIView):
-    """本日继续播放：删除停跑记录并重新排期（误点「今日停跑」的补偿）。"""
-
-    permission_classes = [CanBroadcastSong]
-
-    def post(self, request):
-        season = _season()
-        if season is None:
-            return Response({"detail": "当前没有进行中的学期"}, status=400)
-        count = lifecycle.resume_day(season, song_today(), request.user)
-        return Response({"count": count, "stopped": False})
+    def post(self, request, **kwargs):
+        return Response({"detail": "旧周排期已停用，请刷新并进入待播队列。"}, status=410)
