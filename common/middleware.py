@@ -162,6 +162,9 @@ class ThrottleHTMLMiddleware:
             return response
         if "text/html" not in (request.headers.get("Accept") or ""):
             return response
+        # 保留只读版自带的编码、CSP、Retry-After 和 no-store。
+        if getattr(response, "legacy_throttle_notice", False):
+            return response
         # 不按响应类型过滤：DRF 的可浏览 API 在 429 时会给一页调试 HTML，
         # 对人来说还不如一张说明卡；统一换成我们的页面。
 
