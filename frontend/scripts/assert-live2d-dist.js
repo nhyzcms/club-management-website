@@ -4,6 +4,7 @@
  */
 const fs = require("fs");
 const path = require("path");
+const { fingerprint } = require("./version-live2d");
 
 const distRoot = path.join(__dirname, "..", "dist", "live2d");
 const required = [
@@ -45,9 +46,20 @@ if (catalog.version !== 1 || !Array.isArray(catalog.models) || catalog.models.le
   fail("catalog.json must have version 1 and a non-empty models array");
 }
 
+const tips = JSON.parse(fs.readFileSync(path.join(distRoot, "widget/waifu-tips.json"), "utf8"));
+const paths = new Set(tips.models.flatMap(model => model.paths));
+if (!/^[a-f0-9]{20}$/.test(catalog.tipsVersion)) fail("missing tips version");
+
 for (const model of catalog.models) {
   if (!model.id || !model.entry) {
     fail("every catalog model must have id and entry");
+  }
+  const source = path.join(__dirname, "..", "vendor/live2d/models", model.id);
+  if (!model.entry.startsWith(`models/${model.id}.${fingerprint(source)}.assets/`)) {
+    fail("model fingerprint mismatch: " + model.entry);
+  }
+  if (!paths.has("/static/live2d/" + model.entry)) {
+    fail("unversioned model or stale widget path: " + model.entry);
   }
   const entryPath = path.join(distRoot, model.entry);
   if (!fs.existsSync(entryPath)) {
@@ -61,6 +73,7 @@ function walk(dir) {
     const abs = path.join(dir, name.name);
     if (name.isDirectory()) walk(abs);
     else if (/^license/i.test(name.name)) licenseHits.push(abs);
+    else if (name.name.endsWith(".moc3") && !fs.existsSync(abs + ".gz")) fail("missing gzip: " + abs);
   }
 }
 walk(distRoot);

@@ -293,7 +293,10 @@ server {
     # HSTS / Alt-Svc，需在该块内重复声明，否则哈希产物的响应会缺这些头。
     location ~ "^/static/(.+\.[0-9a-f]{20}\..+)$" {
         alias $DIR/staticfiles/\$1;
-        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        # Live2D 的模型目录也含 20 位内容哈希。此正则块不继承下方 /static/ 的 gzip_static。
+        gzip_static on;
+        # 缺失的资源不能把 404 缓存一年。
+        add_header Cache-Control "public, max-age=31536000, immutable";
     }
     location /static/ {
         alias $DIR/staticfiles/;
