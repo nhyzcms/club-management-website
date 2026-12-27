@@ -214,6 +214,33 @@ class ActivityCreateReadTest(TestCase):
         self.assertEqual(resp.data["body"], "<p>hi</p>")
         self.assertEqual(resp.data["creator"]["id"], self.author.pk)
 
+    def test_public_list_queries_do_not_grow_per_row(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        def add(title):
+            approve_activity(make_survey_activity(
+                status="open", title=title, creator=self.author, audience="public",
+            ))
+
+        url = "/activities/activities/"
+        add("first")
+        self.client.get(url)  # 预热策略和设备令牌
+        with CaptureQueriesContext(connection) as one:
+            self.client.get(url)
+        for i in range(4):
+            add(str(i))
+        with CaptureQueriesContext(connection) as many:
+            response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        rows = response.data["results"]
+        self.assertEqual(len(rows), 5)
+        for row in rows:
+            self.assertEqual(row["review_status"], "approved")
+            self.assertIsNone(row["owed"])
+            self.assertEqual(row["creator"]["id"], self.author.pk)
+        self.assertLessEqual(len(many), len(one))
+
     def test_unauthenticated_list_only_public_surveys(self):
         Activity.objects.create(type="deliberation", status="open", title="hidden-delib", creator=self.author)
         approve_activity(make_survey_activity(
