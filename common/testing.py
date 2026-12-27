@@ -83,6 +83,7 @@ POLICY_MODEL_OF = {
     "observe_intel_enabled": RiskPolicy,
     "ipchaxun_api_key": RiskPolicy,
     "observe_intel_daily_limit": RiskPolicy,
+    "observe_intel_high_band_probability": RiskPolicy,
 }
 
 

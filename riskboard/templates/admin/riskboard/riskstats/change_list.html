@@ -1,0 +1,391 @@
+{% extends "admin/base_site.html" %}
+{% load i18n static %}
+
+{% block extrahead %}{{ block.super }}
+<script src="{% static 'surveyjs/chart.umd.min.js' %}"></script>
+{% endblock %}
+
+{% block extrastyle %}{{ block.super }}
+<style>
+.rk-stats .rk-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px;margin:0 0 14px}
+.rk-stats .rk-card{border:1px solid var(--hairline-color,#d9d9d9);border-radius:8px;padding:9px 12px;background:var(--body-bg,#fff)}
+.rk-stats .rk-card .rk-k{font-size:12px;color:var(--body-quiet-color,#666);margin-bottom:3px}
+.rk-stats .rk-card .rk-v{font-size:18px;font-weight:600;line-height:1.25}
+.rk-stats .rk-card .rk-v small{font-size:12px;font-weight:400;color:var(--body-quiet-color,#888)}
+.rk-stats .rk-muted{color:var(--body-quiet-color,#888);font-size:12px}
+.rk-stats .rk-on{color:#1a7f37}
+.rk-stats .rk-off{color:#9a6700}
+.rk-stats .rk-banner{border:1px solid var(--hairline-color,#d9d9d9);border-left:4px solid #9a6700;border-radius:6px;padding:8px 12px;margin:0 0 14px;font-size:13px;background:var(--body-bg,#fff)}
+.rk-stats .rk-toplinks{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}
+.rk-stats .rk-tabs{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 10px}
+.rk-stats .rk-tab{display:inline-block;padding:3px 10px;border:1px solid var(--hairline-color,#d9d9d9);border-radius:999px;font-size:12px;text-decoration:none;color:var(--body-quiet-color,#666)}
+.rk-stats .rk-tab.is-on{background:#2a6fb8;border-color:#2a6fb8;color:#fff}
+.rk-stats .rk-chart-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;margin:0 0 18px}
+.rk-stats .rk-chart-box{border:1px solid var(--hairline-color,#d9d9d9);border-radius:8px;padding:10px 12px 8px;background:var(--body-bg,#fff);min-width:0}
+.rk-stats .rk-chart-box h3{margin:0 0 2px;font-size:13.5px}
+.rk-stats .rk-chart-box p{margin:0 0 6px;line-height:1.45}
+.rk-stats .rk-canvas-wrap{position:relative;height:220px}
+.rk-stats .rk-canvas-wrap--doughnut{height:230px}
+.rk-stats .rk-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 8px}
+.rk-stats .rk-toolbar input[type=search]{min-width:220px;padding:5px 8px}
+.rk-stats .rk-toolbar select{padding:4px 6px}
+.rk-stats .rk-tablewrap{overflow-x:auto}
+table.rk-tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+table.rk-tbl th,table.rk-tbl td{padding:5px 7px;border-bottom:1px solid var(--hairline-color,#eee);text-align:left;vertical-align:top}
+table.rk-tbl th{white-space:nowrap}
+.rk-stats .rk-band{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11.5px;font-weight:600}
+.rk-stats .rk-band-allow{background:#eef0f2;color:#4b5563}
+.rk-stats .rk-band-observe{background:#e7f0fb;color:#1d4f91}
+.rk-stats .rk-band-challenge{background:#fff4d6;color:#8a5a00}
+.rk-stats .rk-band-throttle{background:#ffe8d1;color:#9a4a00}
+.rk-stats .rk-band-ban{background:#fde2e1;color:#a3201b}
+.rk-stats .rk-prefix{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+.rk-stats .rk-chip{display:inline-block;background:#eef0f2;border-radius:4px;padding:0 5px;margin:0 3px 2px 0;font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.rk-stats .rk-nowrap{white-space:nowrap}
+.rk-stats tr.rk-detail td{padding:0 7px 7px;border-bottom:1px solid var(--hairline-color,#eee)}
+.rk-stats tr.rk-detail details summary{cursor:pointer;font-size:12px;color:var(--body-quiet-color,#777);padding:2px 0}
+.rk-stats .rk-detail-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:6px 18px;font-size:12px;line-height:1.55;padding:6px 10px;border-left:3px solid var(--hairline-color,#ccc);margin:4px 0 2px}
+.rk-stats table.rk-subtbl{width:100%;border-collapse:collapse;font-size:11.5px;margin-top:4px}
+.rk-stats table.rk-subtbl th,.rk-stats table.rk-subtbl td{padding:2px 5px;border-bottom:1px solid var(--hairline-color,#eee);text-align:left}
+.rk-stats .rk-pager{display:flex;gap:10px;align-items:center;margin:10px 0 0}
+.rk-stats .rk-empty{color:var(--body-quiet-color,#777);font-size:13px;padding:10px 0}
+</style>
+{% endblock %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">首页</a>
+  › <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+  › 风控统计
+</div>
+{% endblock %}
+
+{% block content %}
+<div id="content-main" class="rk-stats">
+  {% with s=stats %}
+  <div class="rk-toplinks">
+    <a class="button" href="{{ policy_change_url }}">风控开关</a>
+    <a class="button" href="{{ status_url }}">评分状态（当前小时）</a>
+    <a class="button" href="{{ intel_url }}">IP 情报</a>
+  </div>
+
+  {% if not s.score_enabled %}
+  <div class="rk-banner">
+    评分系统当前处于关闭状态：新信号不会计分，也不会写入历史快照。下表/图表为关闭前的历史留存，或历史累计数据。
+  </div>
+  {% endif %}
+
+  {% with c=s.cards %}
+  <div class="rk-cards">
+    <div class="rk-card">
+      <div class="rk-k">累计被打分 IP</div>
+      <div class="rk-v">{{ c.total_prefixes }}</div>
+      <div class="rk-muted">按 IP 前缀去重（历史快照）</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">当前小时活跃</div>
+      <div class="rk-v">{{ c.active_now }}</div>
+      <div class="rk-muted">今日活跃 {{ c.today_active }} · 今日新增 {{ c.today_new }}</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">高危 IP（历史最高 ≥60）</div>
+      <div class="rk-v">{{ c.high_risk }}</div>
+      <div class="rk-muted">挑战 / 限流 / 封禁档</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">历史最高分</div>
+      <div class="rk-v">{{ c.top_score }}</div>
+      <div class="rk-muted rk-prefix">{{ c.top_prefix|default:"—" }}</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">当前生效封禁</div>
+      <div class="rk-v">{{ c.active_bans }}</div>
+      <div class="rk-muted">RiskBan 生效中</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">观察情报 IP</div>
+      <div class="rk-v">{{ c.intel_total }}</div>
+      <div class="rk-muted">今日新增 {{ c.intel_today }}</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">今日挑战页</div>
+      <div class="rk-v">{{ c.shown_today }}</div>
+      <div class="rk-muted">通过 {{ c.passed_today }}{% if c.pass_rate_today != None %}（{{ c.pass_rate_today }}%）{% endif %}</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">今日处置</div>
+      <div class="rk-v">{{ c.throttled_today }} <small>限流 429</small></div>
+      <div class="rk-muted">封禁拦截 {{ c.blocked_today }}</div>
+    </div>
+  </div>
+  {% endwith %}
+
+  <div class="rk-tabs">
+    <span class="rk-muted">统计区间：</span>
+    {% for opt in s.day_options %}
+    <a class="rk-tab{% if s.days == opt %} is-on{% endif %}"
+       href="?days={{ opt }}{% if s.query %}&q={{ s.query|urlencode }}{% endif %}{% if s.band %}&band={{ s.band }}{% endif %}&sort={{ s.sort }}">{{ opt }} 天</a>
+    {% endfor %}
+    <span class="rk-muted">
+      图表 2 / 4 跟随区间；操作趋势固定近 7 天。
+      {% if s.last_snapshot_at %}最近快照更新 {{ s.last_snapshot_at|date:"Y-m-d H:i" }}{% endif %}
+    </span>
+  </div>
+
+  <div class="rk-chart-grid">
+    <div class="rk-chart-box">
+      <h3>近 7 天处置操作</h3>
+      <p class="rk-muted">每日 挑战页展示 / 挑战通过 / 限流 429 / 封禁拦截（缓存日计数，保留约 8 天）</p>
+      <div class="rk-canvas-wrap"><canvas id="rk-chart-ops"></canvas></div>
+    </div>
+    <div class="rk-chart-box">
+      <h3>被打分 IP 趋势（近 {{ s.days }} 天）</h3>
+      <p class="rk-muted">活跃 = 当日有快照的前缀；首次 = 当日首次进入评分的前缀</p>
+      <div class="rk-canvas-wrap"><canvas id="rk-chart-daily"></canvas></div>
+    </div>
+    <div class="rk-chart-box">
+      <h3>历史最高档位分布</h3>
+      <p class="rk-muted">按每个 IP 前缀的历史最高分归档（共 {{ s.total_prefixes }} 个）</p>
+      <div class="rk-canvas-wrap rk-canvas-wrap--doughnut"><canvas id="rk-chart-bands"></canvas></div>
+    </div>
+    <div class="rk-chart-box">
+      <h3>信号命中 Top（近 {{ s.days }} 天）</h3>
+      <p class="rk-muted">按「前缀 × 小时桶」快照计数，一个快照内出现的信号各计 1 次</p>
+      <div class="rk-canvas-wrap"><canvas id="rk-chart-signals"></canvas></div>
+    </div>
+  </div>
+
+  <hr>
+  <h2>所有被打分 IP（全量历史）</h2>
+  <p class="rk-muted">
+    每次新信号计分后写入一条「前缀 × 小时桶」快照；这里按前缀聚合，可搜索/筛选/排序，不再只看当前 1 小时。
+  </p>
+
+  <form method="get" action="" class="rk-toolbar">
+    <input type="hidden" name="days" value="{{ s.days }}">
+    <input type="search" name="q" value="{{ s.query }}" placeholder="按 IP 前缀搜索，如 203.0.113.5 或 2001:db8">
+    <select name="band">
+      <option value="">全部历史最高档位</option>
+      {% for val, label in s.band_options %}
+      <option value="{{ val }}"{% if s.band == val %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <select name="sort">
+      {% for val, label in s.sort_options %}
+      <option value="{{ val }}"{% if s.sort == val %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="button">查询</button>
+    {% if s.query or s.band or s.sort != "recent" %}
+    <a href="{% url 'admin:riskboard_riskstats_changelist' %}?days={{ s.days }}">清空筛选</a>
+    {% endif %}
+  </form>
+  <div class="rk-muted" style="margin:0 0 8px">
+    匹配 {{ s.matched }} 个前缀 · 第 {{ s.page }} / {{ s.pages }} 页 · 每页 {{ s.page_size }} 条
+  </div>
+
+  {% if s.rows %}
+  <div class="rk-tablewrap">
+    <table class="rk-tbl">
+      <thead>
+        <tr>
+          <th>IP 前缀</th>
+          <th>最近分数 / 档位</th>
+          <th>历史最高</th>
+          <th>小时桶数</th>
+          <th>首次 / 最近被打分</th>
+          <th>最近命中信号</th>
+          <th>观察情报</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in s.rows %}
+        <tr>
+          <td><span class="rk-prefix">{{ r.prefix }}</span></td>
+          <td><b>{{ r.last_score }}</b> <span class="rk-band rk-band-{{ r.last_band }}">{{ r.last_band }}</span></td>
+          <td><b>{{ r.max_score }}</b> <span class="rk-band rk-band-{{ r.max_band }}">{{ r.max_band }}</span></td>
+          <td>{{ r.bucket_count }}</td>
+          <td class="rk-nowrap">
+            {{ r.first_bucket|date:"Y-m-d H:i" }}
+            <div class="rk-muted">最近 {{ r.last_bucket|date:"Y-m-d H:i" }}</div>
+          </td>
+          <td>{% for sig in r.last_signals %}<span class="rk-chip">{{ sig }}</span>{% empty %}—{% endfor %}</td>
+          <td>
+            {% if r.intel %}
+            <span class="rk-chip">{{ r.intel.ip_type|default:"?" }}</span>
+            {{ r.intel.country|default:"?" }}{% if r.intel.asn_number %} · AS{{ r.intel.asn_number }}{% endif %}
+            <div class="rk-muted">{{ r.intel.asn_name }}</div>
+            {% else %}—{% endif %}
+          </td>
+        </tr>
+        <tr class="rk-detail">
+          <td colspan="7">
+            <details>
+              <summary>展开详情（{{ r.prefix }} · {{ r.bucket_count }} 个有分小时桶）</summary>
+              <div class="rk-detail-grid">
+                <div>
+                  <b>最近一次计分明细</b>
+                  {% for cat in r.last_categories %}
+                  <span class="rk-chip">{{ cat.cat }} {{ cat.max }}/{{ cat.sum }}→+{{ cat.points }}</span>
+                  {% empty %}—
+                  {% endfor %}
+                  {% if r.intel %}
+                  · <a href="{{ intel_url }}?q={{ r.intel.ip|urlencode }}" target="_blank" rel="noopener">查看 IP 情报 ↗</a>
+                  {% endif %}
+                </div>
+                <div style="grid-column:1/-1">
+                  <b>最近小时桶（最多 8 条）</b>
+                  <table class="rk-subtbl">
+                    <thead><tr><th>小时桶</th><th>分数</th><th>档位</th><th>信号</th></tr></thead>
+                    <tbody>
+                      {% for h in r.recent %}
+                      <tr>
+                        <td class="rk-nowrap">{{ h.bucket_start|date:"Y-m-d H:00" }}</td>
+                        <td>{{ h.score }}</td>
+                        <td><span class="rk-band rk-band-{{ h.band }}">{{ h.band }}</span></td>
+                        <td>{% for sig in h.signals %}<span class="rk-chip">{{ sig }}</span>{% empty %}—{% endfor %}</td>
+                      </tr>
+                      {% empty %}
+                      <tr><td colspan="4">—</td></tr>
+                      {% endfor %}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </details>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if s.pages > 1 %}
+  <div class="rk-pager">
+    {% if s.has_prev %}
+    <a class="button" href="?days={{ s.days }}&q={{ s.query|urlencode }}&band={{ s.band }}&sort={{ s.sort }}&page={{ s.page|add:'-1' }}">← 上一页</a>
+    {% endif %}
+    <span class="rk-muted">第 {{ s.page }} / {{ s.pages }} 页（共 {{ s.matched }} 个）</span>
+    {% if s.has_next %}
+    <a class="button" href="?days={{ s.days }}&q={{ s.query|urlencode }}&band={{ s.band }}&sort={{ s.sort }}&page={{ s.page|add:'1' }}">下一页 →</a>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% else %}
+  <p class="rk-empty">
+    {% if s.total_prefixes %}没有符合当前筛选条件的 IP 前缀。{% else %}
+    还没有历史评分快照。开启评分系统并产生信号后，每次新信号会自动写入当前小时桶快照，这里即可查询与统计。
+    {% endif %}
+  </p>
+  {% endif %}
+
+  {{ s.charts|json_script:"rk-stats-charts" }}
+  <script>
+  (function () {
+    var dataEl = document.getElementById("rk-stats-charts");
+    if (!dataEl || !window.Chart) return;
+    var charts;
+    try { charts = JSON.parse(dataEl.textContent || "{}"); } catch (e) { return; }
+    var cs = getComputedStyle(document.documentElement);
+    var fg = (cs.getPropertyValue("--body-fg") || "#333").trim() || "#333";
+    var grid = "rgba(128, 128, 128, .18)";
+    Chart.defaults.color = fg;
+    Chart.defaults.borderColor = grid;
+    Chart.defaults.font.family = (cs.getPropertyValue("--font-family-primary") || "system-ui, sans-serif").trim();
+
+    function make(id, cfg) {
+      var canvas = document.getElementById(id);
+      if (!canvas) return;
+      new Chart(canvas, cfg);
+    }
+
+    var ops = charts.ops || { labels: [], datasets: [] };
+    make("rk-chart-ops", {
+      type: "line",
+      data: {
+        labels: ops.labels || [],
+        datasets: (ops.datasets || []).map(function (ds) {
+          return {
+            label: ds.label, data: ds.data, borderColor: ds.color, backgroundColor: ds.color,
+            tension: 0.35, borderWidth: 2, pointRadius: 2.5, pointHoverRadius: 4, fill: false
+          };
+        })
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        interaction: { mode: "index", intersect: false },
+        plugins: { legend: { position: "bottom", labels: { boxWidth: 10, usePointStyle: true, pointStyle: "circle" } } },
+        scales: {
+          x: { grid: { display: false } },
+          y: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: grid } }
+        }
+      }
+    });
+
+    var daily = charts.daily || { labels: [], datasets: [] };
+    make("rk-chart-daily", {
+      type: "bar",
+      data: {
+        labels: daily.labels || [],
+        datasets: (daily.datasets || []).map(function (ds) {
+          return { label: ds.label, data: ds.data, backgroundColor: ds.color, borderRadius: 4, maxBarThickness: 22 };
+        })
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { position: "bottom", labels: { boxWidth: 10, usePointStyle: true, pointStyle: "circle" } } },
+        scales: {
+          x: { grid: { display: false } },
+          y: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: grid } }
+        }
+      }
+    });
+
+    var bands = charts.bands || { labels: [], data: [], colors: [] };
+    make("rk-chart-bands", {
+      type: "doughnut",
+      data: {
+        labels: bands.labels || [],
+        datasets: [{ data: bands.data || [], backgroundColor: bands.colors || [], borderWidth: 0, hoverOffset: 4 }]
+      },
+      options: {
+        responsive: true, maintainAspectRatio: false, cutout: "62%",
+        plugins: {
+          legend: { position: "right", labels: { boxWidth: 10, usePointStyle: true, pointStyle: "circle" } },
+          tooltip: {
+            callbacks: {
+              label: function (ctx) {
+                var arr = ctx.dataset.data || [];
+                var sum = arr.reduce(function (a, b) { return a + b; }, 0);
+                var pct = sum ? Math.round(ctx.parsed * 100 / sum) : 0;
+                return ctx.label + ": " + ctx.parsed + " (" + pct + "%)";
+              }
+            }
+          }
+        }
+      }
+    });
+
+    var signals = charts.signals || { labels: [], data: [] };
+    make("rk-chart-signals", {
+      type: "bar",
+      data: {
+        labels: signals.labels || [],
+        datasets: [{ label: "快照命中次数", data: signals.data || [], backgroundColor: "#2a6fb8", borderRadius: 4, maxBarThickness: 18 }]
+      },
+      options: {
+        indexAxis: "y",
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { beginAtZero: true, ticks: { precision: 0 }, grid: { color: grid } },
+          y: { grid: { display: false } }
+        }
+      }
+    });
+  })();
+  </script>
+  {% endwith %}
+</div>
+{% endblock %}

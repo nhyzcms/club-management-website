@@ -17,6 +17,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import random
 import threading
 import time
 from urllib.error import HTTPError
@@ -71,6 +72,15 @@ def daily_limit() -> int:
         return max(1, int(getattr(policy, "observe_intel_daily_limit", 200) or 200))
     except Exception:
         return 200
+
+
+def high_band_probability() -> int:
+    """高分档（≥60 分）按概率查情报的百分比（0–100，默认 50）。"""
+    policy = _policy()
+    try:
+        return max(0, min(100, int(getattr(policy, "observe_intel_high_band_probability", 50))))
+    except Exception:  # pragma: no cover
+        return 50
 
 
 def intel_key(prefix: str) -> str:
@@ -366,6 +376,29 @@ def schedule(prefix: str) -> bool:
     return True
 
 
+def schedule_high_band(prefix: str) -> bool:
+    """分数进入比观察更高的档位（≥60：challenge/throttle/ban）时按概率查一次情报。
+
+    每个前缀每个小时桶最多抽一次（不管中没中都不重复抽），避免信号累加时反复触发；
+    概率来自 RiskPolicy.observe_intel_high_band_probability（0–100）。
+    """
+    if not prefix or not enabled():
+        return False
+    chance = high_band_probability()
+    if chance <= 0:
+        return False
+    try:
+        bucket = int(time.time() // 3600)
+        roll_key = f"rk:intel:roll:{bucket}:{prefix}"
+        if not cache.add(roll_key, 1, timeout=3600):
+            return False
+    except Exception:  # pragma: no cover - 缓存故障不查
+        return False
+    if chance < 100 and random.random() * 100 >= chance:
+        return False
+    return schedule(prefix)
+
+
 def lookup_intel(ip: str, *, timeout: float = HTTP_TIMEOUT) -> dict | None:
     """同步查询单个 IP 情报（安全中心 geolocate 用）。
 
@@ -442,6 +475,7 @@ def status() -> dict:
         "enabled": enabled(),
         "limit": daily_limit(),
         "calls_today": used,
+        "high_band_probability": high_band_probability(),
         "last_error": last_error if isinstance(last_error, dict) else None,
         "cooling": cooling,
     }

@@ -105,6 +105,16 @@ class RiskPolicy(_SingletonPolicy):
         validators=[MinValueValidator(1), MaxValueValidator(5000)],
         help_text="每天最多调用 ipchaxun 的次数（按自然日计，缓存里的计数器自动过期）。",
     )
+    observe_intel_high_band_probability = models.PositiveSmallIntegerField(
+        "高分档情报查询概率（%）",
+        default=50,
+        validators=[MinValueValidator(0), MaxValueValidator(100)],
+        help_text=(
+            "分数达到 challenge 档及以上（≥60 分，高于观察档）时，每个 IP 前缀每个小时桶"
+            "按此概率尝试一次 ipchaxun 情报查询（0=从不，100=每次）。仍受每日查询上限、"
+            "24h 缓存与退避约束。"
+        ),
+    )
     class Meta:
         verbose_name = "风控开关"
         verbose_name_plural = "风控开关"
@@ -173,3 +183,45 @@ class ObservedIP(models.Model):
         except Exception:  # pragma: no cover
             return []
         return [f"{labels.get(str(k), k)}×{v}" for k, v in items]
+
+
+class RiskStats(RiskPolicy):
+    """虚模型（proxy）：只给 Django admin「风控统计」页当挂靠点，不建表。"""
+
+    class Meta:
+        proxy = True
+        verbose_name = "风控统计"
+        verbose_name_plural = "风控统计"
+
+
+class ScoreSnapshot(models.Model):
+    """评分历史快照：每个 IP 前缀 × 1 小时桶一条，记录当前分数 / 档位 / 信号。
+
+    由 ``accounts.risk_score.note_signal`` 在每次新信号计分后 upsert（fail-open）；
+    用于「风控统计」页的历史查询与图表（缓存里的评分只保留 2 小时）。
+    """
+
+    prefix = models.CharField("IP 前缀", max_length=80, db_index=True)
+    bucket_start = models.DateTimeField("小时桶起点", db_index=True)
+    score = models.PositiveSmallIntegerField("分数", default=0)
+    band = models.CharField("档位", max_length=16, default="allow")
+    signals = models.JSONField("命中信号", default=list, blank=True)
+    categories = models.JSONField("分类计分明细", default=list, blank=True)
+    first_seen_at = models.DateTimeField("该桶首次计分", default=timezone.now)
+    updated_at = models.DateTimeField("最后更新", auto_now=True)
+
+    class Meta:
+        ordering = ("-bucket_start", "-score")
+        constraints = [
+            models.UniqueConstraint(fields=["prefix", "bucket_start"], name="uniq_score_prefix_bucket"),
+        ]
+        indexes = [
+            models.Index(fields=["bucket_start", "band"], name="riskboard_s_bucket__band_idx"),
+            models.Index(fields=["prefix", "-bucket_start"], name="riskboard_s_prefix__bucket_idx"),
+            models.Index(fields=["-bucket_start", "-score"], name="riskboard_s_bucket__score_idx"),
+        ]
+        verbose_name = "评分历史快照"
+        verbose_name_plural = "评分历史快照"
+
+    def __str__(self):
+        return f"{self.prefix} @ {self.bucket_start:%Y-%m-%d %H} ({self.score})"

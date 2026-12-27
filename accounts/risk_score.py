@@ -168,17 +168,40 @@ def note_signal(prefix: str, signal: str, *, points: int | None = None) -> int:
         cache.incr(_sum_key(bucket, prefix, cat), pts)
     except Exception:  # pragma: no cover
         logger.exception("risk_score 写分失败 prefix=%s signal=%s", prefix, signal)
+    signals_seen: list[str] = [signal]
+    try:
+        siglist_key = f"rk:sc:sigs:{bucket}:{prefix}"
+        cached_sigs = cache.get(siglist_key)
+        if isinstance(cached_sigs, list):
+            signals_seen = [str(x) for x in cached_sigs if isinstance(x, str)]
+        if signal not in signals_seen:
+            signals_seen.append(signal)
+        cache.set(siglist_key, signals_seen, SCORE_TTL)
+    except Exception:  # pragma: no cover
+        signals_seen = [signal]
     score = score_of(prefix)
     try:
         cache.add(_hist_key(score), 0, timeout=HIST_TTL)
         cache.incr(_hist_key(score))
     except Exception:  # pragma: no cover
         pass
-    # 观察档（30–59）：异步查一次 ipchaxun 情报（只读观察，失败/未开开关不影响计分）。
+    # 历史落库：每个前缀 × 小时桶一条快照（失败不影响计分）。
     try:
-        if BAND_OBSERVE <= score < BAND_CHALLENGE:
-            from accounts import observe_intel
+        from riskboard.score_store import record_score_snapshot
 
+        record_score_snapshot(
+            prefix=prefix, bucket_epoch=bucket, score=score, band=band_of(score),
+            categories=score_categories(prefix, bucket=bucket), signals=signals_seen,
+        )
+    except Exception:  # pragma: no cover
+        logger.exception("risk_score 历史快照记录异常 prefix=%s", prefix)
+    # 情报查询：观察档（30–59）直接查一次；更高档位（≥60）按概率查（可配置）。
+    try:
+        from accounts import observe_intel
+
+        if score >= BAND_CHALLENGE:
+            observe_intel.schedule_high_band(prefix)
+        elif score >= BAND_OBSERVE:
             observe_intel.schedule(prefix)
     except Exception:  # pragma: no cover
         pass
@@ -203,6 +226,25 @@ def score_of(prefix: str, *, bucket: int | None = None) -> int:
             continue
         total += mx + 0.5 * max(0, sm - mx)
     return int(min(MAX_SCORE, round(total)))
+
+
+def score_categories(prefix: str, *, bucket: int | None = None) -> list[dict]:
+    """某前缀当前桶的分类计分明细（与 ``active_scores`` 同口径，给历史快照用）。"""
+    if not prefix:
+        return []
+    b = _bucket() if bucket is None else int(bucket)
+    cats: list[dict] = []
+    for cat in CATEGORIES:
+        try:
+            mx = int(cache.get(_max_key(b, prefix, cat)) or 0)
+            sm = int(cache.get(_sum_key(b, prefix, cat)) or 0)
+        except Exception:  # pragma: no cover
+            continue
+        if mx <= 0:
+            continue
+        pts = mx + 0.5 * max(0, sm - mx)
+        cats.append({"cat": cat, "max": mx, "sum": sm, "points": round(pts, 1)})
+    return cats
 
 
 def band_of(score: int) -> str:
