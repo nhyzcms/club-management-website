@@ -11,7 +11,7 @@ from accounts.utils import get_client_ip
 from common.uploads import rename_upload, sniff_image_extension
 from reviews.lifecycle import open_review, reopen_on_edit
 from reviews.models import Review
-from reviews.visibility import status_of, visible_queryset
+from reviews.visibility import status_of, visible_queryset, with_review_status
 
 from .models import Tutorial, TutorialFavorite, TutorialView
 from .permissions import CanModifyTutorial, CanViewTutorial
@@ -34,6 +34,8 @@ class TutorialViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         qs = Tutorial.objects.select_related("uploader", "uploader__profile").prefetch_related("favorites")
         user = self.request.user
+        if self.action in ("list", "mine"):
+            qs = with_review_status(qs.select_related("uploader__lifecycle"))
         if self.action == "list":
             return visible_queryset(qs, user, "tutorial", action="list")
         if self.action == "mine" and user.is_authenticated:

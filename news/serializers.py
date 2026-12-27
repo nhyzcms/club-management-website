@@ -10,7 +10,7 @@ from rest_framework import serializers
 
 from common.rich_text import sanitize_html
 from common.uploads import rename_upload, sniff_image_extension
-from reviews.visibility import comment_for, public_q, status_of
+from reviews.visibility import comment_for, list_status_of, public_q, status_of, with_review_status
 from common.models import Tag
 from tasks.serializers import CommentThreadHostMixin, SimpleUserSerializer
 
@@ -90,7 +90,7 @@ class NewsListSerializer(serializers.ModelSerializer):
         ]
 
     def get_review_status(self, obj):
-        return status_of(obj)
+        return list_status_of(obj)
 
     def get_draft_saved_at(self, obj):
         # 「我的稿件」列表用：有未发布修改时给出标记（权限门同详情序列化）
@@ -187,11 +187,11 @@ class NewsDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializer):
         qs = (
             News.objects.filter(public_q("news"), is_published=True)
             .exclude(pk=obj.pk)
-            .select_related("author", "author__profile")
+            .select_related("author", "author__profile", "author__lifecycle")
             .prefetch_related(prefetch_news_tags())
             .order_by("-published_at", "-created_at")[:3]
         )
-        return NewsListSerializer(qs, many=True, context=self.context).data
+        return NewsListSerializer(with_review_status(qs), many=True, context=self.context).data
 
     def validate_content(self, value):
         # 服务端清洗：防止绕过编辑器注入恶意 HTML（XSS）
