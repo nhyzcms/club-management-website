@@ -155,18 +155,58 @@ class ObserveBandHookTest(ObserveIntelBase):
             risk_score.note_signal("198.51.100.9/32", "new_token_burst")  # token 20 → allow
             sched.assert_not_called()
 
-    def test_challenge_band_does_not_schedule(self):
-        with patch("accounts.observe_intel.schedule") as sched:
-            risk_score.note_signal("203.0.113.5/32", "r1_scan")  # 50 → observe → call
-            self.assertEqual(sched.call_count, 1)
+    def test_high_band_uses_probability_schedule(self):
+        with patch("accounts.observe_intel.schedule") as low, \
+             patch("accounts.observe_intel.schedule_high_band") as high:
+            risk_score.note_signal("203.0.113.5/32", "r1_scan")  # 50 → observe → 直接 schedule
+            low.assert_called_once_with("203.0.113.5/32")
+            high.assert_not_called()
             risk_score.note_signal("203.0.113.5/32", "ua_mismatch")  # +60 token → 110 ban
-            self.assertEqual(sched.call_count, 1)
+            high.assert_called_once_with("203.0.113.5/32")
+            self.assertEqual(low.call_count, 1)
 
     @override_settings()
     def test_disabled_risk_score_no_schedule(self):
         set_policy(risk_score_enabled=False)
         with patch("accounts.observe_intel.schedule") as sched:
             risk_score.note_signal("203.0.113.5/32", "r1_scan")
+            sched.assert_not_called()
+
+
+class HighBandProbabilityTest(ObserveIntelBase):
+    def test_default_probability_is_50(self):
+        from common.policy import SitePolicy
+
+        self.assertEqual(SitePolicy.defaults().observe_intel_high_band_probability, 50)
+        self.assertEqual(observe_intel.high_band_probability(), 50)
+
+    def test_zero_probability_never_schedules(self):
+        set_policy(observe_intel_high_band_probability=0)
+        with patch("accounts.observe_intel.schedule") as sched:
+            self.assertFalse(observe_intel.schedule_high_band("203.0.113.8/32"))
+            sched.assert_not_called()
+
+    def test_probability_roll_and_once_per_hour_bucket(self):
+        set_policy(observe_intel_high_band_probability=50)
+        with patch("accounts.observe_intel.schedule", return_value=True) as sched,\
+             patch("accounts.observe_intel.random.random", return_value=0.9):
+            self.assertFalse(observe_intel.schedule_high_band("203.0.113.8/32"))
+            sched.assert_not_called()
+        with patch("accounts.observe_intel.schedule", return_value=True) as sched,\
+             patch("accounts.observe_intel.random.random", return_value=0.1):
+            self.assertTrue(observe_intel.schedule_high_band("203.0.113.9/32"))
+            sched.assert_called_once_with("203.0.113.9/32")
+            # 同一小时桶不重复抽（即使概率掷骰通过）
+            sched.reset_mock()
+        with patch("accounts.observe_intel.schedule", return_value=True) as sched,\
+             patch("accounts.observe_intel.random.random", return_value=0.0):
+            self.assertFalse(observe_intel.schedule_high_band("203.0.113.9/32"))
+            sched.assert_not_called()
+
+    def test_disabled_never_schedules(self):
+        set_policy(observe_intel_enabled=False, observe_intel_high_band_probability=100)
+        with patch("accounts.observe_intel.schedule") as sched:
+            self.assertFalse(observe_intel.schedule_high_band("203.0.113.8/32"))
             sched.assert_not_called()
 
 

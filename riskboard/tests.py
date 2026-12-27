@@ -121,6 +121,7 @@ class AdminPageTest(TestCase):
             "challenge_difficulty": "12",
             "risk_throttle_rpm": "60",
             "observe_intel_daily_limit": "200",
+            "observe_intel_high_band_probability": "50",
         })
         self.assertEqual(resp.status_code, 302)
         row = RiskPolicy.objects.get(pk=1)
@@ -255,6 +256,7 @@ class ObserveIntelAdminTest(TestCase):
         self.assertIn("observe_intel_enabled", body)
         self.assertIn("ipchaxun_api_key", body)
         self.assertIn("observe_intel_daily_limit", body)
+        self.assertIn("observe_intel_high_band_probability", body)
         self.assertIn("观察期情报", body)
 
 
@@ -512,3 +514,225 @@ class BackfillIntelCommandTest(TestCase):
         self.assertEqual(ObservedIP.objects.count(), 2)
         row.refresh_from_db()
         self.assertEqual(row.seen_count, 1)
+
+
+class ScoreSnapshotStoreTest(TestCase):
+    def setUp(self):
+        cache.clear()
+        set_policy(risk_score_enabled=True)
+
+    def test_note_signal_writes_and_updates_same_bucket_snapshot(self):
+        from riskboard.models import ScoreSnapshot
+        from riskboard.score_store import bucket_start_for
+
+        prefix = "203.0.113.5/32"
+        risk_score.note_signal(prefix, "r1_scan")
+        snap = ScoreSnapshot.objects.get(prefix=prefix)
+        self.assertEqual(snap.bucket_start, bucket_start_for(risk_score._bucket()))
+        self.assertEqual(snap.score, 50)
+        self.assertEqual(snap.band, "observe")
+        self.assertEqual(snap.signals, ["r1_scan"])
+        self.assertEqual(snap.categories[0]["cat"], "probe")
+        self.assertEqual(snap.categories[0]["points"], 50.0)
+
+        risk_score.note_signal(prefix, "ua_mismatch")  # +60 token → 110 → 截断 100
+        self.assertEqual(ScoreSnapshot.objects.filter(prefix=prefix).count(), 1)
+        snap.refresh_from_db()
+        self.assertEqual(snap.score, 100)
+        self.assertEqual(snap.band, "ban")
+        self.assertEqual(sorted(snap.signals), ["r1_scan", "ua_mismatch"])
+        self.assertEqual({c["cat"] for c in snap.categories}, {"probe", "token"})
+
+    def test_different_buckets_create_separate_rows(self):
+        from riskboard.models import ScoreSnapshot
+        from riskboard.score_store import record_score_snapshot
+
+        prefix = "198.51.100.7/32"
+        current = risk_score._bucket()
+        record_score_snapshot(prefix, current - 1, score=40, band="observe", categories=[], signals=["ip_hop"])
+        record_score_snapshot(prefix, current, score=60, band="challenge", categories=[], signals=["ip_hop", "new_token_burst"])
+        rows = list(ScoreSnapshot.objects.filter(prefix=prefix).order_by("bucket_start"))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual([r.score for r in rows], [40, 60])
+        self.assertEqual(rows[-1].band, "challenge")
+
+
+class StatsOverviewTest(TestCase):
+    def setUp(self):
+        from riskboard.score_store import record_score_snapshot
+
+        cache.clear()
+        current = risk_score._bucket()
+        self.prefix_a = "203.0.113.5/32"
+        self.prefix_b = "198.51.100.7/32"
+        self.prefix_c = "2001:db8::/64"
+        self.prefix_d = "192.0.2.9/32"
+        record_score_snapshot(
+            self.prefix_a, current - 2, score=40, band="observe",
+            categories=[{"cat": "probe", "max": 40, "sum": 40, "points": 40.0}],
+            signals=["r2_404_flood"],
+        )
+        record_score_snapshot(
+            self.prefix_a, current, score=90, band="throttle",
+            categories=[{"cat": "probe", "max": 50, "sum": 80, "points": 65.0}],
+            signals=["r1_scan", "write_burst"],
+        )
+        record_score_snapshot(
+            self.prefix_b, current, score=65, band="challenge",
+            categories=[{"cat": "token", "max": 60, "sum": 60, "points": 60.0}],
+            signals=["ua_mismatch"],
+        )
+        record_score_snapshot(
+            self.prefix_c, current - 5, score=20, band="allow",
+            categories=[{"cat": "token", "max": 20, "sum": 20, "points": 20.0}],
+            signals=["new_token_burst"],
+        )
+        record_score_snapshot(
+            self.prefix_d, current - 24 * 26, score=100, band="ban",
+            categories=[{"cat": "probe", "max": 50, "sum": 50, "points": 50.0}],
+            signals=["r1_scan"],
+        )
+
+    def test_collect_stats_cards_and_charts(self):
+        data = overview.collect_stats(days=7)
+        cards = data["cards"]
+        self.assertEqual(cards["total_prefixes"], 4)
+        self.assertEqual(cards["active_now"], 2)  # A(当前) + B(当前)
+        self.assertEqual(cards["high_risk"], 3)  # A 90 / B 65 / D 100
+        self.assertEqual(cards["top_score"], 100)
+        self.assertEqual(cards["top_prefix"], self.prefix_d)
+        self.assertEqual(cards["active_bans"], 0)
+
+        charts = data["charts"]
+        self.assertEqual(len(charts["ops"]["labels"]), 7)
+        self.assertEqual(len(charts["daily"]["labels"]), 7)
+        self.assertEqual(len(charts["daily"]["datasets"]), 2)
+        bands = dict(zip(charts["bands"]["labels"], charts["bands"]["data"]))
+        self.assertEqual(bands["放行 0–29"], 1)
+        self.assertEqual(bands["观察 30–59"], 0)
+        self.assertEqual(bands["挑战 60–79"], 1)
+        self.assertEqual(bands["限流 80–99"], 1)
+        self.assertEqual(bands["封禁 ≥100"], 1)
+        signals = dict(zip(charts["signals"]["labels"], charts["signals"]["data"]))
+        self.assertEqual(signals["r1_scan"], 1)  # 7 天内只有 A 当前小时；D 在 26 天前
+        self.assertEqual(signals["write_burst"], 1)
+
+    def test_collect_stats_range_30d_includes_old_snapshot(self):
+        data = overview.collect_stats(days=30)
+        self.assertEqual(len(data["charts"]["daily"]["labels"]), 30)
+        signals = dict(zip(data["charts"]["signals"]["labels"], data["charts"]["signals"]["data"]))
+        self.assertEqual(signals["r1_scan"], 2)
+
+    def test_history_query_filter_sort_and_pagination(self):
+        rows = overview.collect_stats(days=7, query="203.0.113.5")["rows"]
+        self.assertEqual([r["prefix"] for r in rows], [self.prefix_a])
+        self.assertEqual(rows[0]["last_score"], 90)
+        self.assertEqual(rows[0]["last_band"], "throttle")
+        self.assertEqual(rows[0]["max_score"], 90)
+        self.assertEqual(rows[0]["bucket_count"], 2)
+        self.assertEqual(rows[0]["last_signals"], ["r1_scan", "write_burst"])
+
+        ban_rows = overview.collect_stats(band="ban")["rows"]
+        self.assertEqual([r["prefix"] for r in ban_rows], [self.prefix_d])
+
+        by_score = overview.collect_stats(sort="score")["rows"]
+        self.assertEqual(by_score[0]["prefix"], self.prefix_d)
+
+        by_buckets = overview.collect_stats(sort="buckets")["rows"]
+        self.assertEqual(by_buckets[0]["prefix"], self.prefix_a)
+
+        page1 = overview.collect_stats(page=1, page_size=2)
+        page2 = overview.collect_stats(page=2, page_size=2)
+        self.assertEqual(page1["matched"], 4)
+        self.assertEqual(page1["pages"], 2)
+        self.assertEqual(len(page1["rows"]), 2)
+        self.assertEqual(len(page2["rows"]), 2)
+        self.assertTrue(page2["has_prev"])
+
+    def test_row_attaches_observed_intel(self):
+        from riskboard.intel_store import record_observation
+
+        record_observation("203.0.113.5", _sample_intel("203.0.113.5"), source="observe")
+        rows = overview.collect_stats(query="203.0.113.5")["rows"]
+        self.assertIsNotNone(rows[0]["intel"])
+        self.assertEqual(rows[0]["intel"].ip, "203.0.113.5")
+        self.assertEqual(rows[0]["intel"].country, "美国")
+        self.assertEqual(rows[0]["recent"][0]["score"], 90)
+
+    def test_empty_stats(self):
+        from riskboard.models import ScoreSnapshot
+
+        ScoreSnapshot.objects.all().delete()
+        data = overview.collect_stats()
+        self.assertEqual(data["total_prefixes"], 0)
+        self.assertEqual(data["rows"], [])
+        self.assertEqual(data["pages"], 1)
+        self.assertEqual(data["cards"]["active_now"], 0)
+        self.assertEqual(len(data["charts"]["bands"]["data"]), 5)
+
+
+class StatsAdminPageTest(TestCase):
+    def setUp(self):
+        from riskboard.score_store import record_score_snapshot
+
+        cache.clear()
+        self.admin = User.objects.create_superuser(
+            username="stats-admin", password="pw-test-123", email="s@example.com",
+        )
+        self.client = Client()
+        self.client.force_login(self.admin)
+        current = risk_score._bucket()
+        record_score_snapshot(
+            "203.0.113.5/32", current, score=72, band="challenge",
+            categories=[{"cat": "probe", "max": 50, "sum": 50, "points": 50.0}],
+            signals=["r1_scan"],
+        )
+        record_score_snapshot(
+            "198.51.100.7/32", current - 2, score=100, band="ban",
+            categories=[{"cat": "credential", "max": 50, "sum": 50, "points": 50.0}],
+            signals=["r3_login_spray"],
+        )
+
+    def test_page_renders_stats_charts_and_table(self):
+        resp = self.client.get("/admin/riskboard/riskstats/")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertIn("风控统计", body)
+        self.assertIn("历史最高档位分布", body)
+        self.assertIn("所有被打分 IP", body)
+        self.assertIn("203.0.113.5/32", body)
+        self.assertIn("198.51.100.7/32", body)
+        self.assertIn("rk-chart-ops", body)
+        self.assertIn("rk-chart-bands", body)
+        self.assertIn("chart.umd.min.js", body)
+        self.assertIn('id="rk-stats-charts"', body)
+        self.assertIn("展开详情", body)
+
+    def test_page_filters_and_empty_state(self):
+        resp = self.client.get("/admin/riskboard/riskstats/?q=203.0.113.5")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertIn("匹配 1 个前缀", body)
+        self.assertIn("203.0.113.5/32", body)
+        # 198.51.100.7/32 只会在「历史最高分」卡片出现一次，表格已不含它
+        self.assertEqual(body.count("198.51.100.7/32"), 1)
+
+        resp = self.client.get("/admin/riskboard/riskstats/?band=ban")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertNotIn("203.0.113.5/32", body)
+        self.assertIn("198.51.100.7/32", body)
+
+        from riskboard.models import ScoreSnapshot
+
+        ScoreSnapshot.objects.all().delete()
+        resp = self.client.get("/admin/riskboard/riskstats/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("还没有历史评分快照", resp.content.decode())
+
+    def test_policy_page_links_to_stats_and_intel_probability(self):
+        resp = self.client.get("/admin/riskboard/riskpolicy/1/change/")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertIn("/admin/riskboard/riskstats/", body)
+        self.assertIn("observe_intel_high_band_probability", body)
