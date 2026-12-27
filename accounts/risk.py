@@ -43,7 +43,6 @@ from django.conf import settings
 from django.core.cache import cache
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.utils import timezone
-from django.utils.html import escape
 
 from .risk_rules import BAN_RULES, SCOPE_ALL, SCOPE_LOGIN
 from .utils import get_client_ip
@@ -725,43 +724,23 @@ def _seconds_left(ban) -> int:
     return max(0, int((until - timezone.now()).total_seconds()))
 
 
-# 注意：这个模板走 str.format，CSS 的花括号必须写成 {{ }}（与中间件的下线页同理）。
-_BANNED_HTML = """<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>访问被临时限制</title>
-<style>
- body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
-  background:#f5f6f8;color:#1f2329;padding:24px;
-  font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}}
- .card{{width:100%;max-width:420px;background:#fff;border-radius:16px;padding:32px 28px;
-  box-shadow:0 8px 30px rgba(15,23,42,.08);text-align:center}}
- h1{{font-size:18px;margin:0 0 12px}}
- p{{margin:0 0 10px;color:#4b5563;font-size:14px}}
- code{{background:#f1f5f9;border-radius:6px;padding:2px 6px;font-size:13px}}
- .foot{{margin-top:14px;font-size:12px;color:#9ca3af}}
-</style></head><body><main class="card">
-<h1>访问被临时限制</h1>
-<p>当前网络（<code>{prefix}</code>）触发了站点的访问保护，约 <b>{minutes}</b> 分钟后自动解除。</p>
-<p>如果是误判，请在解除后重试；仍然不行请联系社团管理员，附上这个编号：<code>{ban_id}</code>。</p>
-<div class="foot">南汇一中传媒社 · 原因 {rule}</div>
-</main></body></html>"""
-
-
 def blocked_response(request, ban):
-    """被封时的响应：API/SPA 给 JSON，浏览器导航给 HTML。"""
+    """被封时的响应：API/SPA 给 JSON，浏览器导航给 HTML（Django 模板）。"""
     retry = _seconds_left(ban)
     if "text/html" in (request.headers.get("Accept") or ""):
-        resp = HttpResponse(
-            _BANNED_HTML.format(
-                prefix=escape(ban.get("prefix", "")),
-                minutes=max(1, retry // 60),
-                ban_id=escape(str(ban.get("ban_id", ""))),
-                rule=escape(str(ban.get("rule", ""))),
-            ),
-            status=403,
-            content_type="text/html; charset=utf-8",
-        )
+        from django.shortcuts import render
+
+        from common.gate_pages import wait_text
+
+        context = {
+            "prefix": str(ban.get("prefix", "")),
+            "minutes": max(1, retry // 60),
+            "retry_seconds": retry,
+            "wait_text": wait_text(retry) if retry else "限制已到期",
+            "ban_id": str(ban.get("ban_id", "")),
+            "rule": str(ban.get("rule", "")),
+        }
+        resp = render(request, "accounts/gate/banned.html", context, status=403)
     else:
         resp = JsonResponse(
             {
