@@ -27,7 +27,7 @@ activity 多一条 `isnull=True`：**没有审核行的活动公开**（存量 O
 `~Q(pk__in=有审核行的)` 覆盖「连 target 都没有」的活动——它们不在集合里所以判真，
 和旧的 `isnull=True` 一致。
 """
-from django.db.models import Q
+from django.db.models import OuterRef, Q, Subquery
 
 from common.models import ContentTarget
 
@@ -90,6 +90,20 @@ def _review_of(obj):
         target__kind=obj._meta.model_name,
         target__object_id=obj.pk,
     ).first()
+
+
+def with_review_status(qs):
+    """列表随主查询读取审核状态。缺少审核记录时子查询返回 NULL。"""
+    statuses = Review.objects.filter(
+        target__kind=qs.model._meta.model_name, target__object_id=OuterRef("pk"),
+    ).order_by().values("status")
+    return qs.annotate(_list_review_status=Subquery(statuses[:1]))
+
+
+def list_status_of(obj):
+    if hasattr(obj, "_list_review_status"):
+        return obj._list_review_status
+    return status_of(obj)
 
 
 def status_of(obj):
