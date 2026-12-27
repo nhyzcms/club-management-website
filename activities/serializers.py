@@ -139,6 +139,8 @@ class ActivityListSerializer(serializers.ModelSerializer):
         ]
 
     def get_review_status(self, obj):
+        if hasattr(obj, "_review_status"):
+            return obj._review_status
         return status_of(obj)
 
     def get_owed(self, obj):
