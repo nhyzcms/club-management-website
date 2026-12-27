@@ -18,7 +18,7 @@ from pathlib import Path
 
 from django.conf import settings
 from django.core.exceptions import DisallowedHost
-from django.http import FileResponse, HttpResponse
+from django.http import FileResponse, HttpResponse, QueryDict
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.views.decorators.http import require_http_methods
@@ -149,6 +149,8 @@ def _is_ie4(request):
 #: IE 1–3 都不认 UTF-8，中文页面统一用 GBK 字节 + GB2312 声明。
 #: IE1/IE2 只做象征式兼容：沿用 IE3 的 GBK 与降级分支，不追求完整排版。
 _OLD_IE_GBK_UA = re.compile(r"MSIE\s+[1-3](?:\.|\b)", re.IGNORECASE)
+# Navigator 3.04 on Win95 wraps Chinese inside tables when the GBK bytes are labelled GB2312.
+_NETSCAPE_304_WIN95_UA = "mozilla/3.04 (win95; u)"
 
 
 def _is_ie3(request):
@@ -469,6 +471,15 @@ def _wrap_middle_dots(html):
     return "".join(out)
 
 
+def _retro_query(request):
+    query = request.GET.copy()
+    # Some old browsers submit forms using the document's encoding.
+    if query.get("charset") == "gbk" and "\ufffd" in query.get("q", ""):
+        fallback = QueryDict(request.META.get("QUERY_STRING", ""), encoding="gbk")
+        query["q"] = fallback.get("q", query["q"])
+    return query
+
+
 def _render(template_name, context, status=200, request=None):
     retro = _is_retro(request)
     is_ie4 = _is_ie4(request)
@@ -488,6 +499,22 @@ def _render(template_name, context, status=200, request=None):
     context.setdefault("asset_version", version)
     context.setdefault("is_ie4", is_ie4)
     context.setdefault("is_ie3", is_ie3)
+    use_gbk = is_ie3
+    if retro:
+        query = _retro_query(request)
+        selection = query.get("charset")
+        if selection in ("gbk", "utf-8"):
+            use_gbk = selection == "gbk"
+        else:
+            selection = ""
+            use_gbk = is_ie3 or request.META.get("HTTP_USER_AGENT", "").lower() == _NETSCAPE_304_WIN95_UA
+        query["charset"] = "utf-8"
+        context["utf8_query"] = query.urlencode()
+        query["charset"] = "gbk"
+        context["gbk_query"] = query.urlencode()
+        context["retro_charset"] = selection
+        context["form_charset"] = selection or ("gbk" if use_gbk else "")
+        context["page_charset"] = "gb2312" if use_gbk else "utf-8"
     # 环境与版本逐页注入：横幅在 404 上也要出现（测试环境最容易撞见的就是 404）。
     for key, value in _site_meta(request).items():
         context.setdefault(key, value)
@@ -499,7 +526,7 @@ def _render(template_name, context, status=200, request=None):
             body = _degrade_ie4_html(body)
         else:
             body = _wrap_middle_dots(body)
-    if is_ie3:
+    if use_gbk:
         response = HttpResponse(
             body.encode("gbk", "replace"),
             content_type="text/html; charset=gb2312",
@@ -727,7 +754,8 @@ def about(request):
 @readonly
 @require_http_methods(["GET", "HEAD"])
 def news_list(request):
-    keyword = request.GET.get("q", "")
+    query = _retro_query(request) if _is_retro(request) else request.GET
+    keyword = query.get("q", "")
     if _CONTROL_CHARS.search(keyword):
         # 不把控制字符送进 ILIKE：线上 PG 对 \x00 直接抛 ValueError，
         # 匿名访客拼一个 %00 就能换一个 500。给 400 + 可读提示。
