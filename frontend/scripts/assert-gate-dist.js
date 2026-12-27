@@ -26,7 +26,8 @@ if (!content.includes("crypto.subtle.digest")) {
   console.error("assert-gate-dist: PoW digest call missing in gate bundle");
   process.exit(1);
 }
-if (content.includes("challenges.cloudflare.com")) {
+// Search the generated bundle for a standalone hostname reference.
+if (/(?:^|[^\w.-])challenges\.cloudflare\.com(?![\w.-])/i.test(content)) {
   console.error("assert-gate-dist: gate bundle must not reference Cloudflare Turnstile");
   process.exit(1);
 }

@@ -2166,8 +2166,13 @@ class AdminStudentProfileView(APIView):
                 unlock=bool(data.get("unlock")),
                 actor=request.user,
             )
-        except services.SubmissionError as exc:
-            return Response({"detail": str(exc)}, status=400)
+        except services.StudentProfileError as exc:
+            detail = {
+                "season_archived": "该学期已归档",
+                "grade_unavailable": "年级不存在或已停用",
+                "class_unavailable": "班级不存在或已停用",
+            }.get(exc.code, "无法修改学生资料")
+            return Response({"detail": detail}, status=400)
         return Response({"student": {
             "id": student.pk,
             "real_name": services.student_real_name(student),

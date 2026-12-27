@@ -27,6 +27,14 @@ class SubmissionError(ValueError):
     """业务拒绝；``str(exc)`` 可直接展示给学生。"""
 
 
+class StudentProfileError(SubmissionError):
+    """管理端资料修改失败，API 用错误码查找对外文案。"""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
 class MetadataMismatch(SubmissionError):
     """链接里的曲目与学生填写的歌名 / 演唱者不一致（交叉验证未通过）。
 
@@ -410,13 +418,13 @@ def update_student_profile(
     """管理端更正学生姓名 / 年级 / 班级；可选解锁，让本人重新登记。"""
     season = SongSeason.objects.select_for_update(no_key=True).get(pk=student.season_id)
     if season.status == SongSeason.STATUS_ARCHIVED:
-        raise SubmissionError("该学期已归档")
+        raise StudentProfileError("season_archived")
     student = SongStudent.objects.select_for_update().get(pk=student.pk)
     if grade is not None:
         if not SongGrade.objects.filter(pk=grade.pk, season=season, active=True).exists():
-            raise SubmissionError("年级不存在或已停用")
+            raise StudentProfileError("grade_unavailable")
         if klass is None or not SongClass.objects.filter(pk=klass.pk, grade=grade, active=True).exists():
-            raise SubmissionError("班级不存在或已停用")
+            raise StudentProfileError("class_unavailable")
     before = {
         "real_name": student.real_name,
         "grade": student.grade.label if student.grade_id else "",
