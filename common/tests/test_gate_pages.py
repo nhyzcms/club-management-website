@@ -79,6 +79,13 @@ class SatoriThemeDataTest(SimpleTestCase):
         for _ in range(20):
             self.assertNotEqual(satori.pick_line("challenge", "greet", exclude=exclude, rng=rng), exclude)
 
+    def test_lines_do_not_leak_policy_parameters(self):
+        joined = "\n".join(
+            line for states in satori.SATORI_LINES.values() for lines in states.values() for line in lines
+        )
+        for needle in ("30 分钟", "4,096", "4096", "r9_score", "难度"):
+            self.assertNotIn(needle, joined)
+
     def test_art_metadata_complete(self):
         for kind in ("challenge", "banned", "throttled", "common", "login"):
             art = satori.art_info(kind)

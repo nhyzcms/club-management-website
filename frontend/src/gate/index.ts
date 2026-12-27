@@ -198,7 +198,7 @@ function initChallenge(): void {
       const digest = await crypto.subtle.digest("SHA-256", encoder.encode(prefix + String(nonce)));
       if (leadingBitsZero(new Uint8Array(digest), cfg.difficulty)) return nonce;
       if ((nonce & 1023) === 1023) {
-        setStatus(`正在读心… 已尝试 ${(nonce + 1).toLocaleString()} 次`);
+        setStatus("正在读心… 请稍等片刻");
         if (!halfNotified && nonce + 1 >= 4096) {
           halfNotified = true;
           setSatoriState("half", "已经读到一半了。你的心声很干净。");

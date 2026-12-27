@@ -167,6 +167,7 @@ class RiskGateTemplateTest(TestCase):
         self.assertIn("203.0.113.9/32", body)
         self.assertIn('data-countdown-seconds="45"', body)
         self.assertIn('data-countdown-bar', body)
+        self.assertNotIn('限流窗口', body)
 
     def test_banned_html_uses_template(self):
         from accounts import risk
@@ -186,7 +187,8 @@ class RiskGateTemplateTest(TestCase):
         self.assertIn('data-satori-pools=', body)
         self.assertIn("203.0.113.9/32", body)
         self.assertIn("ban-123", body)
-        self.assertIn("r1_scan", body)
+        self.assertNotIn("r1_scan", body)
+        self.assertIn("闭门谢客", body)
 
 
 @override_settings(RISK_BAN_ENABLED=True)
