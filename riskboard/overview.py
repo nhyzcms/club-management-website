@@ -196,3 +196,93 @@ def collect_scores(query: str = "", limit: int = 300) -> dict:
         "signals_today": list(signals_today.items()),
         "hist": _safe(lambda: risk_score.histogram(), {}) or {},
     }
+
+
+def collect_intel(query: str = "", ip_type: str = "", sort: str = "recent", limit: int = 300) -> dict:
+    """后台「IP 情报」页：所有曾向 ipchaxun 查过情报的 IP + 按 API 返回字段的分布统计。"""
+    from django.db.models import Count, F, Q, Sum
+
+    from riskboard.models import ObservedIP
+
+    base = ObservedIP.objects.all()
+    qs = base
+    q = (query or "").strip()
+    if q:
+        cond = (
+            Q(ip__icontains=q)
+            | Q(asn_name__icontains=q)
+            | Q(country__icontains=q)
+            | Q(region__icontains=q)
+            | Q(city__icontains=q)
+            | Q(ip_type__icontains=q)
+        )
+        if q.isdigit():
+            cond |= Q(asn_number=int(q))
+        qs = qs.filter(cond)
+    if ip_type:
+        qs = qs.filter(ip_type=ip_type)
+    sort = sort if sort in ("recent", "risk", "seen", "first") else "recent"
+    matched = qs.count()
+    total = base.count()
+    orders = {
+        "recent": ("-last_seen",),
+        "risk": (F("proxy_score").desc(nulls_last=True), "-last_seen"),
+        "seen": ("-seen_count", "-last_seen"),
+        "first": ("-first_seen",),
+    }
+    lim = max(1, int(limit or 300))
+    rows = list(qs.order_by(*orders[sort])[:lim])
+
+    today = timezone.localdate()
+    hits = int(base.aggregate(v=Sum("seen_count"))["v"] or 0)
+    types = list(
+        base.exclude(ip_type="").values("ip_type").annotate(c=Count("id")).order_by("-c", "ip_type")[:8]
+    )
+    type_options = list(
+        base.exclude(ip_type="").values_list("ip_type", flat=True).distinct().order_by("ip_type")
+    )
+    countries = list(
+        base.exclude(country="").values("country").annotate(c=Count("id")).order_by("-c", "country")[:8]
+    )
+    asns = list(
+        base.exclude(asn_number__isnull=True)
+        .values("asn_number", "asn_name")
+        .annotate(c=Count("id"))
+        .order_by("-c", "asn_number")[:6]
+    )
+    levels = list(
+        base.exclude(threat_level="")
+        .values("threat_level")
+        .annotate(c=Count("id"))
+        .order_by("-c", "threat_level")
+    )
+    factor_counts: dict[str, int] = {}
+    for obj in rows:
+        intel = obj.intel if isinstance(obj.intel, dict) else {}
+        for label in (intel.get("risk_factors") or [])[:8]:
+            label = str(label)
+            factor_counts[label] = factor_counts.get(label, 0) + 1
+    factors = sorted(factor_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
+
+    return {
+        "rows": rows,
+        "total": total,
+        "matched": matched,
+        "query": q,
+        "ip_type": ip_type or "",
+        "sort": sort,
+        "limit": lim,
+        "truncated": matched > len(rows),
+        "today_new": base.filter(first_seen__date=today).count(),
+        "hits": hits,
+        "hosting": base.filter(is_hosting=True).count(),
+        "listed": base.filter(threat_listed=True).count(),
+        "high_proxy": base.filter(proxy_score__gte=50).count(),
+        "types": types,
+        "type_options": type_options,
+        "countries": countries,
+        "asns": asns,
+        "levels": levels,
+        "factors": factors,
+        "last_seen": base.order_by("-last_seen").values_list("last_seen", flat=True).first(),
+    }

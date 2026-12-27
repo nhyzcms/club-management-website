@@ -6,7 +6,7 @@ from django.template.response import TemplateResponse
 from django.urls import reverse
 
 from . import overview
-from .models import RiskPolicy, RiskStatus
+from .models import ObservedIP, RiskPolicy, RiskStatus
 
 
 @admin.register(RiskPolicy)
@@ -91,5 +91,37 @@ class RiskStatusAdmin(admin.ModelAdmin):
             "opts": self.model._meta,
             "scores": overview.collect_scores(query=query),
             "policy_change_url": reverse("admin:riskboard_riskpolicy_changelist"),
+        }
+        return TemplateResponse(request, self.change_list_template, context)
+
+
+@admin.register(ObservedIP)
+class ObservedIPAdmin(admin.ModelAdmin):
+    """「IP 情报」页：展示所有曾向 ipchaxun 查过情报的 IP（只读）。"""
+
+    change_list_template = "admin/riskboard/observedip/change_list.html"
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def changelist_view(self, request, extra_context=None):
+        if not self.has_view_or_change_permission(request):
+            raise PermissionDenied
+        query = request.GET.get("q", "")
+        ip_type = request.GET.get("type", "")
+        sort = request.GET.get("sort", "recent")
+        context = {
+            **self.admin_site.each_context(request),
+            "title": "风控系统 · IP 情报",
+            "opts": self.model._meta,
+            "intel": overview.collect_intel(query=query, ip_type=ip_type, sort=sort),
+            "policy_change_url": reverse("admin:riskboard_riskpolicy_changelist"),
+            "status_url": reverse("admin:riskboard_riskstatus_changelist"),
         }
         return TemplateResponse(request, self.change_list_template, context)

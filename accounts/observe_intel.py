@@ -120,8 +120,90 @@ def normalize(data: dict) -> dict:
         else:
             factors.append(str(item)[:80])
     location = data.get("location") or {}
+
+    def _dict(value):
+        return value if isinstance(value, dict) else {}
+
+    registered = _dict(data.get("registered_country"))
+    continent = _dict(data.get("continent"))
+    origin_raw = _dict(data.get("origin"))
+    geo_raw = _dict(data.get("geo_cn"))
+    division = _dict(geo_raw.get("division"))
+    network = _dict(data.get("network_intel"))
+    bgp = _dict(network.get("bgp"))
+    rdap = _dict(network.get("rdap"))
+    pdb = _dict(network.get("peeringdb"))
+    type_sources = []
+    for item in (data.get("type_sources") or [])[:5]:
+        if isinstance(item, dict):
+            type_sources.append({
+                "name": str(item.get("name") or "")[:120],
+                "evidence": str(item.get("evidence") or "")[:120],
+            })
+    factor_details = []
+    for item in (data.get("risk_factors") or [])[:8]:
+        if isinstance(item, dict):
+            factor_details.append({
+                "code": str(item.get("code") or "")[:40],
+                "label": str(item.get("label") or item.get("name") or "")[:120],
+                "level": str(item.get("level") or "")[:20],
+                "detail": str(item.get("detail") or item.get("reason") or "")[:200],
+            })
     return {
         "ip": str(data.get("ip") or ""),
+        "addr": str(data.get("addr") or ""),
+        "type_confidence": data.get("type_confidence"),
+        "type_sources": type_sources,
+        "registered_country": {
+            "code": str(registered.get("code") or ""),
+            "name": str(registered.get("name") or ""),
+        },
+        "continent": {
+            "code": str(continent.get("code") or ""),
+            "name": str(continent.get("name") or ""),
+        },
+        "origin": {
+            "type": str(origin_raw.get("type") or ""),
+            "registered_country": str(origin_raw.get("registered_country") or ""),
+            "actual_country": str(origin_raw.get("actual_country") or ""),
+            "asn_country": str(origin_raw.get("asn_country") or ""),
+            "registry": str(origin_raw.get("registry") or ""),
+            "allocated_date": str(origin_raw.get("allocated_date") or ""),
+            "source": str(origin_raw.get("source") or ""),
+            "reason": str(origin_raw.get("reason") or "")[:300],
+        },
+        "geo_cn": {
+            "division_full": " · ".join(str(x) for x in (division.get("full") or [])[:4]),
+            "division_short": " · ".join(str(x) for x in (division.get("short") or [])[:4]),
+            "division_code": geo_raw.get("division_code"),
+            "isp": str(geo_raw.get("isp") or ""),
+        },
+        "network_intel": {
+            "bgp": {
+                "prefix": str(bgp.get("prefix") or ""),
+                "asns": [x for x in (bgp.get("asns") or [])[:6]],
+                "country_code": str(bgp.get("country_code") or ""),
+                "registry": str(bgp.get("registry") or ""),
+                "allocated_at": str(bgp.get("allocated_at") or ""),
+            },
+            "rdap": {
+                "name": str(rdap.get("name") or ""),
+                "handle": str(rdap.get("handle") or ""),
+                "type": str(rdap.get("type") or ""),
+                "country_code": str(rdap.get("country_code") or ""),
+                "start_address": str(rdap.get("start_address") or ""),
+                "end_address": str(rdap.get("end_address") or ""),
+            },
+            "peeringdb": {
+                "asn": pdb.get("asn"),
+                "name": str(pdb.get("name") or ""),
+                "info_type": str(pdb.get("info_type") or ""),
+                "website": str(pdb.get("website") or ""),
+                "updated_at": str(pdb.get("updated_at") or ""),
+            },
+        },
+        "risk_factor_details": factor_details,
+        "powered_by": str(data.get("powered_by") or ""),
         "type": str(data.get("type") or ""),
         "type_reason": str(data.get("type_reason") or ""),
         "proxy_score": data.get("proxy_score"),
@@ -141,11 +223,13 @@ def normalize(data: dict) -> dict:
             "latitude": location.get("latitude"),
             "longitude": location.get("longitude"),
             "time_zone": str(location.get("time_zone") or ""),
+            "accuracy_radius": location.get("accuracy_radius"),
         },
         "threat": {
             "listed": bool(threat.get("listed")),
             "score": threat.get("score"),
             "level": str(threat.get("level") or ""),
+            "updated_at": str(threat.get("updated_at") or ""),
         },
         "risk_factors": factors,
         "fetched_at": timezone.now().isoformat(timespec="seconds"),
@@ -201,6 +285,19 @@ def _record_failure(prefix: str, exc: Exception) -> None:
         pass
 
 
+def _record_observation(intel: dict, source: str, prefix: str = "") -> None:
+    """落库一条观察记录（失败吞掉，不影响主流程）。"""
+    try:
+        from riskboard.intel_store import record_observation
+
+        ip = str((intel or {}).get("ip") or "")
+        if not ip and prefix:
+            ip = query_ip(prefix)
+        record_observation(ip, intel, source=source, prefix=prefix)
+    except Exception:  # pragma: no cover - 落库失败不影响观察/定位
+        logger.exception("observe_intel 记录观察失败 prefix=%s", prefix)
+
+
 def fetch_and_store(prefix: str) -> dict | None:
     """查询并写入缓存（工作线程 / 测试直接用）。失败记录退避，返回 None。"""
     try:
@@ -216,6 +313,7 @@ def fetch_and_store(prefix: str) -> dict | None:
         note_stat("intel_hit")
     except Exception:  # pragma: no cover
         pass
+    _record_observation(intel, "observe", prefix=prefix)
     return intel
 
 
@@ -297,7 +395,33 @@ def lookup_intel(ip: str, *, timeout: float = HTTP_TIMEOUT) -> dict | None:
         note_stat("intel_hit")
     except Exception:  # pragma: no cover
         pass
+    _record_observation(intel, "geolocate", prefix="")
     return intel
+
+
+def iter_cached_intel() -> list[tuple[str, dict]]:
+    """缓存里现存的观察情报（key 后缀, intel）——给回填命令用。"""
+    out: list[tuple[str, dict]] = []
+    try:
+        from accounts import risk_score
+
+        backend = risk_score._cache_backend()
+        keys = risk_score._iter_cache_keys("rk:intel:v1:*")
+        marker = "rk:intel:v1:"
+        for raw in keys:
+            logical = risk_score._strip_cache_prefix(raw, backend)
+            if not logical.startswith(marker):
+                continue
+            suffix = logical[len(marker):]
+            try:
+                value = cache.get(logical)
+            except Exception:  # pragma: no cover
+                continue
+            if isinstance(value, dict):
+                out.append((suffix, value))
+    except Exception:  # pragma: no cover
+        return []
+    return out
 
 
 def status() -> dict:

@@ -256,3 +256,259 @@ class ObserveIntelAdminTest(TestCase):
         self.assertIn("ipchaxun_api_key", body)
         self.assertIn("observe_intel_daily_limit", body)
         self.assertIn("观察期情报", body)
+
+
+def _sample_intel(ip="203.0.113.5", **overrides):
+    intel = {
+        "ip": ip,
+        "addr": "203.0.113.0/24",
+        "type": "datacenter",
+        "type_reason": "托管 ASN",
+        "type_confidence": 90,
+        "type_sources": [{"name": "内置托管 ASN 规则", "evidence": "AS64500"}],
+        "proxy_score": 50,
+        "is_hosting": True,
+        "asn": {"number": 64500, "name": "EXAMPLE-AS", "info": "示例云"},
+        "country": {"code": "US", "name": "美国"},
+        "registered_country": {"code": "US", "name": "美国"},
+        "continent": {"code": "NA", "name": "北美洲"},
+        "origin": {
+            "type": "native", "registered_country": "US", "actual_country": "US",
+            "asn_country": "US", "registry": "arin", "allocated_date": "2020-01-01",
+            "source": "nro-delegated", "reason": "一致",
+        },
+        "subdivision": "California",
+        "city": "Los Angeles",
+        "geo_cn": {"division_full": "", "division_short": "", "division_code": None, "isp": "Example"},
+        "location": {
+            "latitude": 34.05, "longitude": -118.24, "time_zone": "America/Los_Angeles",
+            "accuracy_radius": 5000,
+        },
+        "network_intel": {
+            "bgp": {"prefix": "203.0.113.0/24", "asns": [64500], "country_code": "US",
+                    "registry": "arin", "allocated_at": "2020-01-01"},
+            "rdap": {"name": "EXAMPLE", "handle": "NET-203-0-113", "type": "ALLOCATED",
+                     "country_code": "US", "start_address": "203.0.113.0",
+                     "end_address": "203.0.113.255"},
+            "peeringdb": {"asn": 64500, "name": "Example Network", "info_type": "Content",
+                          "website": "https://example.com", "updated_at": "2026-12-01T00:00:00Z"},
+        },
+        "threat": {"listed": False, "score": 0, "level": "low", "updated_at": "2026-12-27T00:00:00Z"},
+        "risk_factors": ["hosting", "proxy_score"],
+        "risk_factor_details": [
+            {"code": "hosting", "label": "数据中心或托管网络特征", "level": "medium", "detail": "托管"},
+        ],
+        "fetched_at": "2026-12-27T04:00:00+08:00",
+    }
+    intel.update(overrides)
+    return intel
+
+
+class ObservedIPStoreTest(TestCase):
+    def test_record_creates_with_denormalized_fields(self):
+        from riskboard.intel_store import record_observation
+
+        row = record_observation(
+            "203.0.113.5", _sample_intel(), source="observe", prefix="203.0.113.5/32",
+            seen_at="2026-12-27T04:00:00+08:00",
+        )
+        self.assertIsNotNone(row)
+        self.assertEqual(row.ip, "203.0.113.5")
+        self.assertEqual(row.prefix, "203.0.113.5/32")
+        self.assertEqual(row.source, "observe")
+        self.assertEqual(row.sources, {"observe": 1})
+        self.assertEqual(row.seen_count, 1)
+        self.assertEqual(row.ip_type, "datacenter")
+        self.assertEqual(row.asn_number, 64500)
+        self.assertEqual(row.asn_name, "EXAMPLE-AS")
+        self.assertEqual(row.country, "美国")
+        self.assertEqual(row.country_code, "US")
+        self.assertEqual(row.region, "California")
+        self.assertEqual(row.city, "Los Angeles")
+        self.assertEqual(row.proxy_score, 50)
+        self.assertTrue(row.is_hosting)
+        self.assertFalse(row.threat_listed)
+        self.assertEqual(row.threat_level, "low")
+        self.assertEqual(row.intel["geo_cn"]["isp"], "Example")
+        self.assertEqual(row.intel["risk_factor_details"][0]["label"], "数据中心或托管网络特征")
+
+    def test_second_observation_updates_counts_and_keeps_prefix(self):
+        from riskboard.intel_store import record_observation
+
+        record_observation("203.0.113.5", _sample_intel(), source="observe", prefix="203.0.113.5/32")
+        row = record_observation(
+            "203.0.113.5", _sample_intel(proxy_score=80, type="proxy"),
+            source="geolocate", prefix="",
+        )
+        self.assertEqual(row.seen_count, 2)
+        self.assertEqual(row.sources, {"observe": 1, "geolocate": 1})
+        self.assertEqual(row.source, "geolocate")
+        self.assertEqual(row.prefix, "203.0.113.5/32")
+        self.assertEqual(row.proxy_score, 80)
+        self.assertEqual(row.ip_type, "proxy")
+        self.assertEqual(row.source_labels, ["登录定位×1", "观察档×1"])
+
+    def test_only_create_skips_existing(self):
+        from riskboard.intel_store import record_observation
+
+        record_observation("203.0.113.5", _sample_intel(proxy_score=80), source="observe")
+        row = record_observation(
+            "203.0.113.5", _sample_intel(proxy_score=10), source="backfill", only_create=True,
+        )
+        self.assertEqual(row.seen_count, 1)
+        self.assertEqual(row.proxy_score, 80)
+        self.assertEqual(row.sources, {"observe": 1})
+
+    def test_empty_ip_returns_none(self):
+        from riskboard.intel_store import record_observation
+
+        self.assertIsNone(record_observation("", {"type": "datacenter"}))
+
+
+class IntelOverviewTest(TestCase):
+    def setUp(self):
+        from riskboard.intel_store import record_observation
+
+        self.rows = [
+            record_observation("203.0.113.5", _sample_intel("203.0.113.5"), source="observe"),
+            record_observation(
+                "198.51.100.7",
+                _sample_intel(
+                    "198.51.100.7", type="residential", proxy_score=10, is_hosting=False,
+                    threat={"listed": True, "score": 90, "level": "high"},
+                    asn={"number": 64501, "name": "HOME-ISP", "info": "家庭宽带"},
+                    country={"code": "CN", "name": "中国"},
+                    subdivision="江苏", city="南京",
+                ),
+                source="geolocate",
+            ),
+            record_observation(
+                "2001:db8::5",
+                _sample_intel(
+                    "2001:db8::5", type="mobile", proxy_score=None, is_hosting=None,
+                    country={"code": "JP", "name": "日本"},
+                    asn={"number": 64502, "name": "MOBILE-NET", "info": ""},
+                    threat={"listed": False, "score": 0, "level": "low"},
+                ),
+                source="observe",
+            ),
+        ]
+
+    def test_collect_stats_and_distributions(self):
+        data = overview.collect_intel()
+        self.assertEqual(data["total"], 3)
+        self.assertEqual(data["hits"], 3)
+        self.assertEqual(data["hosting"], 1)
+        self.assertEqual(data["listed"], 1)
+        self.assertEqual(data["high_proxy"], 1)
+        self.assertEqual({t["ip_type"]: t["c"] for t in data["types"]},
+                         {"datacenter": 1, "residential": 1, "mobile": 1})
+        self.assertIn("中国", [c["country"] for c in data["countries"]])
+        self.assertEqual(len(data["asns"]), 3)
+        levels = {l["threat_level"]: l["c"] for l in data["levels"]}
+        self.assertEqual(levels["high"], 1)
+        self.assertEqual(data["factors"][0][0], "hosting")
+
+    def test_collect_query_filter_and_sort(self):
+        self.assertEqual(overview.collect_intel(query="203.0.113.5")["matched"], 1)
+        self.assertEqual(overview.collect_intel(query="64501")["matched"], 1)
+        self.assertEqual(overview.collect_intel(query="南京")["matched"], 1)
+        self.assertEqual(overview.collect_intel(query="HOME-ISP")["matched"], 1)
+        self.assertEqual(overview.collect_intel(ip_type="residential")["matched"], 1)
+        risk_rows = overview.collect_intel(sort="risk")["rows"]
+        self.assertEqual([r.ip for r in risk_rows], ["203.0.113.5", "198.51.100.7", "2001:db8::5"])
+        self.assertEqual(overview.collect_intel(sort="first")["sort"], "first")
+        self.assertEqual(overview.collect_intel(query="不存在")["matched"], 0)
+
+
+class IntelAdminPageTest(TestCase):
+    def setUp(self):
+        from riskboard.intel_store import record_observation
+
+        cache.clear()
+        self.admin = User.objects.create_superuser(
+            username="intel-page-admin", password="pw-test-123", email="i@example.com",
+        )
+        self.client = Client()
+        self.client.force_login(self.admin)
+        record_observation("203.0.113.5", _sample_intel(), source="observe", prefix="203.0.113.5/32")
+        record_observation(
+            "198.51.100.7",
+            _sample_intel(
+                "198.51.100.7", type="residential", country={"code": "CN", "name": "中国"},
+                subdivision="江苏", city="南京", asn={"number": 64501, "name": "HOME-ISP", "info": ""},
+                threat={"listed": True, "score": 90, "level": "high"},
+            ),
+            source="geolocate",
+        )
+
+    def test_page_renders_cards_table_and_detail(self):
+        resp = self.client.get("/admin/riskboard/observedip/")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertIn("IP 情报", body)
+        self.assertIn("203.0.113.5", body)
+        self.assertIn("198.51.100.7", body)
+        self.assertIn("南京", body)
+        self.assertIn("HOME-ISP", body)
+        self.assertIn("观察档×1", body)
+        self.assertIn("登录定位×1", body)
+        self.assertIn("展开完整情报", body)
+        self.assertIn("数据中心或托管网络特征", body)
+        self.assertIn("America/Los_Angeles", body)
+
+    def test_page_search_filter_and_empty_state(self):
+        resp = self.client.get("/admin/riskboard/observedip/?q=南京")
+        self.assertEqual(resp.status_code, 200)
+        body = resp.content.decode()
+        self.assertIn("198.51.100.7", body)
+        self.assertNotIn("203.0.113.5", body)
+
+        resp = self.client.get("/admin/riskboard/observedip/?q=no-such-ip")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("没有符合当前筛选条件", resp.content.decode())
+
+        resp = self.client.get("/admin/riskboard/observedip/?type=residential&sort=risk")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("198.51.100.7", resp.content.decode())
+
+    def test_page_empty_state_and_readonly(self):
+        from riskboard.models import ObservedIP
+
+        ObservedIP.objects.all().delete()
+        resp = self.client.get("/admin/riskboard/observedip/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("还没有观察过任何 IP", resp.content.decode())
+        resp = self.client.get("/admin/riskboard/observedip/add/")
+        self.assertEqual(resp.status_code, 403)
+
+    def test_policy_page_links_to_intel_page(self):
+        resp = self.client.get("/admin/riskboard/riskpolicy/1/change/")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("/admin/riskboard/observedip/", resp.content.decode())
+
+
+class BackfillIntelCommandTest(TestCase):
+    def setUp(self):
+        cache.clear()
+
+    def test_backfill_from_cache_is_idempotent(self):
+        from django.core.management import call_command
+
+        from accounts import observe_intel
+        from riskboard.models import ObservedIP
+
+        cache.set(observe_intel.intel_key("203.0.113.5/32"), _sample_intel("203.0.113.5"), 3600)
+        cache.set(observe_intel.intel_key("198.51.100.7"), _sample_intel("198.51.100.7"), 3600)
+        call_command("backfill_observed_ips")
+        self.assertEqual(ObservedIP.objects.count(), 2)
+        row = ObservedIP.objects.get(ip="203.0.113.5")
+        self.assertEqual(row.source, "backfill")
+        self.assertEqual(row.prefix, "203.0.113.5/32")
+        self.assertEqual(row.sources, {"backfill": 1})
+        self.assertEqual(ObservedIP.objects.get(ip="198.51.100.7").prefix, "")
+
+        call_command("backfill_observed_ips")
+        self.assertEqual(ObservedIP.objects.count(), 2)
+        row.refresh_from_db()
+        self.assertEqual(row.seen_count, 1)
