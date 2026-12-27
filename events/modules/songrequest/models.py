@@ -380,6 +380,7 @@ class SongSubmission(models.Model):
     ai_verdict = models.JSONField("AI 判定快照", default=dict, blank=True)
     ai_comment = models.CharField("AI 理由", max_length=500, blank=True, default="")
     ai_confidence = models.FloatField("AI 置信度", null=True, blank=True)
+    ai_queued_at = models.DateTimeField("本轮 AI 初审入队时间", null=True, blank=True)
     ai_checked_at = models.DateTimeField("AI 审核时间", null=True, blank=True)
     review_note = models.CharField("人工审核理由", max_length=500, blank=True, default="")
     reviewed_by = models.ForeignKey(
