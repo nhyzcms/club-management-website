@@ -481,13 +481,7 @@ class RiskGuardMiddleware:
             ban = risk.active_ban(request)
             if risk.should_block(request, ban):
                 risk.note_stat("blocked")
-                if legacy:
-                    # 旧浏览器拿到的是 legacy 自己的提示页（retro / IE3 GBK 等），
-                    # 不是给现代浏览器写的 risk.blocked_response。
-                    from legacy.views import banned_response
-
-                    return banned_response(request, ban)
-                return risk.blocked_response(request, ban)
+                return self._blocked_response(request, ban, legacy)
         except Exception:  # pragma: no cover - 判定故障 = 放行
             logger.exception("risk guard 判定失败 path=%s", request.path)
 
@@ -496,45 +490,12 @@ class RiskGuardMiddleware:
         #   throttle（80–99）→ 真实限流：每分钟 ≤N 次（RiskPolicy.risk_throttle_rpm），
         #                       超出 429 + Retry-After 到下一分钟（登录用户/豁免路径不计）
         #   ban（≥100）      → 落 r9_score 封禁台账（RiskBan 阶梯）并拦当前请求（仅匿名）
-        if not legacy:
-            try:
-                from . import challenge, risk_score
-                from .utils import get_client_ip
-
-                prefix = risk.ip_prefix(get_client_ip(request) or "")
-                score = risk_score.score_of(prefix) if prefix else 0
-                band = risk_score.band_of(score) if prefix else "allow"
-
-                if band == "challenge":
-                    if (
-                        risk_score.challenge_enabled()
-                        and challenge.wants_challenge_html(request)
-                        and not challenge.has_pass(request)
-                    ):
-                        risk.note_stat("challenge")
-                        return challenge.challenge_response(request)
-                elif band == "throttle":
-                    path = getattr(request, "path", "") or ""
-                    if (
-                        risk_score.throttle_enabled()
-                        and not path.startswith(risk.EXEMPT_PREFIXES)
-                        and risk._should_score(request)
-                        and not risk_score.throttle_allowed(prefix)
-                    ):
-                        risk.note_stat("throttled")
-                        return risk_score.throttled_response(
-                            request, prefix,
-                            retry_after=risk_score.throttle_window_retry_after(),
-                        )
-                elif band == "ban":
-                    if risk_score.score_ban_enabled() and risk._should_score(request):
-                        risk.create_ban(prefix, "r9_score", evidence={"score": score})
-                        ban = risk.active_ban(request)
-                        if ban and risk.should_block(request, ban):
-                            risk.note_stat("blocked")
-                            return risk.blocked_response(request, ban)
-            except Exception:  # pragma: no cover - 风控故障不阻断
-                logger.exception("risk band gate 失败 path=%s", request.path)
+        try:
+            decision = self._score_response(request, legacy)
+            if decision is not None:
+                return decision
+        except Exception:  # pragma: no cover - 风控故障不阻断
+            logger.exception("risk band gate 失败 path=%s", request.path)
 
         response = self.get_response(request)
 
@@ -554,3 +515,57 @@ class RiskGuardMiddleware:
         except Exception:  # pragma: no cover - 计分故障不影响响应
             logger.exception("risk guard 计分失败 path=%s", request.path)
         return response
+
+    @staticmethod
+    def _blocked_response(request, ban, legacy):
+        if legacy:
+            from legacy.views import banned_response
+
+            return banned_response(request, ban)
+        from . import risk
+
+        return risk.blocked_response(request, ban)
+
+    def _score_response(self, request, legacy):
+        from . import challenge, risk, risk_score
+        from .utils import get_client_ip
+
+        if legacy and not risk_score.enabled():
+            return None
+        prefix = risk.ip_prefix(get_client_ip(request) or "")
+        if not prefix:
+            return None
+        score = risk_score.score_of(prefix)
+        band = risk_score.band_of(score)
+        if band == "ban":
+            if risk_score.score_ban_enabled() and risk._should_score(request):
+                risk.create_ban(prefix, "r9_score", evidence={"score": score})
+                ban = risk.active_ban(request)
+                if ban and risk.should_block(request, ban):
+                    risk.note_stat("blocked")
+                    return self._blocked_response(request, ban, legacy)
+            return None
+
+        if band == "challenge":
+            if not risk_score.challenge_enabled():
+                return None
+            if not legacy:
+                if challenge.wants_challenge_html(request) and not challenge.has_pass(request):
+                    risk.note_stat("challenge")
+                    return challenge.challenge_response(request)
+                return None
+            # 只读版不运行 PoW、不读通行 Cookie。挑战开关独立控制此替代限流。
+        elif band != "throttle" or not risk_score.throttle_enabled():
+            return None
+
+        if request.path.startswith(risk.EXEMPT_PREFIXES) or not risk._should_score(request):
+            return None
+        if risk_score.throttle_allowed(prefix):
+            return None
+        risk.note_stat("throttled")
+        retry = risk_score.throttle_window_retry_after()
+        if legacy:
+            from legacy.views import risk_throttled_response
+
+            return risk_throttled_response(request, retry)
+        return risk_score.throttled_response(request, prefix, retry_after=retry)

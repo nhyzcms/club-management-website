@@ -20,7 +20,7 @@ from django.conf import settings
 from django.core.exceptions import DisallowedHost
 from django.http import FileResponse, HttpResponse, QueryDict
 from django.template.loader import render_to_string
-from django.urls import reverse
+from django.urls import resolve, reverse
 from django.views.decorators.http import require_http_methods
 
 from about.models import AboutBlock, AboutPage
@@ -569,11 +569,21 @@ def _too_many_requests(request):
     if throttle.allow_request(request, None):
         return None
     wait = max(1, int(throttle.wait() or 60))
-    response = _render("legacy/notice.html", {
-        "heading": "请求太频繁",
-        "message": "这个页面被请求得太频繁，请等 %d 秒后再刷新。" % wait,
-    }, status=429, request=request)
+    return _throttle_notice(request, wait)
+
+
+def risk_throttled_response(request, wait):
+    """风控先于 URL 分发，仅在已限流时解析路由以识别兜底图。"""
+    if resolve(request.path_info).view_name in ("legacy:image", "legacy_retro:image"):
+        return _image_throttled(wait)
+    return _throttle_notice(request, wait)
+
+
+def _throttle_notice(request, wait):
+    response = _risk_notice(request, 429, "请求太频繁",
+                            "这个页面被请求得太频繁，请等 %d 秒后再刷新。" % wait)
     response["Retry-After"] = str(wait)
+    response.legacy_throttle_notice = True
     return response
 
 
@@ -598,6 +608,13 @@ def banned_response(request, ban):
         "如果是误判，请在解除后重试；仍然不行请联系社团管理员，附上这个编号：%s。"
         % (ban.get("prefix", ""), minutes, ban.get("ban_id", ""))
     )
+    response = _risk_notice(request, 403, "访问被临时限制", message)
+    if retry:
+        response["Retry-After"] = str(retry)
+    return response
+
+
+def _risk_notice(request, status, heading, message):
     # request.legacy_retro 是 URL 分发时才挂上的；风控在路由之前拦截，
     # 这里按路径补上，否则 retro 访客会拿到标准版模板（链接也会指错）。
     retro = request.path.startswith("/legacy-retro")
@@ -607,17 +624,15 @@ def banned_response(request, ban):
         request.legacy_retro = True
     try:
         response = _render("legacy/notice.html", {
-            "heading": "访问被临时限制",
+            "heading": heading,
             "message": message,
-        }, status=403, request=request)
+        }, status=status, request=request)
     finally:
         if retro:
             if had_attr:
                 request.legacy_retro = old
             else:
                 del request.legacy_retro
-    if retry:
-        response["Retry-After"] = str(retry)
     return response
 
 
@@ -855,11 +870,11 @@ def _throttled_image_bytes():
     return buffer.getvalue()
 
 
-def _image_throttled(throttle):
+def _image_throttled(wait):
     """限流兜底：200 + 占位图 + X-Legacy-Throttled，别让整页破图。"""
     response = HttpResponse(_throttled_image_bytes(), content_type="image/jpeg", status=200)
     response["Cache-Control"] = "no-store"
-    response["Retry-After"] = str(max(1, int(throttle.wait() or 60)))
+    response["Retry-After"] = str(wait)
     response["X-Legacy-Throttled"] = "1"
     response["X-Content-Type-Options"] = "nosniff"
     response["X-Robots-Tag"] = "noindex"
@@ -891,7 +906,7 @@ def image(request, token):
     """
     throttle = LegacyImageThrottle()
     if not throttle.allow_request(request, None):
-        return _image_throttled(throttle)
+        return _image_throttled(max(1, int(throttle.wait() or 60)))
     path = fallback_file(token)
     if path is None:
         # 缓存被清理后，签名 URL 自带源路径/尺寸，可以按需重转；
