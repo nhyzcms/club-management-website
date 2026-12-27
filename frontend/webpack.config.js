@@ -17,6 +17,7 @@ const path = require("path");
 const webpack = require("webpack");
 const HtmlWebpackPlugin = require("html-webpack-plugin");
 const CopyWebpackPlugin = require("copy-webpack-plugin");
+const { live2dPattern } = require("./scripts/version-live2d");
 
 module.exports = {
   // 仅对 dev-server 生效；生产构建由 CLI 的 --mode production 覆盖。
@@ -81,12 +82,8 @@ module.exports = {
           from: path.resolve(__dirname, "public/app-icon.svg"),
           to: "app-icon.svg",
         },
-        {
-          // 看板娘（Live2D）运行期懒加载：模型与 widget 按需从 /static/live2d/ 取，
-          // 体积大但不在首屏路径上，故整目录直拷而不进 bundle。
-          from: path.resolve(__dirname, "vendor/live2d"),
-          to: "live2d",
-        },
+        // 看板娘按模型目录生成版本，运行时仍按需加载。
+        live2dPattern(path.resolve(__dirname, "vendor/live2d")),
         {
           // pdf.js（全站公告的 PDF 原件预览，components/PdfPreview.tsx）：PDF 解析器 +
           // worker + CJK CMap。与 live2d 同样理由直拷而不进 bundle——它们是运行期按需

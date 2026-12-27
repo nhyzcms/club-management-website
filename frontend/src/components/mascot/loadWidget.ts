@@ -21,7 +21,7 @@ const MODEL_ID_KEY = "modelId";
 const SENTINEL_ATTR = "data-mascot-sentinel";
 
 type CatalogModel = { id: string; name: string; entry: string };
-type Catalog = { version: number; models: CatalogModel[] };
+type Catalog = { version: number; tipsVersion?: string; models: CatalogModel[] };
 
 declare global {
   interface Window {
@@ -162,7 +162,7 @@ export async function mountMascotWidget(
 ): Promise<MascotWidgetHandle> {
   await ensureScripts();
 
-  const catalog: Catalog = await fetch(CATALOG_URL).then((res) => {
+  const catalog: Catalog = await fetch(CATALOG_URL, { cache: "no-cache" }).then((res) => {
     if (!res.ok) throw new Error(`catalog.json ${res.status}`);
     return res.json();
   });
@@ -179,8 +179,9 @@ export async function mountMascotWidget(
   localStorage.removeItem(WAIFU_DISPLAY_KEY);
   localStorage.removeItem(WAIFU_DISABLED_KEY);
 
+  const tipsQuery = catalog.tipsVersion ? `?v=${catalog.tipsVersion}` : "";
   window.initWidget({
-    waifuPath: `${WIDGET_BASE}waifu-tips.json`,
+    waifuPath: `${WIDGET_BASE}waifu-tips.json${tipsQuery}`,
     tools: ["hitokoto", "switch-model", "photo", "info", "quit"],
     logLevel: "error",
   });
