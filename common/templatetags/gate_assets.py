@@ -7,12 +7,16 @@
 """
 from __future__ import annotations
 
+import json
+import random
 from functools import lru_cache
 from pathlib import Path
 
 from django import template
 from django.conf import settings
 from django.utils.safestring import mark_safe
+
+from common import satori
 
 register = template.Library()
 
@@ -67,3 +71,22 @@ def gate_bundle():
     # 防止 JS 里的 `</script>` 提前闭合标签（与常见 JSON/脚本内联做法一致）
     safe = code.replace("</", "<\\/")
     return mark_safe(f"<script>\n{safe}\n</script>")
+
+
+@register.inclusion_tag("common/gate/satori.html")
+def satori_bubble(kind: str, state: str = "wait"):
+    """古明地觉的心声气泡：服务端先随机抽一句，并把整组台词池交给前端轮换。"""
+    pools = satori.line_pools(kind)
+    return {
+        "satori_kind": kind,
+        "satori_line": satori.pick_line(kind, state, rng=random),
+        "satori_pools": json.dumps(pools, ensure_ascii=False),
+    }
+
+
+@register.inclusion_tag("common/gate/art.html")
+def satori_art(kind: str):
+    """觉之瞳主题插画（含画师 Pixiv 署名）。"""
+    art = satori.art_info(kind)
+    art["kind"] = kind
+    return {"art": art}

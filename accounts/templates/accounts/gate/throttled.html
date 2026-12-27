@@ -1,25 +1,33 @@
 {% extends "common/gate/base.html" %}
+{% load gate_assets %}
 {% block title %}请求太频繁{% endblock %}
 {% block page %}throttled{% endblock %}
-{% block footer %}南汇一中传媒社 · 请求限流{% endblock %}
+{% block card_class %}gate-card--duo{% endblock %}
+{% block footer %}觉之瞳 · 请求限流{% endblock %}
 {% block content %}
-<div class="gate-chip gate-chip--warn"><span class="gate-dot"></span> 429 · 请求限流</div>
-<h1 class="gate-title">请求太频繁</h1>
-<p class="gate-lede">当前网络在短时间内的请求过于频繁，稍等片刻即可继续访问。</p>
-{% if retry_seconds %}
-<div class="gate-wait">
-  <span class="gate-wait-value" data-countdown-seconds="{{ retry_seconds }}" data-countdown-prefix="约 " data-countdown-suffix="后可重试" data-countdown-ready="现在可以重试了">{{ wait_text }}</span>
+<div class="gate-visual">
+  {% satori_art "throttled" %}
+  {% satori_bubble "throttled" "wait" %}
 </div>
-<div class="gate-progress" aria-hidden="true"><span class="gate-progress-bar" data-countdown-bar data-total="{{ retry_seconds }}"></span></div>
-{% else %}
-<p class="gate-status">请稍后再试。</p>
-{% endif %}
-<div class="gate-panel">
-  <div class="gate-row">
-    <span class="gate-k">当前网络</span>
-    <code class="gate-code">{{ prefix }}</code>
+<div class="gate-content">
+  <div class="gate-chip gate-chip--warn"><span class="gate-dot"></span> 429 · 请求太频繁 · 觉之瞳</div>
+  <h1 class="gate-title">慢一点，心绪太吵了</h1>
+  <p class="gate-lede">短时间内的请求太多，连觉之瞳都被吵得有点头晕。等这一小会儿过去，再继续吧。</p>
+  {% if retry_seconds %}
+  <div class="gate-wait">
+    <span class="gate-wait-value" data-countdown-seconds="{{ retry_seconds }}" data-countdown-prefix="约 " data-countdown-suffix="后可重试" data-countdown-ready="现在可以重试了">{{ wait_text }}</span>
   </div>
+  <div class="gate-progress" aria-hidden="true"><span class="gate-progress-bar" data-countdown-bar data-total="{{ retry_seconds }}"></span></div>
+  {% else %}
+  <p class="gate-status">请稍后再试。</p>
+  {% endif %}
+  <div class="gate-panel">
+    <div class="gate-row">
+      <span class="gate-k">当前网络</span>
+      <code class="gate-code">{{ prefix }}</code>
+    </div>
+  </div>
+  <button class="gate-btn gate-btn--ghost" type="button" data-reload>刷新重试</button>
+  <p class="gate-note">这是自动限流，不会写入封禁记录；限流窗口过去后自动恢复。</p>
 </div>
-<button class="gate-btn gate-btn--ghost" type="button" data-reload>刷新重试</button>
-<p class="gate-note">这是自动限流，不会写入封禁记录；限流窗口过去后自动恢复。</p>
 {% endblock %}

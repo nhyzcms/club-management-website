@@ -31,6 +31,11 @@ module.exports = {
         test: /\.css$/,
         use: ["style-loader", "css-loader"],
       },
+      {
+        // 吉祥物立绘（古明地觉）：直接内联为 data URI，页面仍是单文件、无外部请求
+        test: /\.(webp|png|jpe?g)$/i,
+        type: "asset/inline",
+      },
     ],
   },
   optimization: {
