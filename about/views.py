@@ -8,6 +8,7 @@ from rest_framework.viewsets import GenericViewSet
 from rest_framework.mixins import RetrieveModelMixin, UpdateModelMixin
 
 from .models import AboutBlock, AboutPage, Panorama
+from common.http_cache import revalidate_json
 from common.throttles import PublicReadThrottle
 
 from .permissions import CanEditAbout, CanManagePanorama, CanViewPanorama
@@ -50,6 +51,9 @@ class ClubOverviewView(RetrieveUpdateAPIView):
     http_method_names = ["get", "put", "patch", "head", "options"]
     # 审计 #280：只计 GET/HEAD/OPTIONS，PUT/PATCH 不占读额度（见 PublicReadThrottle）。
     throttle_classes = [PublicReadThrottle]
+
+    def retrieve(self, request, *args, **kwargs):
+        return revalidate_json(request, super().retrieve(request, *args, **kwargs))
 
     def get_object(self):
         return AboutPage.objects.get_solo()
