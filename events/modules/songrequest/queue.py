@@ -88,12 +88,11 @@ def next_position(season) -> int:
     return (last or 0) + 1
 
 
-def candidate_submissions(season, klass, *, exclude_ids=None):
-    """某班可入队的候选：approved 且该同学本学期还没播放过。"""
+def _candidates(season, *, exclude_ids=None):
+    """本学期可入队的投稿，学生年级须与所在班级一致。"""
     qs = SongSubmission.objects.filter(
         season=season,
-        student__klass=klass,
-        student__grade_id=klass.grade_id,
+        student__grade_id=F("student__klass__grade_id"),
         status=SongSubmission.STATUS_APPROVED,
         student__success_count=0,
     ).exclude(queue_items__status__in=SongQueueItem.EFFECTIVE_STATUSES)
@@ -102,11 +101,28 @@ def candidate_submissions(season, klass, *, exclude_ids=None):
     return qs
 
 
+def candidate_submissions(season, klass, *, exclude_ids=None):
+    return _candidates(season, exclude_ids=exclude_ids).filter(student__klass=klass)
+
+
+def _eligible_classes(season, exclude_ids):
+    # 一次查出有候选的班级，空池不再按年级、班级逐个探测。
+    candidates = _candidates(season, exclude_ids=exclude_ids)
+    return SongClass.objects.filter(
+        active=True, grade__active=True, grade__season=season,
+        pk__in=candidates.values("student__klass_id"),
+    )
+
+
 def pick_class(season, grade, *, exclude_ids=None) -> SongClass | None:
     """同年级里选「有效次数最少」且有候选的班（并列时随机）。"""
     if grade is None or not grade.active:
         return None
-    classes = list(SongClass.objects.filter(grade=grade, active=True))
+    classes = list(_eligible_classes(season, exclude_ids).filter(grade=grade))
+    return _least_played_class(season, classes)
+
+
+def _least_played_class(season, classes):
     if not classes:
         return None
     counts = {
@@ -120,18 +136,17 @@ def pick_class(season, grade, *, exclude_ids=None) -> SongClass | None:
         n=Count("submission_id", distinct=True),
     ):
         counts[row["klass_id"]] = counts.get(row["klass_id"], 0) + row["n"]
-    eligible = [
-        klass for klass in classes
-        if candidate_submissions(season, klass, exclude_ids=exclude_ids).exists()
-    ]
-    if not eligible:
-        return None
-    minimum = min(counts.get(klass.pk, 0) for klass in eligible)
-    return random.choice([klass for klass in eligible if counts.get(klass.pk, 0) == minimum])
+    minimum = min(counts.get(klass.pk, 0) for klass in classes)
+    return random.choice([klass for klass in classes if counts.get(klass.pk, 0) == minimum])
 
 
 def _next_grade_with_class(season, *, exclude_ids=None):
     """从 last_queued_grade 的下一个启用年级起环形扫描，返回 (grade, klass) 或 None。"""
+    by_grade = {}
+    for klass in _eligible_classes(season, exclude_ids):
+        by_grade.setdefault(klass.grade_id, []).append(klass)
+    if not by_grade:
+        return None
     grades = list(SongGrade.objects.filter(season=season, active=True).order_by("sort", "id"))
     if not grades:
         return None
@@ -140,7 +155,7 @@ def _next_grade_with_class(season, *, exclude_ids=None):
     start = ids.index(last) if last in ids else -1
     for offset in range(1, len(grades) + 1):
         grade = grades[(start + offset) % len(grades)]
-        klass = pick_class(season, grade, exclude_ids=exclude_ids)
+        klass = _least_played_class(season, by_grade.get(grade.pk, []))
         if klass is not None:
             return grade, klass
     return None

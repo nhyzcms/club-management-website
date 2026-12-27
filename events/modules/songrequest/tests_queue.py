@@ -125,6 +125,30 @@ class QueueTestBase(SongFixture):
 
 
 class RefillTests(QueueTestBase):
+    def test_empty_pool_and_grade_options_have_bounded_queries(self):
+        from .views import _grades_payload
+
+        with self.assertNumQueries(1):
+            self.assertIsNone(queue._next_grade_with_class(self.season))
+        self.grades[0].classes.update(active=False)
+        with self.assertNumQueries(2):
+            rows = _grades_payload(self.season)
+        self.assertEqual([r["id"] for r in rows], [g.pk for g in self.grades[1:]])
+        self.assertTrue(all(len(r["classes"]) == 2 for r in rows))
+        with self.assertNumQueries(2):
+            admin = _grades_payload(self.season, include_inactive=True)
+        self.assertFalse(admin[0]["classes"][0]["active"])
+
+    def test_batch_candidates_respect_exclusions_and_inactive_classes(self):
+        grade = self.grades[0]
+        first, second = grade.classes.all()
+        excluded, = self.seed(grade, first, tag="exclude")
+        self.seed(grade, second, tag="disabled")
+        second.active = False
+        second.save(update_fields=["active"])
+        self.assertIsNone(queue._next_grade_with_class(self.season, exclude_ids=[excluded.pk]))
+        self.assertEqual(queue.pick_class(self.season, grade), first)
+
     def test_refill_fills_to_target_and_rotates_grades(self):
         # 每个年级 1 班各 1 首候选
         for grade in self.grades:
