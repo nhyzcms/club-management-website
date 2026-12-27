@@ -3,7 +3,7 @@ from rest_framework import serializers
 from tasks.serializers import SimpleUserSerializer
 
 from common.uploads import extension_of
-from reviews.visibility import comment_for, status_of
+from reviews.visibility import comment_for, list_status_of
 
 from .models import Tutorial
 
@@ -41,13 +41,16 @@ class TutorialListSerializer(serializers.ModelSerializer):
         return obj.favorites.count()
 
     def get_review_status(self, obj):
-        return status_of(obj)
+        return list_status_of(obj)
 
     def get_favorited(self, obj):
         request = self.context.get("request")
         user = getattr(request, "user", None)
         if not user or not user.is_authenticated:
             return False
+        # 列表已预取收藏；再 filter 会为每个教程重新查询。
+        if "favorites" in getattr(obj, "_prefetched_objects_cache", {}):
+            return any(f.user_id == user.pk for f in obj.favorites.all())
         return obj.favorites.filter(user=user).exists()
 
 

@@ -4,7 +4,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from attachments.serializers import AttachmentSerializer
-from attachments.queries import attachments_of
+from attachments.queries import attachments_of, exhibit_files_by_id
 from common.rich_text import sanitize_html
 from common.survey_schema import InvalidSurveySchema, validate_schema_dict
 from reviews.visibility import comment_for, status_of
@@ -92,7 +92,9 @@ class ExhibitSerializer(serializers.ModelSerializer):
                   "like_count", "dislike_count", "my_rating", "created_at"]
 
     def get_files(self, obj):
-        return AttachmentSerializer(attachments_of(obj), many=True, context=self.context).data
+        grouped = self.context.get("exhibit_files")
+        files = grouped.get(obj.pk, []) if grouped is not None else attachments_of(obj)
+        return AttachmentSerializer(files, many=True, context=self.context).data
 
     def get_vote_option_id(self, obj):
         return obj.vote_option_id
@@ -421,7 +423,9 @@ class ActivityDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializ
         # 展示读侧：全部展品（含文件、赞踩计数、我的评分）。非展示类型返回 None。
         if obj.type != "exhibition":
             return None
-        return ExhibitSerializer(obj.exhibits.all(), many=True, context=self.context).data
+        exhibits = list(obj.exhibits.all())
+        context = {**self.context, "exhibit_files": exhibit_files_by_id(exhibits)}
+        return ExhibitSerializer(exhibits, many=True, context=context).data
 
     # ---- 调研读侧 ----
 

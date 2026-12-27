@@ -15,7 +15,7 @@ from accounts.models import MemberIdentity
 from accounts.utils import device_id_from_request, get_client_ip
 from messaging.services import thread_for
 from reviews.lifecycle import open_review, reopen_on_edit
-from reviews.visibility import public_q, visible_queryset
+from reviews.visibility import public_q, visible_queryset, with_review_status
 from common.http_cache import revalidate_json
 from common.models import Tag
 from common.uploads import rename_upload, sniff_image_extension
@@ -52,6 +52,8 @@ class NewsViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self): # pyright: ignore[reportIncompatibleMethodOverride]
         qs = News.objects.select_related("author", "author__profile").prefetch_related(prefetch_news_tags())
+        if self.action in ("list", "mine", "featured", "hot"):
+            qs = with_review_status(qs.select_related("author__lifecycle"))
         user = self.request.user
         if self.action == "mine":
             if not user.is_authenticated:
