@@ -1968,16 +1968,18 @@ class AdminAISubmissionRetryView(APIView):
             locked.ai_verdict = {}
             locked.ai_comment = ""
             locked.ai_confidence = None
+            queued_at = timezone.now()
+            locked.ai_queued_at = queued_at
             locked.ai_checked_at = None
             locked.save(update_fields=[
                 "status", "ai_verdict", "ai_comment", "ai_confidence",
-                "ai_checked_at", "updated_at",
+                "ai_queued_at", "ai_checked_at", "updated_at",
             ])
             lifecycle.audit(
                 locked.season, request.user, "ai_retry",
                 target_type="submission", target_id=locked.pk,
             )
-        transaction.on_commit(lambda: ai_mod.queue_review(pk))
+        transaction.on_commit(lambda: ai_mod.queue_review(pk, queued_at))
         return Response({"submission": _submission_payload(locked, teacher=True)})
 
 
