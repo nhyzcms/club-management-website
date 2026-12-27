@@ -55,7 +55,6 @@ interface ChallengeConfig {
   difficulty: number;
   expires: number;
   sig: string;
-  next: string;
   verify: string;
 }
 
@@ -240,7 +239,6 @@ function initChallenge(): void {
           difficulty: cfg.difficulty,
           expires: cfg.expires,
           sig: cfg.sig,
-          next: cfg.next,
         }),
       });
       if (!res.ok) throw new Error("verify_failed");
@@ -250,8 +248,13 @@ function initChallenge(): void {
       setSatoriThinking(false);
       setStatus("验证通过，正在继续…");
       setSatoriState("success", "看吧，是正常来访的人类。进去吧。", true);
-      if (continueLink) continueLink.classList.remove("gate-hidden");
-      window.location.href = cfg.next || "/";
+      // Django renders the same-site destination on the continue link.
+      if (continueLink instanceof HTMLAnchorElement) {
+        continueLink.classList.remove("gate-hidden");
+        continueLink.click();
+      } else {
+        window.location.assign("/");
+      }
     } catch {
       setSatoriThinking(false);
       progressEl?.classList.remove("is-indeterminate");
