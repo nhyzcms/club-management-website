@@ -1,8 +1,9 @@
 {% extends "legacy_retro/base.html" %}
+{% load retro_links %}
 {% block title %}更新日志 · 南汇一中传媒社{% endblock %}
 {% block content %}
-<span class="crumb"><a href="{% url 'legacy_retro:home' %}">主页</a> / 更新日志</span><br><br>
-<span class="pagehead">更新日志</span>
+<span class="crumb"><a href="{% retro_url 'home' %}">主页</a> / 更新日志</span><br><br>
+<font class="pagehead" size="5"><b>更新日志</b></font>
 <hr size="1" noshade>
 <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
 <table width="100%" cellpadding="14" cellspacing="0" border="0"><tr><td>

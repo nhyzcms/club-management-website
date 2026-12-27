@@ -1,7 +1,8 @@
 {% extends "legacy_retro/base.html" %}
+{% load retro_links %}
 {% block title %}{{ card.title }} · 南汇一中传媒社{% endblock %}
 {% block content %}
-<span class="crumb"><a href="{% url 'legacy_retro:home' %}">主页</a> / <a href="{% url 'legacy_retro:activities_list' %}">活动</a> / {{ card.title }}</span><br><br>
+<span class="crumb"><a href="{% retro_url 'home' %}">主页</a> / <a href="{% retro_url 'activities_list' %}">活动</a> / {{ card.title }}</span><br><br>
 <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
 <td width="72%" valign="top">
   <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc"><tr><td bgcolor="#ffffff">
@@ -11,7 +12,7 @@
       <td valign="middle"><table cellpadding="0" cellspacing="0" border="0" bgcolor="#a9d9b8"><tr><td><table cellpadding="3" cellspacing="0" border="0" bgcolor="#eaf7ef"><tr><td><span class="taggreen">{{ card.state_label }}</span></td></tr></table></td></tr></table></td>
       <td width="6">&nbsp;</td>
       <td valign="middle"><table cellpadding="0" cellspacing="0" border="0" bgcolor="#b3d9fb"><tr><td><table cellpadding="3" cellspacing="0" border="0" bgcolor="#ecf5fe"><tr><td><span class="tagblue">{{ card.type }}</span></td></tr></table></td></tr></table></td>
-      <td valign="middle"><span class="date">&nbsp;·&nbsp; {{ card.audience }} &nbsp;·&nbsp; {{ card.creator|default:"传媒社" }} &nbsp;·&nbsp; {{ card.created|date:"Y.m.d" }}</span></td>
+      <td valign="middle"><span class="date">· {{ card.audience }} · {{ card.creator|default:"传媒社" }} · {{ card.created|date:"Y.m.d" }}</span></td>
     </tr></table>
     <hr size="1" noshade>
     <table width="100%" cellpadding="5" cellspacing="0" border="0"><tr><td class="muted" width="80">时间</td><td align="right">{% if card.permanent %}长期有效{% elif card.end %}{{ card.end|date:"Y.m.d H:i" }} 截止{% else %}不限{% endif %}</td></tr></table>
@@ -45,7 +46,7 @@
       {% if e.cover_src %}<img src="{{ e.cover }}" alt="{{ e.title }}" width="280" border="0">
       {% elif e.cover %}<img src="{{ e.cover }}" alt="{{ e.title }}" width="280" border="0">
       {% else %}<table width="280" height="150" cellpadding="0" cellspacing="0" border="0" bgcolor="#eef2f7"><tr><td align="center" valign="middle"><span class="muted">{{ e.cover_note|default:"暂无配图" }}</span></td></tr></table>{% endif %}
-      <br><br><span class="titlelink">{{ e.title }}</span>{% if e.votes %}<br><span class="smalldim">{{ e.votes }} 票</span>{% endif %}
+      <br><br><font class="titlelink" size="4"><b>{{ e.title }}</b></font>{% if e.votes %}<br><span class="smalldim">{{ e.votes }} 票</span>{% endif %}
     </td>
     </tr></table>
     </td></tr></table>
@@ -62,14 +63,14 @@
     {% endif %}
     {% if card.type_key == "survey" %}<p class="small">本活动为调研，精简版不显示问卷题目，也不接收作答；参与请使用<a href="/">完整版</a>。</p>{% endif %}
     <hr size="1" noshade>
-    <a href="{% url 'legacy_retro:activities_list' %}">&laquo; 返回活动列表</a>
+    <a href="{% retro_url 'activities_list' %}">&laquo; 返回活动列表</a>
   </td></tr></table>
   </td></tr></table>
 </td>
 <td width="2%">&nbsp;</td>
 <td width="26%" valign="top">
   <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
-  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">活动信息</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><font class="hd" color="#ffffff">活动信息</font></td></tr></table></td></tr>
   <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
   <tr><td class="muted">类型</td><td align="right">{{ card.type }}</td></tr>
   <tr><td class="muted">状态</td><td align="right">{{ card.state_label }}</td></tr>
@@ -81,10 +82,10 @@
   </table><br>
   {% if related %}
   <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
-  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">其它活动</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><font class="hd" color="#ffffff">其它活动</font></td></tr></table></td></tr>
   <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
   {% for r in related %}
-  <tr><td><a href="{% url 'legacy_retro:activity_detail' r.id %}">{{ r.title }}</a><br><span class="date">{{ r.state_label }}{% if r.end %} · {{ r.end|date:"Y.m.d" }}{% endif %}</span></td></tr>
+  <tr><td><a href="{% retro_url 'activity_detail' r.id %}">{{ r.title }}</a><br><span class="date">{{ r.state_label }}{% if r.end %} · {{ r.end|date:"Y.m.d" }}{% endif %}</span></td></tr>
   {% endfor %}
   </table></td></tr>
   </table>
