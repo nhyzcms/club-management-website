@@ -378,6 +378,9 @@ def undo_played(item_id: int, actor) -> SongQueueItem:
         SongStudent.objects.filter(pk=submission.student_id).update(
             success_count=F("success_count") - 1,
         )
+        from .queue_report import record_playback_undo
+
+        record_playback_undo(item, item.played_at, now=now)
         item.status = QUEUED
         item.played_at = None
         item.decided_by = actor if getattr(actor, "pk", None) else None
@@ -708,22 +711,24 @@ def on_structure_changed(
 # --------------------------------------------------------------------------- #
 # 导出快照
 # --------------------------------------------------------------------------- #
-def export_snapshot(season, *, actor=None) -> SongQueueExport:
+def export_snapshot(season, *, actor=None, submission_ids=None) -> SongQueueExport:
     """导出待播歌单时记录快照（当前 queued 的歌曲 ID 有序列表）。"""
     with transaction.atomic():
         locked = SongSeason.objects.select_for_update(no_key=True).get(pk=season.pk)
-        ids = [sid for sid in queued_items(locked).values_list("submission_id", flat=True) if sid]
+        if submission_ids is None:
+            submission_ids = queued_items(locked).values_list("submission_id", flat=True)
         return SongQueueExport.objects.create(
             season=locked,
-            submission_ids=ids,
-            exported_by=actor if getattr(actor, "pk", None) else None,
+            submission_ids=[sid for sid in submission_ids if sid is not None],
+            exported_by=actor,
+            kind=SongQueueExport.Kind.MANUAL if actor is not None else SongQueueExport.Kind.AUTOMATIC,
         )
 
 
 def export_changed(season) -> bool:
     """导出后「还没播的那段前缀」是否变了（队尾补水不算）。"""
     record = (
-        SongQueueExport.objects.filter(season=season)
+        SongQueueExport.objects.filter(season=season, kind=SongQueueExport.Kind.MANUAL)
         .order_by("-exported_at", "-id")
         .first()
     )

@@ -168,3 +168,21 @@ sudo -u clubdeploy /opt/club/scripts/deploy.sh rollback sha-<旧sha> --restore-d
 - **`clubdeploy` 在 docker 组里，等价 root**。真正的约束是那条密钥被强制到
   `deploy-wrapper.sh`，只能执行 `stage` / `tick` / `status`。
 - **旧的 `/opt/club` 源码树没删**。回滚要它。确认容器稳定运行一段时间后再单独清理。
+
+## 点歌周报调度
+
+镜像更新并完成迁移后，由维护者在部署机安装仓库中的周报单元。
+
+```sh
+sudo install -m 0644 deploy/systemd/club-songrequest-weekly.service /etc/systemd/system/
+sudo install -m 0644 deploy/systemd/club-songrequest-weekly.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now club-songrequest-weekly.timer
+sudo systemctl list-timers club-songrequest-weekly.timer
+```
+
+上海时间周一零点结束上一 ISO 周。调度每 15 分钟扫描积压周报，首次计划结算时间为周一 00:05。
+站内通知与周报结算标记同事务提交；外发失败由消息队列按退避规则重试。
+可用 `journalctl -u club-songrequest-weekly.service` 查看调度结果，用
+`docker exec club-app /app/.venv/bin/python /app/manage.py songrequest_weekly --dry-run` 查看积压。
+回滚到旧应用镜像前先执行 `sudo systemctl disable --now club-songrequest-weekly.timer`。
