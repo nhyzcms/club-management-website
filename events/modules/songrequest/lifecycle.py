@@ -112,7 +112,8 @@ def _notify(user, event: str, submission: SongSubmission, extra: dict | None = N
     }
     payload.update(extra or {})
     try:
-        notify(user, "songrequest", event, payload=payload)
+        with transaction.atomic():
+            notify(user, "songrequest", event, payload=payload)
     except Exception:  # noqa: BLE001
         pass
 
@@ -126,14 +127,16 @@ def notify_correction_user(user, *, title: str, note: str, group: str) -> None:
     """给用户发一条不带投稿对象的更正通知（资料 / 次数）。"""
     if user is None:
         return
+    payload = {
+        "type": "song_user",
+        "title": title,
+        "url": "/song",
+        "group": group,
+        "note": note,
+    }
     try:
-        notify(user, "songrequest", "correction", payload={
-            "type": "song_user",
-            "title": title,
-            "url": "/song",
-            "group": group,
-            "note": note,
-        })
+        with transaction.atomic():
+            notify(user, "songrequest", "correction", payload=payload)
     except Exception:  # noqa: BLE001
         pass
 
@@ -173,11 +176,15 @@ def apply_review(submission_id: int, action: str, note: str, reviewer) -> SongSu
     if action == "reject" and not note:
         raise SongStateError("不通过必须填写理由")
     with transaction.atomic():
+        season_id = SongSubmission.objects.values_list("season_id", flat=True).get(pk=submission_id)
+        season = SongSeason.objects.select_for_update(no_key=True).get(pk=season_id)
         submission = (
-            SongSubmission.objects.select_for_update()
+            SongSubmission.objects.select_for_update(of=("self",))
             .select_related("student__user", "season")
             .get(pk=submission_id)
         )
+        if season.status == SongSeason.STATUS_ARCHIVED:
+            raise SongStateError("该学期已归档")
         if submission.status != SongSubmission.STATUS_MANUAL_PENDING:
             raise SongStateError("这首投稿已不在人工审核队列里，请刷新后再试")
         if action == "approve":
@@ -209,14 +216,21 @@ def apply_review(submission_id: int, action: str, note: str, reviewer) -> SongSu
         )
         event = "approved" if action == "approve" else "rejected"
         _notify(submission.student.user, event, submission, {"note": submission.review_note})
+        if action == "approve" and season.status == SongSeason.STATUS_ACTIVE:
+            from . import queue
+
+            transaction.on_commit(lambda: queue.refill(season), robust=True)
     return submission
 
 
 def appeal_ai_rejection(submission: SongSubmission, user) -> SongSubmission:
     """AI 打回后申请人工复核（每首一次）→ 回到人工队列。"""
     with transaction.atomic():
+        season = SongSeason.objects.select_for_update(no_key=True).get(pk=submission.season_id)
+        if season.status == SongSeason.STATUS_ARCHIVED or season.suspended:
+            raise SongStateError("当前学期已归档或中止")
         submission = (
-            SongSubmission.objects.select_for_update()
+            SongSubmission.objects.select_for_update(of=("self",))
             .select_related("student__user", "season")
             .get(pk=submission.pk)
         )
@@ -244,7 +258,7 @@ def withdraw_submission(submission: SongSubmission, user) -> SongSubmission:
     """
     with transaction.atomic():
         submission = (
-            SongSubmission.objects.select_for_update()
+            SongSubmission.objects.select_for_update(of=("self",))
             .select_related("student__user", "season")
             .get(pk=submission.pk)
         )
@@ -301,8 +315,10 @@ def withdraw_submission(submission: SongSubmission, user) -> SongSubmission:
 def restore_withdrawn(submission_id: int, actor) -> SongSubmission:
     """管理端恢复学生撤回的投稿：回到待播池 / 待人工审核，不恢复原排期。"""
     with transaction.atomic():
+        season_id = SongSubmission.objects.values_list("season_id", flat=True).get(pk=submission_id)
+        SongSeason.objects.select_for_update(no_key=True).get(pk=season_id)
         submission = (
-            SongSubmission.objects.select_for_update()
+            SongSubmission.objects.select_for_update(of=("self",))
             .select_related("student__user", "season")
             .get(pk=submission_id)
         )
@@ -448,7 +464,7 @@ def undo_invalid(draw_id: int, actor) -> SongDraw:
         if not old_id:
             raise SongStateError("当时没有可恢复的歌曲")
         old = (
-            SongSubmission.objects.select_for_update()
+            SongSubmission.objects.select_for_update(of=("self",))
             .select_related("student__user")
             .filter(pk=old_id)
             .first()
@@ -503,8 +519,10 @@ def undo_invalid(draw_id: int, actor) -> SongDraw:
 def undo_review(submission_id: int, reviewer) -> SongSubmission:
     """撤销人工审核：通过 / 不通过都回到待人工审核。"""
     with transaction.atomic():
+        season_id = SongSubmission.objects.values_list("season_id", flat=True).get(pk=submission_id)
+        SongSeason.objects.select_for_update(no_key=True).get(pk=season_id)
         submission = (
-            SongSubmission.objects.select_for_update()
+            SongSubmission.objects.select_for_update(of=("self",))
             .select_related("student__user", "season")
             .get(pk=submission_id)
         )
@@ -617,7 +635,7 @@ def stop_day(season, day, actor) -> int:
     """
     with transaction.atomic():
         # 与 ensure_day 共用学期行锁：避免「停跑刚写入、排期又排进今天」。
-        SongSeason.objects.select_for_update().filter(pk=season.pk).first()
+        SongSeason.objects.select_for_update(no_key=True).filter(pk=season.pk).first()
         _, created = SongDayStop.objects.get_or_create(
             season=season, date=day, defaults={"stopped_by": actor},
         )
@@ -658,7 +676,7 @@ def stop_day(season, day, actor) -> int:
 def resume_day(season, day, actor) -> int:
     """本日继续播放：删除停跑记录并重新排期；不是跑操日则只删记录。"""
     with transaction.atomic():
-        SongSeason.objects.select_for_update().filter(pk=season.pk).first()
+        SongSeason.objects.select_for_update(no_key=True).filter(pk=season.pk).first()
         deleted, _ = SongDayStop.objects.filter(season=season, date=day).delete()
         if not deleted:
             return 0

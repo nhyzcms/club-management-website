@@ -74,16 +74,8 @@ def _item_payload(item: SongQueueItem, *, public: bool = False) -> dict:
         if not public:
             data["song"]["student_name"] = services.student_real_name(sub.student)
     if not public:
-        data["can_undo_redraw"] = bool(
-            item.status == SongQueueItem.STATUS_QUEUED
-            and item.replaces_id
-            and item.replaces is not None
-            and item.replaces.status == SongQueueItem.STATUS_REPLACED
-        )
-        data["can_undo_invalid"] = bool(
-            item.status == SongQueueItem.STATUS_INVALID
-            and item.replacements.filter(status=SongQueueItem.STATUS_QUEUED).exists()
-        )
+        data["can_undo_redraw"] = queue.can_undo(item, "redraw")
+        data["can_undo_invalid"] = queue.can_undo(item, "invalid")
     return data
 
 
@@ -136,10 +128,11 @@ class AdminQueueView(APIView):
         if season is None:
             return Response({"season": None, "queue": [], "recent": []})
         if _season_writable(season):
+            queue.refill(season)
             try:
-                queue_report.maybe_run_weekly(season)  # 惰性每周任务 + 兜底补水
-            except Exception:  # noqa: BLE001 —— 读接口不因后台任务失败
-                queue.refill(season)
+                queue_report.maybe_run_weekly(season)
+            except Exception:  # noqa: BLE001 —— 周报失败不拦读取
+                pass
         season.refresh_from_db(fields=["last_queued_grade_id", "queue_target_size"])
         return Response(_queue_state(season))
 
@@ -334,10 +327,11 @@ class BroadcastQueueView(APIView):
         if season is None:
             return Response({"season": None, "queue": [], "played_today": [], "recent_invalid": []})
         if _season_writable(season):
+            queue.refill(season)
             try:
                 queue_report.maybe_run_weekly(season)
-            except Exception:  # noqa: BLE001
-                queue.refill(season)
+            except Exception:  # noqa: BLE001 —— 周报失败不拦读取
+                pass
         today = song_today()
         played_today = _played_today(season, today)
         last_played = (

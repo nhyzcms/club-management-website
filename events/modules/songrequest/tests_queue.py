@@ -5,18 +5,61 @@
 """
 from __future__ import annotations
 
-from django.test import TestCase
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from threading import Barrier
+from unittest.mock import patch
 
-from . import lifecycle, queue, queue_report
+from django.contrib.auth import get_user_model
+from django.db import connections
+from django.test import TestCase, TransactionTestCase, skipUnlessDBFeature
+
+from . import lifecycle, queue, queue_report, services
 from .models import (
     SongClass,
     SongGrade,
     SongQueueExport,
     SongQueueItem,
     SongSeason,
+    SongStudent,
     SongSubmission,
 )
 from .tests import SongFixture
+
+
+class ConcurrentPlaybackTests(TransactionTestCase):
+    @skipUnlessDBFeature("has_select_for_update")
+    def test_retried_confirmation_in_two_connections_counts_once(self):
+        season = SongSeason.objects.create(
+            name="concurrent playback", start_date=date(2026, 1, 1),
+            end_date=date(2026, 12, 31), status=SongSeason.STATUS_ACTIVE,
+        )
+        grade = SongGrade.objects.create(season=season, key="g1", label="高一")
+        klass = SongClass.objects.create(grade=grade, name="1班")
+        user = get_user_model().objects.create_user(username="concurrent-playback")
+        student = SongStudent.objects.create(season=season, user=user, grade=grade, klass=klass)
+        submission = SongSubmission.objects.create(
+            season=season, student=student, title="test", artist="test",
+            status=SongSubmission.STATUS_APPROVED, platform=SongSubmission.PLATFORM_NETEASE,
+        )
+        item, = queue.refill(season)
+        barrier = Barrier(2, timeout=10)
+
+        def confirm():
+            try:
+                barrier.wait()
+                return queue.mark_played(item.pk, user).status
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            operations = [executor.submit(confirm) for _ in range(2)]
+            self.assertEqual([op.result(timeout=20) for op in operations], [queue.PLAYED] * 2)
+        student.refresh_from_db()
+        submission.refresh_from_db()
+        self.assertEqual(student.success_count, 1)
+        self.assertEqual(submission.status, SongSubmission.STATUS_PLAYED)
+        self.assertEqual(season.audit_logs.filter(action="played").count(), 1)
 
 
 class QueueTestBase(SongFixture):
@@ -85,7 +128,16 @@ class RefillTests(QueueTestBase):
         self.seed(grade, one, 2, tag="c")
         self.seed(grade, two, 2, tag="d")
         added = queue.refill(self.season, target=2)
-        self.assertEqual([item.klass_id for item in added], [one.pk, two.pk])
+        self.assertCountEqual([item.klass_id for item in added], [one.pk, two.pk])
+
+    def test_ties_are_passed_to_random_choice(self):
+        grade = self.grades[0]
+        classes = list(grade.classes.all())
+        for klass in classes:
+            self.seed(grade, klass, tag="ties")
+        with patch.object(queue.random, "choice", return_value=classes[-1]) as choose:
+            self.assertEqual(queue.pick_class(self.season, grade), classes[-1])
+        self.assertCountEqual(choose.call_args.args[0], classes)
 
     def test_no_candidates_leaves_cursor_alone(self):
         self.assertEqual(queue.refill(self.season), [])
@@ -221,6 +273,54 @@ class RedrawTests(QueueTestBase):
         replacement.submission.refresh_from_db()
         self.assertEqual(replacement.submission.status, SongSubmission.STATUS_APPROVED)
 
+    def test_requeued_original_cannot_be_restored_again(self):
+        head = queue.queued_items(self.season).first()
+        replacement = queue.redraw(head.pk, self.teacher)
+        tail = queue.enqueue_one(self.season)
+        self.assertEqual(tail.submission_id, head.submission_id)
+        self.assertFalse(queue.can_undo(replacement, "redraw"))
+        with self.assertRaises(lifecycle.SongStateError):
+            queue.undo_redraw(replacement.pk, self.teacher)
+        self.assertEqual(
+            list(queue.queued_items(self.season).filter(submission=head.submission)), [tail],
+        )
+
+    def test_redraw_without_candidate_keeps_original(self):
+        queue.refill(self.season, target=3)
+        head = queue.queued_items(self.season).first()
+        with self.assertRaisesMessage(lifecycle.SongStateError, "已保留原曲"):
+            queue.redraw(head.pk, self.teacher)
+        head.refresh_from_db()
+        self.assertEqual(head.status, queue.QUEUED)
+        self.assertEqual(head.submission.status, SongSubmission.STATUS_SCHEDULED)
+
+
+class InvalidChainTests(QueueTestBase):
+    def test_undo_invalid_handles_the_current_occupant_of_the_position(self):
+        grade = self.grades[0]
+        self.seed(grade, grade.classes.first(), 3, tag="chain")
+        self.set_target(1)
+        original, = queue.refill(self.season)
+        queue.mark_invalid(original.pk, self.broadcaster)
+        first = queue.queued_items(self.season).get()
+        current = queue.redraw(first.pk, self.teacher)
+        queue.undo_invalid(original.pk, self.broadcaster)
+        current.refresh_from_db()
+        self.assertEqual(current.status, queue.REPLACED)
+        self.assertEqual(queue.queued_items(self.season).get(), original)
+
+    def test_played_descendant_blocks_undo_invalid(self):
+        grade = self.grades[0]
+        self.seed(grade, grade.classes.first(), 3, tag="chain-played")
+        self.set_target(1)
+        original, = queue.refill(self.season)
+        queue.mark_invalid(original.pk, self.broadcaster)
+        first = queue.queued_items(self.season).get()
+        current = queue.redraw(first.pk, self.teacher)
+        queue.mark_played(current.pk, self.broadcaster)
+        with self.assertRaisesMessage(lifecycle.SongStateError, "补位歌曲已经播放"):
+            queue.undo_invalid(original.pk, self.broadcaster)
+
 
 class WithdrawAndClassChangeTests(QueueTestBase):
     def test_withdraw_replaces_in_place(self):
@@ -274,6 +374,27 @@ class WithdrawAndClassChangeTests(QueueTestBase):
         self.assertEqual(replacement.grade_id, grade.pk)
         item.submission.refresh_from_db()
         self.assertEqual(item.submission.status, SongSubmission.STATUS_APPROVED)
+        self.assertFalse(queue.can_undo(replacement, "redraw"))
+        with self.assertRaises(lifecycle.SongStateError):
+            queue.undo_redraw(replacement.pk, self.teacher)
+
+    def test_profile_and_audit_roll_back_on_queue_failure(self):
+        grade = self.grades[0]
+        old_class, new_class = list(grade.classes.all())
+        submission, = self.seed(grade, old_class, tag="rollback")
+        item, = queue.refill(self.season)
+        student = submission.student
+        with patch.object(queue, "on_student_class_changed", side_effect=RuntimeError("queue")):
+            with self.assertRaisesMessage(RuntimeError, "queue"):
+                services.update_student_profile(
+                    student, real_name="", grade=grade, klass=new_class,
+                    unlock=False, actor=self.teacher,
+                )
+        student.refresh_from_db()
+        item.refresh_from_db()
+        self.assertEqual(student.klass_id, old_class.pk)
+        self.assertEqual(item.klass_id, old_class.pk)
+        self.assertFalse(self.season.audit_logs.filter(action="student_profile").exists())
 
 
 class ExportSnapshotTests(QueueTestBase):

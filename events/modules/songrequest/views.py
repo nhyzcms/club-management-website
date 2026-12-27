@@ -1135,6 +1135,7 @@ class AdminConfigView(APIView):
 
         with transaction.atomic():
             if not is_new:
+                season = SongSeason.objects.select_for_update(no_key=True).get(pk=season.pk)
                 snapshots.snapshot_season(season, request.user)
             # 唯一约束要求：先把别的 active 归档，再把目标设为 active。
             if target_status == SongSeason.STATUS_ACTIVE:
@@ -1204,16 +1205,13 @@ class AdminConfigView(APIView):
                 reassigned_draws += 1
 
             # 新队列模型：停用年级 / 班级后，队列里指向停用对象的条目也要换掉。
-            try:
-                from . import queue as queue_mod
+            from . import queue as queue_mod
 
-                queue_mod.on_structure_changed(
-                    season, actor=request.user,
-                    deactivated_grade_ids=deactivated_grade_ids,
-                    deactivated_class_ids=deactivated_class_ids,
-                )
-            except Exception:  # noqa: BLE001 —— 队列侧兜底不影响配置保存
-                pass
+            queue_mod.on_structure_changed(
+                season, actor=request.user,
+                deactivated_grade_ids=deactivated_grade_ids,
+                deactivated_class_ids=deactivated_class_ids,
+            )
 
             rule_data = data.get("rule") or {}
             if is_new:
@@ -2239,14 +2237,17 @@ class AdminStudentProfileView(APIView):
                 return Response({"detail": "班级不存在或已停用"}, status=400)
         if not data.get("real_name") and grade is None and not data.get("unlock"):
             return Response({"detail": "没有要修改的内容"}, status=400)
-        student = services.update_student_profile(
-            student,
-            real_name=data.get("real_name", ""),
-            grade=grade,
-            klass=klass,
-            unlock=bool(data.get("unlock")),
-            actor=request.user,
-        )
+        try:
+            student = services.update_student_profile(
+                student,
+                real_name=data.get("real_name", ""),
+                grade=grade,
+                klass=klass,
+                unlock=bool(data.get("unlock")),
+                actor=request.user,
+            )
+        except services.SubmissionError as exc:
+            return Response({"detail": str(exc)}, status=400)
         return Response({"student": {
             "id": student.pk,
             "real_name": services.student_real_name(student),

@@ -32,6 +32,7 @@ def _season_state(season: SongSeason) -> dict:
             "start_date": season.start_date.isoformat(),
             "end_date": season.end_date.isoformat(),
             "run_weekdays": list(season.run_weekdays or []),
+            "queue_target_size": season.queue_target_size,
             "status": season.status,
         },
         "grades": [
@@ -120,6 +121,11 @@ def restore_season(snapshot: SongConfigSnapshot, actor) -> SongSeason:
     data = snapshot.payload or {}
     season_data = data.get("season") or {}
     with transaction.atomic():
+        season = SongSeason.objects.select_for_update(no_key=True).get(pk=season.pk)
+        previously_active_grades = set(season.grades.filter(active=True).values_list("pk", flat=True))
+        previously_active_classes = set(
+            SongClass.objects.filter(grade__season=season, active=True).values_list("pk", flat=True)
+        )
         for field in ("name",):
             if season_data.get(field):
                 setattr(season, field, season_data[field])
@@ -129,6 +135,8 @@ def restore_season(snapshot: SongConfigSnapshot, actor) -> SongSeason:
             season.end_date = date.fromisoformat(season_data["end_date"])
         if "run_weekdays" in season_data:
             season.run_weekdays = list(season_data["run_weekdays"] or [])
+        if "queue_target_size" in season_data:
+            season.queue_target_size = season_data["queue_target_size"]
         target_status = season_data.get("status")
         if target_status == SongSeason.STATUS_ACTIVE:
             SongSeason.objects.filter(status=SongSeason.STATUS_ACTIVE).exclude(pk=season.pk).update(
@@ -137,7 +145,7 @@ def restore_season(snapshot: SongConfigSnapshot, actor) -> SongSeason:
         if target_status:
             season.status = target_status
         season.save(update_fields=[
-            "name", "start_date", "end_date", "run_weekdays", "status", "updated_at",
+            "name", "start_date", "end_date", "run_weekdays", "queue_target_size", "status", "updated_at",
         ])
 
         desired_keys = set()
@@ -169,6 +177,18 @@ def restore_season(snapshot: SongConfigSnapshot, actor) -> SongSeason:
                 )
             SongClass.objects.filter(grade=grade).exclude(name__in=desired_classes).update(active=False)
         SongGrade.objects.filter(season=season).exclude(key__in=desired_keys).update(active=False)
+
+        from . import queue
+
+        queue.on_structure_changed(
+            season, actor=actor,
+            deactivated_grade_ids=season.grades.filter(
+                pk__in=previously_active_grades, active=False,
+            ).values_list("pk", flat=True),
+            deactivated_class_ids=SongClass.objects.filter(
+                pk__in=previously_active_classes, active=False,
+            ).values_list("pk", flat=True),
+        )
 
         rule = services.ensure_rule(season)
         rule_data = data.get("rule") or {}
