@@ -86,6 +86,10 @@ class ChallengeTest(TestCase):
         self.assertIn('id="challenge-config"', body)
         self.assertIn('"verify": "/auth/risk-challenge/verify/"', body)
         self.assertIn("开始验证并继续", body)
+        self.assertIn("觉之瞳", body)
+        self.assertIn("古明地 觉", body)
+        self.assertIn('id="satori-line"', body)
+        self.assertIn("先让我读一读你的心声", body)
         self.assertNotIn("challenges.cloudflare.com", body)
 
     def test_verify_sets_pass_cookie_then_has_pass(self):

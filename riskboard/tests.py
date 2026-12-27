@@ -109,6 +109,7 @@ class AdminPageTest(TestCase):
         self.assertEqual(resp.status_code, 200)
         body = resp.content.decode()
         self.assertIn("风控系统", body)
+        self.assertIn("总览与开关", body)
         self.assertIn("档位与当前生效状态", body)
         self.assertIn("评分系统", body)
         self.assertIn("已关闭", body)

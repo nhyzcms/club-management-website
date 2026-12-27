@@ -1,6 +1,55 @@
 import "./gate.css";
 import { formatRemaining } from "./format";
 
+type SatoriPools = Record<string, string[]>;
+
+/** 读取当前页面由模板标签注入的古明地觉台词池。 */
+function satoriPools(): SatoriPools {
+  const line = document.getElementById("satori-line");
+  if (!line) return {};
+  try {
+    const parsed = JSON.parse(line.dataset.satoriPools || "{}") as unknown;
+    if (parsed && typeof parsed === "object") return parsed as SatoriPools;
+  } catch {
+    /* 台词池损坏时退回调用方提供的兜底台词 */
+  }
+  return {};
+}
+
+/** 从某个状态池里随机挑一句，尽量不重复当前这一句。 */
+function pickSatoriLine(state: string, fallback = ""): string {
+  const pools = satoriPools();
+  const pool = Array.isArray(pools[state]) ? pools[state].filter((x) => typeof x === "string") : [];
+  if (!pool.length) return fallback;
+  const line = document.getElementById("satori-line");
+  const current = line?.textContent || "";
+  const choices = pool.length > 1 ? pool.filter((text) => text !== current) : pool;
+  return choices[Math.floor(Math.random() * choices.length)] || fallback;
+}
+
+/** 更新气泡台词，附带一次轻微的淡入。 */
+function applySatoriLine(text: string, ready = false): void {
+  const line = document.getElementById("satori-line");
+  if (!line || !text) return;
+  line.textContent = text;
+  line.classList.toggle("is-ready", ready);
+  line.classList.remove("is-changing");
+  // 强制重排以重启动画
+  void line.offsetWidth;
+  line.classList.add("is-changing");
+}
+
+/** 按状态切到对应台词池（读心、半程、成功、失败……）。 */
+function setSatoriState(state: string, fallback = "", ready = false): void {
+  applySatoriLine(pickSatoriLine(state, fallback), ready);
+}
+
+/** 读心进行中：让气泡声波、立绘与徽记同步「听」。 */
+function setSatoriThinking(on: boolean): void {
+  document.querySelector(".gate-oracle")?.classList.toggle("is-thinking", on);
+  document.body.classList.toggle("is-reading", on);
+}
+
 interface ChallengeConfig {
   salt: string;
   difficulty: number;
@@ -10,14 +59,14 @@ interface ChallengeConfig {
   verify: string;
 }
 
-/** 跟随站点主题偏好（cobalt:theme），系统主题切换时同步。 */
+/** 跟随主题偏好：觉之瞳优先读 satori:theme，再回退站点 cobalt:theme / 系统；系统主题切换时同步。 */
 function initThemeSync(): void {
   const media = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
   if (!media) return;
   const apply = () => {
     let pref = "system";
     try {
-      pref = window.localStorage.getItem("cobalt:theme") || "system";
+      pref = window.localStorage.getItem("satori:theme") || window.localStorage.getItem("cobalt:theme") || "system";
     } catch {
       pref = "system";
     }
@@ -30,7 +79,7 @@ function initThemeSync(): void {
   if (media.addEventListener) media.addEventListener("change", apply);
 }
 
-/** 倒计时：按 data-* 模板更新文案 + 收缩进度条。 */
+/** 倒计时：按 data-* 模板更新文案 + 收缩进度条 + 结束时的觉之瞳台词。 */
 function initCountdowns(): void {
   const nodes = Array.from(document.querySelectorAll<HTMLElement>("[data-countdown-seconds]"));
   const bars = Array.from(document.querySelectorAll<HTMLElement>("[data-countdown-bar]"));
@@ -46,6 +95,20 @@ function initCountdowns(): void {
     return { bar, deadline: now + total * 1000, total };
   });
 
+  // 倒计时未走完之前，先让「刷新重试」按钮保持等待态；归零后再亮起
+  const reloadButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-reload]"));
+  const setReloadWaiting = (waiting: boolean) => {
+    for (const btn of reloadButtons) {
+      btn.disabled = waiting;
+      btn.classList.toggle("is-waiting", waiting);
+      btn.setAttribute("aria-disabled", waiting ? "true" : "false");
+      if (waiting) btn.title = "倒计时结束后可刷新重试";
+      else btn.removeAttribute("title");
+    }
+  };
+  if (entries.length) setReloadWaiting(true);
+
+  let readyNotified = false;
   const render = () => {
     const current = Date.now();
     let pending = false;
@@ -64,8 +127,16 @@ function initCountdowns(): void {
     }
     for (const { bar, deadline, total } of barEntries) {
       const remainMs = Math.max(0, deadline - current);
+      if (remainMs > 0) pending = true;
       const pct = Math.max(0, Math.min(100, (remainMs / (total * 1000)) * 100));
       bar.style.width = `${pct.toFixed(2)}%`;
+    }
+    if (!pending && !readyNotified) {
+      readyNotified = true;
+      setReloadWaiting(false);
+      // 倒计时归零：觉之瞳换一句「门开了」的心声，随机避开当前台词
+      const readyLine = pickSatoriLine("ready");
+      if (readyLine) applySatoriLine(readyLine, true);
     }
     if (pending) window.setTimeout(render, 250);
   };
@@ -122,11 +193,16 @@ function initChallenge(): void {
     const encoder = new TextEncoder();
     const prefix = `${cfg.salt}:`;
     const maxNonce = 100_000_000;
+    let halfNotified = false;
     for (let nonce = 0; nonce < maxNonce; nonce += 1) {
       const digest = await crypto.subtle.digest("SHA-256", encoder.encode(prefix + String(nonce)));
       if (leadingBitsZero(new Uint8Array(digest), cfg.difficulty)) return nonce;
       if ((nonce & 1023) === 1023) {
-        setStatus(`正在计算安全证明… 已尝试 ${(nonce + 1).toLocaleString()} 次`);
+        setStatus(`正在读心… 已尝试 ${(nonce + 1).toLocaleString()} 次`);
+        if (!halfNotified && nonce + 1 >= 4096) {
+          halfNotified = true;
+          setSatoriState("half", "已经读到一半了。你的心声很干净。");
+        }
         await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
       }
     }
@@ -136,19 +212,24 @@ function initChallenge(): void {
   const run = async () => {
     if (!(window.crypto && crypto.subtle && crypto.subtle.digest)) {
       setStatus("当前浏览器不支持安全验证，请更换现代浏览器后重试。");
+      setSatoriState("unsupported", "你的浏览器把心门关得太紧，我读不到呢。换一个现代浏览器试试吧。");
       return;
     }
     if (cfg.expires * 1000 <= Date.now()) {
       setStatus("这次验证已过期，请刷新页面后重试。");
+      setSatoriState("expired", "这份证明放得太久了……刷新一下页面，我重新听。");
       return;
     }
     startBtn.disabled = true;
-    startBtn.textContent = "正在验证…";
+    startBtn.textContent = "正在读心…";
     progressEl?.classList.add("is-indeterminate");
-    setStatus("正在计算安全证明…");
+    setStatus("正在读心并计算证明…");
+    setSatoriThinking(true);
+    setSatoriState("reading", "正在听……你的心跳很平稳，不像在打什么坏主意。");
     try {
       const nonce = await solve();
       setStatus("计算完成，正在确认…");
+      setSatoriState("confirm", "嗯，读到了。让我把结果递上去。");
       const res = await fetch(cfg.verify, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -166,15 +247,19 @@ function initChallenge(): void {
       progressEl?.classList.remove("is-indeterminate");
       if (progressEl) progressEl.setAttribute("aria-valuenow", "100");
       if (barEl) barEl.style.width = "100%";
+      setSatoriThinking(false);
       setStatus("验证通过，正在继续…");
+      setSatoriState("success", "看吧，是正常来访的人类。进去吧。", true);
       if (continueLink) continueLink.classList.remove("gate-hidden");
       window.location.href = cfg.next || "/";
     } catch {
+      setSatoriThinking(false);
       progressEl?.classList.remove("is-indeterminate");
       setProgress(0);
       startBtn.disabled = false;
       startBtn.textContent = "重新验证";
       setStatus("验证未通过，请稍后再试一次。");
+      setSatoriState("failure", "唔……刚才的心声有点乱。再试一次吧。");
     }
   };
 
