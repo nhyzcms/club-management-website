@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q
 from django.http import FileResponse, HttpResponse
 from django.utils import timezone
 from openpyxl import Workbook
@@ -409,13 +409,12 @@ def _grades_payload(season, *, include_inactive: bool = False) -> list[dict]:
     if season is None:
         return []
     grades = season.grades.order_by("sort", "id")
+    classes = SongClass.objects.order_by("sort", "id")
     if not include_inactive:
         grades = grades.filter(active=True, classes__active=True).distinct()
+        classes = classes.filter(active=True)
     rows = []
-    for grade in grades.prefetch_related("classes"):
-        classes = grade.classes.order_by("sort", "id")
-        if not include_inactive:
-            classes = classes.filter(active=True)
+    for grade in grades.prefetch_related(Prefetch("classes", queryset=classes, to_attr="display_classes")):
         rows.append({
             "id": grade.pk,
             "key": grade.key,
@@ -430,7 +429,7 @@ def _grades_payload(season, *, include_inactive: bool = False) -> list[dict]:
                     "sort": klass.sort,
                     "active": klass.active,
                 }
-                for klass in classes
+                for klass in grade.display_classes
             ],
         })
     return rows
