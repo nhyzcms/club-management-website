@@ -90,6 +90,9 @@ class ChallengeTest(TestCase):
         self.assertIn("古明地 觉", body)
         self.assertIn('id="satori-line"', body)
         self.assertIn("先让我读一读你的心声", body)
+        self.assertNotIn("30 分钟", body)
+        self.assertNotIn("难度", body)
+        self.assertNotIn("已尝试", body)
         self.assertNotIn("challenges.cloudflare.com", body)
 
     def test_verify_sets_pass_cookie_then_has_pass(self):
