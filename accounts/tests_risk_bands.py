@@ -1,5 +1,7 @@
 """评分档位处置（2026-12-25 新风控扩展）：throttle 429 / ban r9_score 闸门。"""
+import time
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core.cache import cache
@@ -7,7 +9,7 @@ from django.test import Client, RequestFactory, TestCase, override_settings
 
 from django.utils import timezone
 
-from accounts import risk_score
+from accounts import risk, risk_score
 from accounts.models import RiskBan
 from common.testing import set_policy
 
@@ -105,6 +107,13 @@ class ScoreBanGateTest(TestCase):
         _fill("r3_login_spray", "ua_mismatch")
         self.assertEqual(risk_score.band_of(risk_score.score_of(PREFIX)), "ban")
 
+    def test_real_score_blocks_legacy_and_main(self):
+        response = self.client.get("/legacy-retro/", HTTP_ACCEPT="text/html")
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("legacy-retro.css", response.content.decode())
+        self.assertEqual(self.client.get("/version/").status_code, 403)
+        self.assertEqual(RiskBan.objects.filter(rule="r9_score", prefix=PREFIX).count(), 1)
+
     def test_ban_gate_creates_r9_score_and_blocks(self):
         resp = self.client.get(
             "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
@@ -171,3 +180,118 @@ class RiskGateTemplateTest(TestCase):
         self.assertIn("203.0.113.9/32", body)
         self.assertIn("ban-123", body)
         self.assertIn("r1_scan", body)
+
+
+@override_settings(RISK_BAN_ENABLED=True)
+class LegacyBandTest(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        set_policy(
+            risk_score_enabled=True, risk_throttle_enabled=True,
+            risk_challenge_enabled=True, risk_score_ban_enabled=True, risk_throttle_rpm=1,
+        )
+        self.score = self.enterContext(patch.object(risk_score, "score_of", return_value=80))
+        self.clock = self.enterContext(patch("accounts.risk_score.time", wraps=time))
+        self.clock.time.return_value = 125.0
+        self.client = Client(HTTP_ACCEPT="text/html")
+
+    def assert_private(self, response):
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertGreater(int(response["Retry-After"]), 0)
+        self.assertNotIn("cookie", response.get("Vary", "").lower())
+        self.assertFalse(response.cookies)
+
+    def test_public_read_notice_keeps_headers_for_html_navigation(self):
+        self.score.return_value = 0
+        with patch("common.throttles.PublicReadThrottle.RATE", "1/min"):
+            self.assertEqual(self.client.get("/legacy/").status_code, 200)
+            response = self.client.get("/legacy/")
+        self.assertEqual(response.status_code, 429)
+        self.assert_private(response)
+        self.assertIn("请求太频繁", response.content.decode())
+        self.assertIn("Content-Security-Policy", response)
+
+    def test_window_resets(self):
+        self.assertEqual(self.client.get("/legacy/").status_code, 200)
+        self.assertEqual(self.client.get("/legacy-retro/").status_code, 429)
+        self.clock.time.return_value = 180.0
+        self.assertEqual(self.client.get("/legacy-retro/").status_code, 200)
+
+    @override_settings(RISK_BAN_ENABLED=False)
+    def test_emergency_stop(self):
+        self.score.return_value = 100
+        self.assertEqual(self.client.get("/legacy/").status_code, 200)
+        self.score.assert_not_called()
+
+    def test_shared_budget(self):
+        self.assertEqual(self.client.get("/version/").status_code, 200)
+        for path in ("/legacy/", "/legacy-retro/", "/legacy-new/", "/legacy"):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 429)
+                self.assert_private(response)
+                self.assertIn("User-Agent", response["Vary"])
+                self.assertIn("Content-Security-Policy", response)
+                self.assertEqual(response["Retry-After"], "55")
+
+    def test_compat_challenge_without_session(self):
+        self.score.return_value = 60
+        set_policy(risk_throttle_enabled=False)
+        self.client.force_login(User.objects.create_user(username="legacy-band"))
+        self.assertEqual(self.client.get("/legacy/").status_code, 200)
+        response = self.client.get("/legacy-retro/", HTTP_USER_AGENT="Mozilla/2.0 (compatible; MSIE 3.02; Windows 3.1)")
+        self.assertEqual(response.status_code, 429)
+        self.assert_private(response)
+        html = response.content.decode("gbk")
+        self.assertIn("请求太频繁", html)
+        self.assertIn("legacy-retro.css", html)
+        self.assertNotIn("<script", html.lower())
+
+    def test_images_and_head(self):
+        self.client.get("/legacy/")
+        for base in ("legacy", "legacy-retro"):
+            response = self.client.get(f"/{base}/img/{'a' * 40}.jpg")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response["Content-Type"], "image/jpeg")
+            self.assertEqual(response["X-Legacy-Throttled"], "1")
+            self.assert_private(response)
+        response = self.client.head("/legacy/")
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.content, b"")
+        self.assert_private(response)
+
+    def test_score_ban_and_existing_ban(self):
+        self.score.return_value = 100
+        for path in ("/legacy-retro/", "/legacy/"):
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 403)
+            self.assert_private(response)
+            self.assertIn("访问被临时限制", response.content.decode())
+        self.assertEqual(RiskBan.objects.filter(rule="r9_score", prefix=PREFIX).count(), 1)
+
+    def test_lift_after_score_clears(self):
+        self.score.return_value = 100
+        self.assertEqual(self.client.get("/legacy/").status_code, 403)
+        self.score.return_value = 0
+        self.assertEqual(self.client.get("/legacy-retro/").status_code, 403)
+        self.assertEqual(risk.lift(PREFIX), 1)
+        self.assertEqual(self.client.get("/legacy-retro/").status_code, 200)
+
+    def test_switches(self):
+        for score, switch in ((0, None), (40, None), (60, "risk_challenge_enabled"),
+                              (80, "risk_throttle_enabled"), (100, "risk_score_ban_enabled")):
+            with self.subTest(score=score):
+                self.score.return_value = score
+                if switch:
+                    set_policy(**{switch: False})
+                for _ in range(2):
+                    self.assertEqual(self.client.get("/legacy/").status_code, 200)
+                if switch:
+                    set_policy(**{switch: True})
+        self.assertFalse(RiskBan.objects.exists())
+
+    def test_disabled_skips_score_lookup(self):
+        set_policy(risk_score_enabled=False)
+        self.assertEqual(self.client.get("/legacy/").status_code, 200)
+        self.score.assert_not_called()
