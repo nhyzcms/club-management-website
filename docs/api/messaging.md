@@ -4,7 +4,7 @@
 
 > 全局约定（认证 / 错误 / 分页 / CSRF）见 [API 总览](README.md)。相关设计记录：[ADR-0005 访问控制原则](../adr/0005-access-control-principle.md)、[ADR-0010 运行时站点策略](../adr/0010-runtime-site-policy.md)、[ADR-0015 Channels 无 Redis：WebSocket 只推送](../adr/0015-channels-without-redis.md)、[ADR-0016 评论区与私信会话分离](../adr/0016-comment-thread-vs-dm.md)、[ADR-0017 统一审核系统](../adr/0017-unified-moderation-system.md)
 
-挂载前缀 `/messaging/`，路由由 DRF `DefaultRouter` 生成：`/messaging/threads/`、`/messaging/comments/`、`/messaging/conversations/`、`/messaging/notifications/`、`/messaging/mutes/`、`/messaging/banners/`。写入规则（认证门禁、全站禁言、评论区状态、嵌套上限、3 分钟撤回、墓碑删除）集中在 `messaging/services.py`；HTTP 是事实源，WebSocket 只是推送适配器。举报案的默认处置（评论墓碑删除 / 全站禁言）由 reviews 的特权服务调用，不经本模块端点。
+挂载前缀 `/messaging/`，路由由 DRF `DefaultRouter` 生成：`/messaging/threads/`、`/messaging/comments/`、`/messaging/conversations/`、`/messaging/notifications/`、`/messaging/mutes/`、`/messaging/banners/`。写入规则（认证门禁、全站禁言、评论区状态、嵌套上限、3 分钟撤回、墓碑删除）集中在 `messaging/services.py`；HTTP 是事实源，WebSocket 只是推送适配器。举报案模块已于 2026-12-25 移除（`handle_report` 权限与成立处置链一并删除）；全站禁言仍走 `reviews/discipline.py` 服务层与 `/messaging/mutes/lift/` 等本模块端点。
 
 **通用规则速查**
 

@@ -22,7 +22,7 @@
 - **发文件方式**：`ATTACHMENT_X_ACCEL=1`（生产）时 Django 只回 `X-Accel-Redirect`，字节与 Range 都由 nginx 的 internal location 处理；`0`（开发环境无 nginx）退回 `FileResponse`。附件响应固定 `Cache-Control: private, no-store`（撤权即失效）与 `Referrer-Policy: no-referrer`。
 
 - **反馈 carve-out**（[ADR-0004](../adr/0004-feedback-media-tus-resumable-upload.md)）：**上传**仅**署名创建者**且反馈仍 `pending`（持 `read_feedback` 的社长被排除）；**删除**在 `pending` 时沿用通用规则——故社长对反馈附件「能删不能传」。**审结（`closed`）后证据附件仅 `reviews.read_feedback` 持有者可删**（上传者本人也不行，`403 反馈已了结，证据附件仅处理人可删除`），防止审计链断裂；审结同时锁死上传。
-- **回收**：父级删除 → 外键 `CASCADE` 逐行删附件 → `post_delete` 信号同步删磁盘文件（无需定时任务）；删除附件行同路径。举报案不挂附件。
+- **回收**：父级删除 → 外键 `CASCADE` 逐行删附件 → `post_delete` 信号同步删磁盘文件（无需定时任务）；删除附件行同路径。
 - **上传分档**（站点策略，见[公共 API](common.md)）：≤`sync_upload_max_bytes`（默认 50MB）任意类型走同步；>50MB 必须图片 / 视频且 ≤`tus_media_max_bytes`（默认 500MB）走 tus。反馈附件配额：每条 ≤9 个、总量 ≤2GB（两条通路共用校验）。
 - **认证口径**：两套端点均为 `IsAuthenticated`（登录；DRF 会话认证下未登录返回 403 `{"detail": …}`，与全局约定一致）。
 - **禁用扩展名**：命中 `common/uploads.RESTRICTED_EXTENSIONS` 一律拒——HTML / SVG / XML / JS / CSS、服务端脚本（php / asp / jsp）、本地可执行（exe / bat / sh / py / dll…）。**同步与 tus 两条通路共用**，且 `upload_to` 落盘前还有兜底（未知扩展名退回 `.bin`）。图片按 Pillow 真实解码判定格式、PDF 按 `%PDF-` 魔数；客户端 `content_type` 不作为判据。

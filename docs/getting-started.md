@@ -20,7 +20,7 @@
 | 前端路由 | hash 路由（应用内 URL 形如 `/#/route`） | `frontend/src/App.tsx` |
 | 生产运行 | Nginx + Docker 容器 `club-app`（容器内 Gunicorn `UvicornWorker`，worker 数由 `GUNICORN_WORKERS` 控制，默认 1；未配 `REDIS_URL` 时不得 >1） | `Dockerfile` / `scripts/entrypoint.sh` / `start.sh` |
 
-后端运行时依赖（`pyproject.toml`）：`django`、`djangorestframework`、`django-cors-headers`、`django-filter`、`channels[daphne]`、`drf-tus`、`bleach`、`pillow`、`python-dotenv`、`gunicorn`、`uvicorn[standard]`。
+后端运行时依赖（`pyproject.toml`）：`django`、`djangorestframework`、`django-cors-headers`、`django-filter`、`channels[daphne]`、`drf-tus`、`bleach`、`pillow`、`python-dotenv`、`gunicorn`、`uvicorn[standard]`。另有**可选** Rust 原生扩展 `native/club_native`（PyO3，源码在仓库内、不进 `pyproject.toml` / `uv.lock`）：加速 legacy 转码与全景切片，未编译或异常时自动回退 Pillow。
 前端运行时依赖（`frontend/package.json`）：`react` 19、`react-router-dom` 7、Tiptap 3、SurveyJS 3（`survey-core` / `survey-react-ui` / `survey-creator-*` / `survey-analytics`）、`chart.js`、`frappe-gantt`、`docx-preview`、`mammoth`、`lowlight`、`tus-js-client`、`l2d`。
 
 ## 前置要求
@@ -31,6 +31,7 @@
 | uv | 0.11 及以上 | 后端唯一的依赖管理工具；仓库内没有 `uv.toml`，索引配置随环境 |
 | Node.js | 22（CI 固定值） | `.github/workflows/ci.yml` 用 `actions/setup-node` 固定 `node-version: "22"`；`frontend/package.json` 未声明 `engines`，本地比 22 略新/略旧通常也可用 |
 | npm | 随 Node 附带 | 前端依赖用 `npm ci` 按 lockfile 安装 |
+| Rust（可选） | 1.100.1（CI 固定） | 仅本地编译原生图像扩展 `native/club_native` 时需要（Rust ≥ 1.88）；不编译照样能跑（自动回退 Pillow）。见 `native/club_native/README.md` |
 
 需要准备 `.env`：`cp .env.example .env`，把 `DJANGO_DEBUG` 改成 `1`（默认是生产安全的 `0`）。`SECRET_KEY` 留空时测试 / 本地调试可用公开占位；生产（`DJANGO_DEBUG=0`）必须显式填写，否则拒绝启动。邮件默认走 console 后端。生产必填项见 [配置参考](configuration.md)。
 
@@ -140,7 +141,7 @@ CI 配置见 `.github/workflows/`：`ci.yml`（测试）、`image.yml`（镜像�
 |---|---|---|
 | `source-guard` | 目标为 `main` 的 PR | 只放行 `release/*` / `hotfix/*` 来源；其余分支直接 fail（功能改动先合 `develop`） |
 | `docs-guard` | push 到 `main` / 目标为 `main` 的 PR | 断言 `main` 不含 `docs/`——文档在独立的 `documentation` 分支维护 |
-| `backend` | push main / develop、任意 PR | `astral-sh/setup-uv`（python 3.14）→ `uv sync --frozen` → `uv run python manage.py test` |
+| `backend` | push main / develop、任意 PR | `astral-sh/setup-uv`（python 3.14）→ `uv sync --frozen` → rustup 1.100.1 编译 `native/club_native` 并把 `club_native.abi3.so` 放进 venv → `uv run python manage.py test`（`REQUIRE_NATIVE_IMAGE=1`，强制测真实原生路径） |
 | `frontend` | 同上 | Node 22 → `npm ci && npm run build`（工作目录 `frontend`）→ 断言 `frontend/dist/surveyjs/survey.core.min.js` 存在 → 上传 `frontend-dist` artifact（保留 1 天） |
 | `frontend-test` | 同上 | Node 22 → `npm ci` → `npm test`（Vitest 单元 / 组件测试，工作目录 `frontend`） |
 | `e2e` | 见下 | 复用 `frontend-dist` artifact + `uv sync` → 安装 chromium / firefox / webkit → 按 `--project` 逐个 `npx playwright test --project=<name>`（每个内核独立起库与服务、互不污染；三内核约 12–15 分钟）；上传 `playwright-report`（含 trace 回放，保留 7 天） |
@@ -192,17 +193,19 @@ cd frontend && npx playwright test                        # e2e job（需已装�
 club-management-website/
 ├── config/            # Django 项目配置：settings.py / urls.py / asgi.py / wsgi.py
 ├── accounts/          # 账号、登录、邮箱认证、身份审核、会话、能力投影
-├── about/             # 关于页内容
+├── about/             # 关于页内容 + 校园全景图（panorama 已并入）
 ├── activities/        # 活动（众议 / 征集 / 展示 / 调研）与问卷
 ├── events/            # 活动壳 + 形态模块（明信片互寄）
 ├── attachments/       # 统一附件与 tus 可续传上传
 ├── common/            # 站点策略、富文本清洗、公开策略视图
 ├── exam_board/        # 考试看板（批次课表 + 题目误刊广播）
 ├── legacy/            # 旧浏览器只读版（服务端直出 HTML，`/legacy/` 与复古前端 `/legacy-retro/`，不依赖前端产物）
+├── native/club_native/# Rust 原生图像扩展（PyO3 abi3：legacy baseline JPEG / 全景 progressive JPEG）
 ├── messaging/         # 评论区 / 私信 / 通知 / 横幅公告
 ├── news/              # 新闻
 ├── recruitment/       # 招聘（自我介绍问卷）
-├── reviews/           # 发布审核 / 意见反馈 / 举报案
+├── reviews/           # 发布审核 / 意见反馈
+├── riskboard/         # 风控系统后台（总览 + RiskPolicy 开关 + 评分状态页）
 ├── tasks/             # 任务与标签
 ├── tutorials/         # 教程
 ├── frontend/          # React SPA：src/ 源码、scripts/ 构建钩子、e2e/ 浏览器 E2E、dist/ 产物（gitignore）
@@ -230,7 +233,7 @@ club-management-website/
 | 新增 Django app | `uv run python manage.py startapp <name>` → 注册进 `config/settings.py` 的 `INSTALLED_APPS` → 在 `config/urls.py` 挂载前缀（放在 SPA 入口之前）；站内一级页面前缀另需加入 `SPA_PATH_PREFIXES` 白名单（干净链接 302 到 `/#/…`） |
 | 新增前端可访问的 API 前缀 | 在 `config/urls.py` 挂载（SPA 入口之前），并在 `frontend/webpack.config.js` 的 `devServer.proxy` 登记（漏后者，开发态请求会被 dev server 吞掉；生产不再有 catch-all，不会被 SPA 截走） |
 | 新增前端页面 | 在 `frontend/src/App.tsx` 声明路由并 `React.lazy` 懒加载；需登录的包 `ProtectedRoute`；随后 `npm run build` 验证 |
-| 新增后端配置项 | 密钥 / 基础设施 → `.env` + `.env.example` + `config/settings.py`；运营旋钮 → `common/models.py` 的对应领域策略表（`AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy`）+ 迁移 + `common/policy.py` 快照 + 该表 admin |
+| 新增后端配置项 | 密钥 / 基础设施 → `.env` + `.env.example` + `config/settings.py`；运营旋钮 → 对应领域策略表（`common/models.py` 的 `AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy`，或风控开关 `riskboard/models.py: RiskPolicy`）+ 迁移 + `common/policy.py` 快照 + 该表 admin |
 | 改模型字段 | `uv run python manage.py makemigrations <app>` → `uv run python manage.py migrate` |
 | 改接口 | 保持 DRF API 与前端能力一致：后端改字段名时同步 `frontend/src/api/` 与 `frontend/src/types/` |
 

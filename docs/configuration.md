@@ -6,7 +6,7 @@
 |---|---|---|---|
 | 进程环境变量 | `.env`（模板 `.env.example`，`.env` 已 gitignore） | 进程启动时读取，**改完必须重启** | 密钥、SMTP 授权码、Turnstile secret、域名、部署窗口与镜像保留策略 |
 | Django settings | `config/settings.py` | 代码内，含从环境变量派生的默认值 | 数据库、静态文件、CORS/CSRF、中间件、DRF 全局配置 |
-| 运行时站点策略 | 四张单例领域表 `AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy`（Django admin 编辑），经 `GET /site-policy/` 下发 | 存 DB，改完即时生效（`save()` 失效缓存） | 限流额度、上传上限、评论/私信开关、内容审核 |
+| 运行时站点策略 | 五张单例领域表 `AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy` / `RiskPolicy`（Django admin 编辑；`RiskPolicy` 在「风控系统」分栏），经 `GET /site-policy/` 下发 | 存 DB，改完即时生效（`save()` 失效缓存） | 限流额度、上传上限、评论/私信开关、内容审核、风控评分与人机校验 |
 
 第三层**不**是环境变量：运营旋钮走 DB，密钥与基础设施走 `.env`（设计记录 `docs/adr/0010-runtime-site-policy.md`）。下文按层展开。
 
@@ -54,7 +54,7 @@
 | `DJANGO_DB_FILE` | `config/settings.py` | 数据库文件路径覆盖；E2E 经 `scripts/e2e-server.sh` 置为独立库 `run/e2e.sqlite3`（每次重建），缺省 `db.sqlite3` |
 | `SERVICE_NAME` | `scripts/install.sh` | 裸机安装的服务名 / systemd unit 名，默认 `club`；容器部署不需要 |
 | `LOGIN_CHALLENGE` | `config/settings.py` | 陌生设备二次验证开关；`=0` 关闭挑战（设备与登录事件照常记录，应急回滚用）。默认开启；`manage.py test` 下自动关闭 |
-| `IP2REGION_DB` | `config/settings.py` | 离线 IP 库路径；默认 `<项目>/data/ip2region_v4.xdb`。文件缺失 / 损坏 / 依赖缺失时静默降级为只记 IP |
+| `IP2REGION_DB` | `config/settings.py` | 离线 IP 库路径；默认 `<项目>/data/ip2region_v4.xdb`。文件缺失 / 损坏 / 依赖缺失时静默降级为只记 IP。2026-12-27 起登录定位**优先走 ipchaxun**（仅在后台「风控系统」配置了 API Key 时生效），失败 / 未配 Key 时回退本库 |
 | `AMAP_KEY` | `frontend/webpack.config.js`（**构建期**） | 高德地图 JS API key；`AMAP_KEY=… npm run build` 经 `DefinePlugin` 注入。未设置时登录记录页降级为城市文字 |
 | `SITE_ENV` | `config/settings.py` | 环境标识，`production`（缺省）/ `test`；`test` 时前端顶部显示 **TEST 横幅**，并经 `GET /version/` 的 `environment` 字段下发，同时把 CSRF / session / device_token 三个 Cookie 名加上 `test_` 前缀（与同主机名下的生产隔离，issue #415）。不要写进构建期常量——生产与 test 跑同一镜像 |
 | `TEST_BASIC_AUTH_USER` / `TEST_BASIC_AUTH_PASSWORD` | `common/middleware.py: BasicAuthGateMiddleware` | test 环境整站 HTTP Basic 凭据；**两项都配置才启用**，生产不配即 no-op（只配一半也按未启用）。`/healthz/` 豁免。凭据只放服务器 `/opt/club-test/.env` |
@@ -63,6 +63,7 @@
 | `SONGREQUEST_METADATA_FETCH` | `config/settings.py` | 跑操点歌投稿时是否抓平台元数据做交叉校验；默认 `1`（测试环境默认 `0`）。置 `0` 紧急关闭：投稿只按学生填写的信息校验，不拦投稿 |
 | `LEGACY_HTTP_PRODUCTION_URL` | `config/settings.py` | 旧浏览器只读版的**明文**生产入口，默认 `http://8.153.145.175/legacy/`；只在 `request.is_secure()` 为 False 时使用（HTTPS 页面继续用固定 HTTPS 地址） |
 | `LEGACY_HTTP_TEST_URL` | `config/settings.py` | 旧浏览器只读版的**明文**测试入口（52604），默认 `http://8.153.145.175:52604/legacy/`；只在 `request.is_secure()` 为 False 时替代 HTTPS 测试入口（HTTPS 页继续给 52603 的 `/legacy/`） |
+| `NATIVE_IMAGE_ENABLED` | `common/native_image.py` | 原生图像内核（Rust PyO3 扩展 `club_native`）开关：默认开启；设 `0` / `false` / `off` / `no` 立即回退纯 Pillow 路径。无扩展（未编译 / 加载失败）时也自动回退，无需配置 |
 
 ## 二、Django settings（`config/settings.py`）
 
@@ -94,8 +95,8 @@
 ```text
 daphne, django.contrib.{admin,auth,contenttypes,sessions,messages,staticfiles},
 corsheaders, rest_framework, django_filters, channels,
-common, accounts, about, tasks, messaging, activities, exam_board,
-news, reviews, tutorials, recruitment, attachments, rest_framework_tus
+common, accounts, about, announcements, tasks, messaging, activities, events, exam_board,
+news, reviews, tutorials, recruitment, attachments, legacy, riskboard, rest_framework_tus
 ```
 
 `MIDDLEWARE`（自上而下，顺序有意义）：
@@ -118,7 +119,7 @@ news, reviews, tutorials, recruitment, attachments, rest_framework_tus
 | `django.contrib.messages.middleware.MessageMiddleware` | |
 | `django.middleware.clickjacking.XFrameOptionsMiddleware` | |
 | `accounts.middleware.DeviceTokenMiddleware` | 统一设备令牌（`device_token`，ADR-0047）：请求阶段挂 `request.device_token`、响应阶段种 HttpOnly Cookie；须早于 `MultiDeviceSessionMiddleware`（后者读它） |
-| `accounts.middleware.RiskGuardMiddleware` | 风控封禁（ADR-0053）：在设备令牌之后、多端会话之前；按 R1/R2/R3/R6 命中即封，`/auth/` `/admin/` `/static/` `/media/` `/legacy/` 豁免，登录用户不计分 |
+| `accounts.middleware.RiskGuardMiddleware` | 风控封禁（ADR-0053）：在设备令牌之后、多端会话之前；按 R1/R2/R3/R6 命中即封，`/auth/` `/admin/` `/static/` `/media/` 豁免（`/legacy/` 不再豁免，2026-12-21 起照常计分 / 封禁），登录用户不计分（legacy 路径按匿名口径计分、不读 session）。2026-12-25 起同一点位还承载风控评分层的分档处置（challenge → PoW 挑战页 / throttle → 429 + Retry-After / ban → `r9_score` 封禁台账），各档由后台「风控系统」开关控制、默认全关 |
 | `accounts.middleware.MultiDeviceSessionMiddleware` | 多端登录（最多 3 台设备，ADR-0028）；内容协商：浏览器导航给 HTML 下线页，SPA/API 给 JSON 契约 |
 | `accounts.middleware.LoginThrottleMiddleware` | 登录失败限流（额度来自站点策略） |
 | `accounts.middleware.ApiLoginRedirectMiddleware` | 只把「Location 指向 `LOGIN_URL`」的 302 改写为 401 JSON `{"error":"未登录。","login_required":true}`；其余重定向保持原样（issue #416） |
@@ -192,9 +193,9 @@ news, reviews, tutorials, recruitment, attachments, rest_framework_tus
 | `PASSWORD_HASHERS` | `["django.contrib.auth.hashers.MD5PasswordHasher"]` | 默认 PBKDF2 约 374ms/次；测试库每次清空、绝不进生产 |
 | `EMAIL_BACKEND` | `django.core.mail.backends.locmem.EmailBackend` | 注册 / 认证 / 重置路径发信不触网、不阻塞，可断言 `mail.outbox`（防御性：本地 `.env` 若配了 SMTP 也会被切回内存后端） |
 
-## 三、运行时站点策略（四张领域表）
+## 三、运行时站点策略（五张领域表）
 
-B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy`（认证策略）/ `RateLimitPolicy`（频控策略）/ `UploadPolicy`（上传策略）/ `ContentPolicy`（内容策略），各自在 Django admin 有独立页面（[ADR-0046](adr/0046-site-settings-split.md)）；任一表 `save()` 都会失效缓存键 `common.site_policy`。`UpdaterPolicy` 已于 2026-11-21 随更新器删除（迁移 `common/0023`）。调用方一律经 `common/policy.py::get_policy()` 读同一个快照（字段语义不变），**不查模型**；无行 / DB 不可用时回退代码内默认值。**快照缓存无 TTL**：`get_policy()` 检测到缓存里的字段集与当前 `SitePolicy` 不一致（发版增删字段后）会自动重建，不需要手工清 Redis（2026-12-06 起；此前旧快照会让读新字段的调用方 `AttributeError`）。`GET /site-policy/` 只下发**显式 allowlist 的公开子集** + Turnstile 公开字段（审计 #274：不再是 `asdict` 全量导出，运维参数与各条限流阈值不匿名公开）。
+B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy`（认证策略）/ `RateLimitPolicy`（频控策略）/ `UploadPolicy`（上传策略）/ `ContentPolicy`（内容策略），各自在 Django admin 有独立页面（[ADR-0046](adr/0046-site-settings-split.md)）；2026-12-25 起在 `riskboard` 另有第五张 `RiskPolicy`（后台「风控系统」，含评分与人机校验开关，读路径同走 `get_policy()`）；任一表 `save()` 都会失效缓存键 `common.site_policy`。`UpdaterPolicy` 已于 2026-11-21 随更新器删除（迁移 `common/0023`）。调用方一律经 `common/policy.py::get_policy()` 读同一个快照（字段语义不变），**不查模型**；无行 / DB 不可用时回退代码内默认值。**快照缓存无 TTL**：`get_policy()` 检测到缓存里的字段集与当前 `SitePolicy` 不一致（发版增删字段后）会自动重建，不需要手工清 Redis（2026-12-06 起；此前旧快照会让读新字段的调用方 `AttributeError`）。`GET /site-policy/` 只下发**显式 allowlist 的公开子集** + Turnstile 公开字段（审计 #274：不再是 `asdict` 全量导出，运维参数与各条限流阈值不匿名公开）。
 
 | 字段 | 默认值 | 作用 |
 |---|---|---|
@@ -209,7 +210,7 @@ B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy
 | `login_per_ip_per_hour` | `30` | 每 IP 每小时登录**失败**次数（门户与 admin 共用，只计失败） |
 | `login_per_username_per_hour` | `10` | 每用户名 / 邮箱每小时登录失败次数 |
 | `feedback_anon_per_ip_per_day` | `10` | 每 IP 每日匿名反馈次数 |
-| `reports_per_user_per_day` | `10` | 每用户每日举报次数 |
+| `reports_per_user_per_day` | `10` | ~~已废弃~~：2026-12-25 举报模块移除后无消费方（字段暂留 `RateLimitPolicy` 表中，后台仍可见） |
 | `public_vote_per_ip_per_hour` | `120` | 公开受众投票：每 IP 每活动每小时游客票上限（只计未登录请求；NAT 出口共用 IP 时调高） |
 | `authcode_redeem_per_user_per_hour` | `10` | 每账号每小时认证码兑换**失败**次数（只计失败） |
 | `member_claim_enabled` | `True` | 开放社员身份自助认领；关闭后认领接口 403、注册后认领阶段不展示（已绑定不受影响） |
@@ -228,13 +229,23 @@ B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy
 | `device_ip_hop_per_day` | `15` | 风控：同令牌每天 IP 跳变数超过该值即标 `ip_hop` |
 | `device_risk_enforce_enabled` | ~~已删除~~ | 2026-12-04 取消影子期后删除；风控总开关改为环境变量 `RISK_BAN`（设备风险标记仍记录，仅不再是独立拦截开关） |
 | `risk_ban_r2_enabled` | `True` | R2（404 洪水）单独开关；四条规则里只有它可单独关（也最容易误伤真人），关掉后只留 R1/R3/R6 |
+| `crawler_exempt_enabled` | `False` | 已验证搜索引擎爬虫（FCrDNS）的有限豁免开关；默认关 = 只记「已验证爬虫」计数观察（`accounts/crawler.py`） |
+| `risk_score_enabled` | `False` | 风控评分系统总开关（`RiskPolicy`）：开启后按 IP 前缀 1 小时窗口累加信号分并记分数直方图；默认关 = 影子观察（不计分） |
+| `risk_challenge_enabled` | `False` | 评分到 challenge 档（60–79）时对浏览器导航返回自研 PoW 挑战页；需先开评分总开关 |
+| `risk_throttle_enabled` | `False` | 评分到 throttle 档（80–99）时返回 429 + Retry-After（豁免 `/auth/` `/admin/` `/static/` `/media/` 与登录用户）；需先开评分总开关 |
+| `risk_score_ban_enabled` | `False` | 评分到 ban 档（≥100）时落 `RiskBan`（规则 `r9_score`，阶梯 1h → 6h → 1d）并返回 403（仅匿名）；需先开评分总开关 |
+| `challenge_mode` | `"turnstile"` | 8 个人机校验入口的模式：`turnstile`（Cloudflare，默认）/ `pow`（自研 PoW）/ `off`（关闭） |
+| `challenge_difficulty` | `16` | PoW 难度（bit，8–24）：浏览器找 nonce 使 `sha256(salt:nonce)` 前 N bit 为 0；仅 `pow` 模式使用 |
+| `observe_intel_enabled` | `False` | 观察档（30–59 分）IP 情报查询开关：命中时异步向 ipchaxun.com.cn 查一次（归属地 / ASN / 代理分 / hosting / 威胁情报），缓存 24h，在后台「评分状态」页展示；**只读观察，不改分档、不拦截**，失败 fail-open |
+| `ipchaxun_api_key` | `""` | ipchaxun Open API Key（`ipk_live_…`）；留空走免 Key 公开接口（匿名限流 60 次/分）。**不公开**（不在 `/site-policy/` 的 allowlist 里）；配了 Key 时安全中心设备 IP 定位也改用它（失败回退 ip2region） |
+| `observe_intel_daily_limit` | `200` | 观察情报每日查询上限（1–5000，按自然日计；与设备定位共用同一天的预算计数） |
 | `sync_upload_max_bytes` | `52428800`（50MB） | 同步上传单文件上限 |
 | `tus_media_max_bytes` | `524288000`（500MB） | tus 图 / 视频上限 |
 | `survey_upload_daily_bytes` | `209715200`（200MB） | 问卷文件题上传的全局每日字节配额（24h 内台账求和；防匿名端点写满磁盘） |
 | `comments_enabled` / `comment_max_depth` | `True` / `8` | 评论区开关与最大嵌套深度（1 = 仅根评论） |
 | `dms_enabled` | `True` | 私信开关 |
 
-字段归属：认证开关 / 有效期 / 注册宽限 / 自助注册与认领 → `AuthPolicy`；各类额度 → `RateLimitPolicy`；上传上限 → `UploadPolicy`；内容审核 / 评论 / 私信 → `ContentPolicy`。部署窗口与保留份数不在策略表里，读 `.env` 的 `CLUB_DEPLOY_*`。
+字段归属：认证开关 / 有效期 / 注册宽限 / 自助注册与认领 → `AuthPolicy`；各类额度 → `RateLimitPolicy`；上传上限 → `UploadPolicy`；内容审核 / 评论 / 私信 → `ContentPolicy`；风控评分与人机校验开关 → `RiskPolicy`（`riskboard`，后台「风控系统」）。部署窗口与保留份数不在策略表里，读 `.env` 的 `CLUB_DEPLOY_*`。
 
 
 ## 四、前端构建配置

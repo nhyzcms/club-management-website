@@ -34,12 +34,11 @@
 | `common.manage_tags` | 管理标签（新闻与任务共用） |
 | `tutorials.manage_tutorials` | 可管理教程 |
 | `about.manage_aboutpage` | 可编辑关于页 |
-| `panorama.manage_panoramas` | 可管理校园全景图 |
+| `about.manage_panoramas` | 可管理校园全景图（2026-12-25 随 panorama app 并入 about） |
 | `exam_board.manage_exams` | 可管理考试看板 |
 | `reviews.moderate` | 可审核内容（发布审核） |
 | `reviews.force_publish` | 可免审发布 |
 | `reviews.read_feedback` | 可查看并了结意见反馈 |
-| `reviews.handle_report` | 可处理举报案 |
 | `accounts.can_review_identity` | 可审核身份认证 |
 | `accounts.manage_validity` | 可管理账号 / 认证有效期（对下位用户延 / 缩） |
 | `accounts.manage_identity` | 可更正用户身份（仅下位账号；原因必填并通知本人；超管不受层级限制） |
@@ -79,10 +78,9 @@
 | `can_change_activity` | `activities.manage_activity` |
 | `can_review_collections` | `activities.review_collection` |
 | `can_edit_about` | `about.manage_aboutpage` |
-| `can_manage_panoramas` | `panorama.manage_panoramas` |
+| `can_manage_panoramas` | `about.manage_panoramas` |
 | `can_manage_exam` | `exam_board.manage_exams` |
 | `can_view_feedback` | `reviews.read_feedback` |
-| `can_handle_reports` | `reviews.handle_report` |
 | `can_review_content` | `reviews.moderate` |
 | `can_force_publish` | `reviews.force_publish` |
 | `can_review_identity` | `accounts.can_review_identity` |

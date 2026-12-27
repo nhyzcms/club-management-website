@@ -61,7 +61,7 @@
 - [身份认证](guides/certification.md) —— 认证通道与流程
 - [安全验证](guides/security-verification.md) —— 敏感操作的本人确认（Step-up）
 - [账号与安全](guides/account-security.md) —— 登录方式、设备与陌生设备验证、滚动密钥、登录记录
-- [审核系统](guides/moderation.md) —— 六张桌与处理流程
+- [审核系统](guides/moderation.md) —— 五张桌与处理流程
 - [问卷系统](guides/surveys.md) —— SurveyJS 问卷与作答规则
 - [明信片互寄](guides/postcard.md) —— 登记 / 登记码 / AI 审核 / 复核 / 签收 / 多届
 - [跑操点歌](guides/song-request.md) —— 学生投稿 / AI 初审 / 教师审核 / 班级轮换 / 广播台

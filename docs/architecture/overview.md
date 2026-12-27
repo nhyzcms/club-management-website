@@ -15,6 +15,7 @@
 | 前端 | React 19 · TypeScript · Webpack 5；产物 `frontend/dist/` 由 Django 托管 |
 | 部署 | Nginx（一层反向代理）· Docker 容器（Gunicorn ASGI）· `club-deploy.timer` |
 | 外部集成 | SurveyJS（问卷）· Cloudflare Turnstile（人机验证）· Tiptap（富文本）等 |
+| 图像处理 | Pillow + Rust/PyO3 原生扩展 `native/club_native`（legacy 转码与全景切片加速；默认启用，缺失 / 异常自动回退 Pillow） |
 
 ## 请求生命周期
 
@@ -35,7 +36,7 @@
 5. Django 标准件：安全 → 会话 → CORS → Locale → Common → CSRF → 认证 → Messages → X-Frame-Options
 6. `PasswordChangeRequiredMiddleware` —— 管理员重置密码后的强制改密闸门（只放行改密 / 自身状态 / 登出 / 静态资源）
 7. `DeviceTokenMiddleware` —— 统一设备令牌：请求阶段挂 `request.device_token`，响应阶段种 HttpOnly Cookie（[ADR-0047](../adr/0047-unified-device-token.md)）
-8. `RiskGuardMiddleware` —— 风控封禁（R1 扫描路径 / R2 404 洪水 / R3 登录撞库 / R6 设备令牌 UA 不符）；须在设备令牌之后、多端会话之前
+8. `RiskGuardMiddleware` —— 风控封禁（R1 扫描路径 / R2 404 洪水 / R3 登录撞库 / R6 设备令牌 UA 不符 / R9 评分超阈值）+ 新风控评分层的分档处置（challenge → PoW 挑战页 / throttle → 429 / ban → `r9_score` 封禁；各档默认关、后台「风控系统」开关）；须在设备令牌之后、多端会话之前
 9. `MultiDeviceSessionMiddleware` —— 多端登录：最多 3 台设备同时在线，第 4 台顶掉最久未活动的那台（[ADR-0028](../adr/0028-multi-device-login.md)）
 10. `LoginThrottleMiddleware` —— 登录保护与节流
 11. `ApiLoginRedirectMiddleware` —— 未登录 XHR 的 302 改写为 401 JSON（[issue #416](https://github.com/nhyzcms/club-management-website/issues/416)）
@@ -67,21 +68,21 @@
 | App | 职责 | 关键概念 | 参考 |
 |---|---|---|---|
 | `accounts` | 账号、登录 / 会话、身份认证、社员身份编号、安全验证、账号安全中心、资料与头像 | 多端登录（3 台）、登录保护、陌生设备挑战、滚动密钥、登录事件、能力投影 `can_*` | [API](../api/accounts.md) · [访问控制](../guides/access-control.md) · [账号与安全](../guides/account-security.md) |
-| `common` | 站点策略、版本信息、跨模块公共模型 | 四张领域策略表（认证 / 频控 / 上传 / 内容）、`/version/`、`/changelog/` 与 `/changelog/history/`；`Tag`（表名沿用 `tasks_tag`）；`ContentTarget` 内容锚点（评论 / 审核 / 举报 / 附件的宿主定位） | [API](../api/common.md) |
+| `common` | 站点策略、版本信息、跨模块公共模型 | 四张领域策略表（认证 / 频控 / 上传 / 内容；第五张 `RiskPolicy` 在 `riskboard`）、`/version/`、`/changelog/` 与 `/changelog/history/`；`Tag`（表名沿用 `tasks_tag`）；`ContentTarget` 内容锚点（评论 / 审核 / 附件的宿主定位）；`common/native_image.py` 原生图像封装 | [API](../api/common.md) |
 | `news` | 社团新闻 | 发布审核门控 | [API](../api/news.md) |
 | `activities` | 活动（众议 / 征集 / 展示 / 调研） | 生命周期（`state.calc_state` 判定）、复审、问卷绑定 | [API](../api/activities.md) · [问卷指南](../guides/surveys.md) |
 | `events` | 活动壳 / 重大活动宿主（明信片互寄、跑操点歌） | 惰性流转（`lifecycle.touch`）、到点自动关闭、形态模块 `module_key`；通用活动 CRUD 已下线 | [明信片 API](../api/postcard.md) · [点歌 API](../api/songrequest.md) |
 | `tasks` | 任务 | 状态机（`lifecycle.py`） | [API](../api/tasks.md) |
 | `tutorials` | 教程文章 | 收藏 | [API](../api/tutorials.md) |
 | `messaging` | 评论、私信、通知、横幅、禁言 | 评论区三态、WebSocket 推送 | [API](../api/messaging.md) |
-| `reviews` | 审核系统 | 发布审核 / 意见反馈 / 举报案 | [API](../api/reviews.md) · [审核指南](../guides/moderation.md) |
+| `reviews` | 审核系统 | 发布审核 / 意见反馈（举报案模块 2026-12-25 移除） | [API](../api/reviews.md) · [审核指南](../guides/moderation.md) |
 | `recruitment` | 招生与加入 | 公告、加入问卷 | [API](../api/recruitment.md) |
 | `exam_board` | 考试看板 | 批次 / 科目、误刊广播 | [API](../api/exam-board.md) |
-| `about` | 关于页 | 区块内容 | [API](../api/about.md) |
+| `about` | 关于页 + 校园全景图库 | 区块内容；2026-12-25 起并入原 `panorama` app（表名与 `/panorama/` 路径不变，权限 `about.manage_panoramas`） | [API](../api/about.md) · [全景图 API](../api/panorama.md) · [ADR-0022](../adr/0022-campus-panorama-library.md) |
 | `attachments` | 统一附件与上传 | TUS、私有媒体 | [API](../api/attachments.md) |
-| `panorama` | 校园全景图库 | DJI 导入、分层切片、多级浏览 | [API](../api/panorama.md) · [ADR-0022](../adr/0022-campus-panorama-library.md) |
 | `announcements` | 全站弹窗公告 | 原件保真渲染（PDF / .docx）、受众、已读台账 | [API](../api/announcements.md) · [ADR-0042](../adr/0042-site-wide-popup-announcement.md) |
 | `legacy` | 旧浏览器只读版（`/legacy/` 与复古前端 `/legacy-retro/`） | 服务端模板直出（GET / HEAD）、无 Cookie、复用公开可见性、IE3/IE4 分支 | [指南](../guides/legacy-readonly.md) |
+| `riskboard` | 风控系统后台 | 「风控系统」分栏两个条目：风控开关（只读总览 + 单例 `RiskPolicy`：评分与分档开关、人机校验模式 / 难度、观察期情报 ipchaxun 开关 / Key / 每日上限）+ 评分状态（只读：当前小时桶每个 IP 前缀的分数 / 档位 / 信号 / 情报） | [管理后台指南](../operations/admin-guide.md) |
 
 ## 数据模型
 
@@ -106,7 +107,7 @@
 
 ### 内容锚点：`ContentTarget`
 
-评论、审核、举报、附件这四张表要挂到「任意一种内容」上。原来各写一套
+评论、审核、附件这三张表要挂到「任意一种内容」上。原来各写一套
 「N 个可空外键 + 恰好一个非空的约束」，加一种宿主要改四张表。
 
 现在统一成 `common.ContentTarget`：一个 `(kind, object_id)` 的唯一索引，
@@ -119,16 +120,14 @@ ContentTarget(kind="news", object_id=42)   # 新闻 #42 的锚点
 - `kind` 的取值登记在 `common/targets.py:KIND_TO_MODEL`（8 种）
 - `object_id` **不加外键**——它指向 8 张不同的表，SQL 没有这种外键；
   孤儿由 `manage.py prune_orphan_targets` 兜底
-- **`ReportCase.reported_user` 不走 target**：「人」不是「内容」，举报某人和举报
-  某条内容可以同时存在，且用户注销后举报案要留档
 
 详见 [ADR-0045](../adr/0045-content-target.md)。
 
-### 站点策略：四张 singleton
+### 站点策略：四张 singleton + 风控开关
 
 `SiteSettings` 原来是一张 33 字段的单例表。现在拆成 `AuthPolicy` / `RateLimitPolicy` /
 `UploadPolicy` / `ContentPolicy` 四张表（`UpdaterPolicy` 已随旧更新器于 2026-11-21 删除），
-各管一域、各自 `pk=1`。
+各管一域、各自 `pk=1`；2026-12-25 起另有 `riskboard.RiskPolicy`（第五张，后台「风控系统」）按同一套 `get_policy()` 快照机制读取。
 
 **读取入口没变**：`common/policy.py:get_policy()` 仍然返回同一个 `SitePolicy` dataclass，
 字段语义不变。改一处配置只写那一行，不再整行覆盖。
@@ -182,29 +181,39 @@ ContentTarget(kind="news", object_id=42)   # 新闻 #42 的锚点
 
 - 页面 `/#/security`：登录方式（密码 / 邮箱 / 安全问题 / 通行密钥 / 滚动密钥 / 恢复代码）、设备列表、登录记录与城市地图。
 - **设备信任只由二次验证写入**（`AccountDevice.trusted_at`）：陌生设备登录先返回 202 + 挑战（TOTP / 邮箱码 / 安全问题 / 恢复代码），通过后才建立会话；没有任何 2FA 的账号本次豁免（`must_bind_2fa`），设备保持陌生。`LOGIN_CHALLENGE=0` 可应急关闭挑战。
-- 登录事件（`LoginEvent`）记录成功 / 失败 / 被限流 / 待验证；位置由离线 ip2region 解析到**城市级**，地图 key 走构建期 `AMAP_KEY`，无 key 时降级文字。
+- 登录事件（`LoginEvent`）记录成功 / 失败 / 被限流 / 待验证；位置解析到**城市级**——2026-12-27 起优先用 ipchaxun 在线定位（后台「风控系统」配了 API Key 才生效），失败 / 未配 Key 回退离线 ip2region；结果按 IP 缓存 7 天（失败 10 分钟）。地图 key 走构建期 `AMAP_KEY`，无 key 时降级文字。
 - 管理端三张只读表：登录事件、账号设备、风控封禁；账号设备支持「封禁该设备」（立即下线、禁止再登录），风控封禁支持解封 / 候选转正式。原「管理端访问记录」与「彻底删除审计」表已于 2026-12-04 移除。
 
-### 风控封禁（`accounts/risk.py`）
+### 风控封禁与评分（`accounts/risk.py` / `accounts/risk_score.py`）
 
-- 中间件 `RiskGuardMiddleware` 按四条规则计分：**R1** 扫描器路径（10 分钟 3 次）、**R2** 404 洪水（5 分钟 20 次 / 1 小时 60 次，且 404 占比 ≥80%、样本 ≥20）、**R3** 登录撞库（15 分钟内失败 ≥10 次且覆盖 ≥5 个不同用户名）、**R6** 设备令牌 UA 家族不符（同令牌的 UA 家族——抹去版本号后比较——与签发时不一致 → 吊销该令牌；同 IP 60 分钟内 5 枚不同令牌触发 → 封该 IP）。默认即拦，`RISK_BAN=0` 是唯一总闸；R2 可在「频控策略」里单独关。
+- 中间件 `RiskGuardMiddleware` 按四条封禁规则计分：**R1** 扫描器路径（10 分钟 3 次）、**R2** 404 洪水（5 分钟 20 次 / 1 小时 60 次，且 404 占比 ≥80%、样本 ≥20）、**R3** 登录撞库（15 分钟内失败 ≥10 次且覆盖 ≥5 个不同用户名）、**R6** 设备令牌 UA 家族不符（同令牌的 UA 家族——抹去版本号后比较——与签发时不一致 → 吊销该令牌；同 IP 60 分钟内 5 枚不同令牌触发 → 封该 IP）。默认即拦，`RISK_BAN=0` 是唯一总闸；R2 可在「频控策略」里单独关。
 - 规则清单集中在 `accounts/risk_rules.py`（`BAN_RULES`：标识 / 后台显示名 / 作用范围 / 阶梯 / 可选政策开关）——`RiskBan.RULE_CHOICES`、阶梯时长、`should_block` 的作用范围与 `manage.py risk_report` 的计数项都由它派生；新增封禁规则 = 表里加一条 + 在 `accounts/risk.py` 登记 handler。设备令牌侧另有 R4（同令牌日跳 IP 超限 → 吊销令牌）、R5（同 IP 新令牌爆发 → 只统计，不封 IP）两个信号。
-- 封禁粒度 IPv4 `/32`、IPv6 `/64`；`/auth/` `/admin/` `/static/` `/media/` `/legacy/` 永远放行，登录用户不参与计分（误封自愈路径）；缓存故障一律放行。
+- **评分层（2026-12-25，影子先行、默认全关）**：`accounts/risk_score.py` 按 IP 前缀（IPv4 `/32`、IPv6 `/64`）在 1 小时滚动桶内累加信号分（类别内取最高 + 其余半分，截断 0–100）：`r1_scan` 50 / `r2_404_flood` 40 / `r404_distinct` 30 / `r3_login_spray` 50 / `login_fail_multi_ip` 25 / `new_token_burst` 20 / `ip_hop` 30 / `ua_mismatch` 60 / `write_burst` 25 / `ballot_abuse` 35。分档：0–29 放行 / 30–59 观察 / 60–79 challenge / 80–99 throttle / ≥100 ban。总开关与三个分档处置开关、人机校验模式都住在 `RiskPolicy`（后台「风控系统」，默认关）；开 `risk_score_enabled` 后先只计分并写分数直方图，再逐档开启处置。
+- **challenge 档**：浏览器导航（`Accept: text/html` 的 GET/HEAD，非 API fetch）且无有效 `risk_pass` Cookie 时返回自研 PoW 挑战页（`accounts/challenge.py`，`/auth/risk-challenge/`；浏览器找 nonce 使 `sha256(salt:nonce)` 前 `difficulty` bit 为 0；通过后 30 分钟免挑战，7 天内通过 3 次升为 24 小时）。**throttle 档**：返回 429 + `Retry-After`（到当前小时桶结束；JSON `reason=risk_throttled` 或 HTML 说明页）；**ban 档**：落 `RiskBan` 规则 `r9_score`（阶梯 1h → 6h → 1d）并 403。三者都豁免 `/auth/` `/admin/` `/static/` `/media/`，throttle / ban 仅作用于匿名请求（登录用户不计分）。
+- **人机校验模式**：8 个原 Turnstile 入口（注册 / 找回密码 / 重置密码 / 重发认证邮件 / 游客投票 / 明信片登记 / 明信片建议 / 匿名反馈）统一走 `accounts.turnstile.passes_turnstile()`，按 `RiskPolicy.challenge_mode` 分派：`turnstile`（Cloudflare）/ `pow`（自研，前端向 `GET /auth/pow-challenge/` 取参数，凭据作为 `turnstile_token` 一次性校验）/ `off`（关闭放行）。
+- 封禁粒度 IPv4 `/32`、IPv6 `/64`；`/auth/` `/admin/` `/static/` `/media/` 永远放行（`/legacy/`、`/legacy-retro/` 自 2026-12-21 起不再豁免——按匿名口径计分、不读 session，被封时由 legacy 自己的模板渲染提示页），登录用户不参与计分（误封自愈路径）；缓存故障一律放行。
 - 台账 `RiskBan` 只回答「谁、什么时候、因为什么、封多久、谁解的」；生效状态在缓存里，解封必须走后台动作或 `manage.py lift_ban`（两者都会清缓存）。
 - 浏览器导航的 429 由 `ThrottleHTMLMiddleware` 换成说明页；SPA / API 仍拿 JSON。
+- 观测与调参：后台「风控系统」总览（`riskboard/overview.py`）与 `manage.py risk_report --days N` 展示今日 / 7 日计数、分数直方图、分位数定阈建议、挑战通过率与最近封禁；后台另有只读「评分状态」页（当前小时桶每个 IP 前缀的分数 / 档位 / 信号）；阈值常量仍在 `accounts/risk_score.py`，建议值需人工确认后再改。
+- **观察档 IP 情报（`accounts/observe_intel.py`，2026-12-27）**：某 IP 前缀分数落入观察档（30–59）时，若开了 `RiskPolicy.observe_intel_enabled`，后台线程异步向 ipchaxun.com.cn 查一次 IP 情报（归属地 / ASN / 代理分 / hosting / 威胁等级 / `risk_factors`），缓存 24h、同前缀 24h 只查一次、每日预算封顶（`observe_intel_daily_limit`，默认 200；有 `ipchaxun_api_key` 走 Open API，否则公开接口）；**只读观察、不改分档、失败 fail-open**，在「评分状态」页展示。
 
 ### 审核轴（正交）
 
-- 发布审核、意见反馈、举报案构成统一的审核系统：**只门控「公开展示」，不改变对象自身的业务状态**（正交轴设计，见 [ADR-0017](../adr/0017-unified-moderation-system.md) 与 [审核指南](../guides/moderation.md)）。
+- 发布审核与意见反馈构成统一的审核系统（举报案模块 2026-12-25 移除）：**只门控「公开展示」，不改变对象自身的业务状态**（正交轴设计，见 [ADR-0017](../adr/0017-unified-moderation-system.md) 与 [审核指南](../guides/moderation.md)）。
 
 ### 站点策略
 
-- 注册开关、上传上限、节流速率等运行时可调策略拆在四张领域表（`AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy`，见 [ADR-0046](../adr/0046-site-settings-split.md)；运行机制见 [ADR-0010](../adr/0010-runtime-site-policy.md)），经 `get_policy()` 快照供各视图读取；公开投影为 `/site-policy/`。运行版本与发行说明由 `/version/`、`/changelog/` 公开。
+- 注册开关、上传上限、节流速率等运行时可调策略拆在四张领域表（`AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy`，见 [ADR-0046](../adr/0046-site-settings-split.md)；运行机制见 [ADR-0010](../adr/0010-runtime-site-policy.md)），另有 `riskboard.RiskPolicy`（风控评分 / 分档处置 / 人机校验），经 `get_policy()` 快照供各视图读取；公开投影为 `/site-policy/`。运行版本与发行说明由 `/version/`、`/changelog/` 公开。
 
 ### 附件与文件存储
 
 - 全站图片 / 文件引用统一走附件模型（[ADR-0001](../adr/0001-unified-attachment-nullable-fks.md)、[ADR-0002](../adr/0002-unified-attachment-endpoint-and-permission.md)）；大文件走 TUS（[ADR-0004](../adr/0004-feedback-media-tus-resumable-upload.md)）。
 - 公开媒体在数据根的 `media/` 下（缺省即安装目录；统一数据根见 [data-root](../operations/data-root.md)）；**私有媒体**（身份证明等审计材料）在 `private_media/`，不经任何公开 URL 暴露。
+
+### 图像处理与原生扩展
+
+- 图像解码 / 缩放 / 编码的加速路径是 `native/club_native`（Rust PyO3 `abi3-py314` 扩展，纯内存进出）：`legacy_jpeg_bytes`（legacy 转码，强制 baseline JPEG）与 `panorama_jpegs_bytes`（全景切片，强制 progressive JPEG）。`common/native_image.py` 是薄封装：`NATIVE_IMAGE_ENABLED` 默认开启，设 `0` / `false` / `off` / `no` 回退 Pillow；无扩展、返回不合规或任何异常（含 Rust panic 被 `catch_unwind` 转成 `None`）都自动回退 Pillow，缓存键 / 签名 / 产物格式不变。
+- 构建：镜像的 `rust-builder` 阶段（`rust:1.100.1-slim-trixie`）编译并拷入 `.venv` 的 `site-packages/club_native.abi3.so`，源码不进 runtime；CI 的 `backend` job 用 rustup 1.100.1 编译并设 `REQUIRE_NATIVE_IMAGE=1` 强制测试真实原生路径。本地不编译也能跑（自动 Pillow）。
 
 ## 数据与存储
 
@@ -217,5 +226,5 @@ Nginx（一层代理）→ Docker 容器内 Gunicorn ASGI（worker 数由 `GUNIC
 
 ## 设计记录
 
-- 全部架构决策记录见 [docs/adr/](../adr/)（0001–0029、0041–0043）。
+- 全部架构决策记录见 [docs/adr/](../adr/)（0001–0029、0041–0047）。
 - 领域术语与项目概览：仓库根目录 [CONTEXT.md](https://github.com/nhyzcms/club-management-website/blob/main/CONTEXT.md)。

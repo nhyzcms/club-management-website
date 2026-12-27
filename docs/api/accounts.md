@@ -25,6 +25,9 @@
 | POST | `/auth/login/challenge/verify/` | 公开（持挑战令牌） | — | 陌生设备：提交二次验证并建立会话 |
 | GET | `/auth/login/challenge/status/` | 登录 | — | 当前账号可用的二次验证方式 |
 | POST | `/auth/logout/` | 登录 | — | 退出当前设备（其余设备保持登录态） |
+| GET | `/auth/risk-challenge/` | 公开 | — | 风控 PoW 挑战页（HTML；challenge 档的导航请求由中间件自动返回） |
+| GET | `/auth/pow-challenge/` | 公开 | — | 签发 PoW 参数（JSON；`challenge_mode=pow` 的 8 个人机校验入口共用） |
+| POST | `/auth/risk-challenge/verify/` | 公开 | — | 提交 PoW 解，通过后签发 `risk_pass` Cookie |
 | GET | `/auth/csrf/` | 公开 | — | 下发 `csrftoken` cookie |
 | POST | `/auth/register/` | 公开 | — | 自助注册（multipart） |
 | GET | `/auth/verify-email/` | 公开 | — | 邮箱认证链接落地 |
@@ -57,7 +60,9 @@
 | GET | `/auth/verification/` | 登录 | — | 账号认证状态总览 |
 | GET | `/auth/validity/` | 登录 | — | 账号有效期快照（状态 / 到期时间 / 剩余天数 / 提示键） |
 | POST | `/auth/validity/ack/` | 登录 | — | 标记「账号有效期」弹窗已读（写回快照键） |
-| POST | `/auth/verification/email/bind/` | 登录 | — | 绑定 / 换邮 / 重发邮箱认证 |
+| POST | `/auth/verification/email/bind/` | 登录 | — | 安全中心：绑定 / 换绑邮箱（发确认链接；换绑需 Step-up `change_email`） |
+| GET | `/auth/email-bind/confirm/` | 公开 | — | 邮箱绑定确认链接落地（写 `User.email`） |
+| POST | `/auth/verification/email/send/` | 登录 | — | 向已绑定邮箱发送认证邮件（邮箱认证通道） |
 | POST | `/auth/verification/manual/submit/` | 登录 | — | 提交实名认证材料（multipart） |
 | POST | `/auth/verification/authcode/redeem/` | 登录 | — | 兑换认证码（即时通过） |
 | GET | `/auth/member/` | 登录 | — | 本人社员身份 + 可认领候选（[ADR-0025](../adr/0025-member-identity.md)） |
@@ -179,7 +184,7 @@
 
 `field` ∈ `username` / `email` / `real_name_card_no`；命中的是已注销账号时 `reason=account_deleted`（文案改为联系信息组）。产品意图是引导忘了原账号的人去登录，而不是开第二个号。
 
-**错误**：400 字段校验（两次密码不一致、密码强度、真实姓名缺失、身份缺失或枚举非法、部门枚举非法、邮箱格式，单条或数组）、邮箱后缀不在白名单 `{"error": "该邮箱后缀暂不可用，请换用其他邮箱。详询社长或服务器管理员", "reason": "email_domain_not_allowed", "domain": "gmail.com"}`，或 Turnstile 未通过 `{"error": "人机校验失败，请刷新后重试。"}`；409 注册查重（见上）；403 `{"error": "当前未开放注册。", "reason": "registration_closed"}`；429 每 IP 每日注册次数超限；500 `{"error": "注册失败，请稍后重试。"}`。
+**错误**：400 字段校验（两次密码不一致、密码强度、用户名不能使用手机号（`用户名不能使用手机号，请改用姓名或昵称`，issue #539）、真实姓名缺失、身份缺失或枚举非法、部门枚举非法、邮箱格式，单条或数组）、邮箱后缀不在白名单 `{"error": "该邮箱后缀暂不可用，请换用其他邮箱。详询社长或服务器管理员", "reason": "email_domain_not_allowed", "domain": "gmail.com"}`，或 Turnstile 未通过 `{"error": "人机校验失败，请刷新后重试。"}`；409 注册查重（见上）；403 `{"error": "当前未开放注册。", "reason": "registration_closed"}`；429 每 IP 每日注册次数超限；500 `{"error": "注册失败，请稍后重试。"}`。
 
 ### 邮箱认证与重发
 
@@ -210,7 +215,7 @@
   "user": {"id": 7, "username": "zhangsan", "email": "zs@example.com",
     "permissions": {
       "can_manage_news": false, "can_manage_tasks": false, "can_assign_task": false, "can_manage_tags": false,
-      "can_change_activity": false, "can_view_feedback": false, "can_handle_reports": false, "can_review_collections": false,
+      "can_change_activity": false, "can_view_feedback": false, "can_review_collections": false,
       "can_edit_about": false, "can_manage_panoramas": false, "can_manage_exam": false, "can_review_content": false,
       "can_review_identity": false, "can_force_publish": false, "can_manage_comment_thread": false, "can_mute_user": false,
       "can_manage_announcement": false, "can_manage_announcements": false, "can_review_password_reset": false,
@@ -240,16 +245,16 @@
 | can_manage_news | `news.manage_news` | can_manage_tasks | `tasks.manage_tasks` |
 | can_assign_task | `tasks.assign_task` | can_manage_tags | `common.manage_tags` |
 | can_change_activity | `activities.manage_activity` | can_view_feedback | `reviews.read_feedback` |
-| can_handle_reports | `reviews.handle_report` | can_review_collections | `activities.review_collection` |
-| can_edit_about | `about.manage_aboutpage` | can_manage_panoramas | `panorama.manage_panoramas` |
-| can_manage_exam | `exam_board.manage_exams` | can_review_content | `reviews.moderate` |
-| can_review_identity | `accounts.can_review_identity` | can_force_publish | `reviews.force_publish` |
-| can_manage_comment_thread | `messaging.manage_comment_thread` | can_mute_user | `reviews.mute_user` |
-| can_manage_announcement | `messaging.manage_announcement` | can_manage_announcements | `announcements.manage_announcements` |
-| can_review_password_reset | `accounts.review_password_reset` | can_manage_events | `events.manage_events`（通用模块已下线） |
-| can_manage_postcard | `events.manage_postcard` | can_review_postcard | `events.review_postcard` 或 `events.manage_postcard` 或超管 |
-| can_manage_songrequest | `events.manage_songrequest` | can_review_songrequest | `events.review_songrequest` 或 `events.manage_songrequest` 或超管 |
-| can_broadcast_songrequest | `events.broadcast_songrequest` 或 `events.manage_songrequest` 或超管 | can_unarchive_songrequest | `events.unarchive_songrequest` 或超管 |
+| can_review_collections | `activities.review_collection` | can_edit_about | `about.manage_aboutpage` |
+| can_manage_panoramas | `about.manage_panoramas` | can_manage_exam | `exam_board.manage_exams` |
+| can_review_content | `reviews.moderate` | can_review_identity | `accounts.can_review_identity` |
+| can_force_publish | `reviews.force_publish` | can_manage_comment_thread | `messaging.manage_comment_thread` |
+| can_mute_user | `reviews.mute_user` | can_manage_announcement | `messaging.manage_announcement` |
+| can_manage_announcements | `announcements.manage_announcements` | can_review_password_reset | `accounts.review_password_reset` |
+| can_manage_events | `events.manage_events`（通用模块已下线） | can_manage_postcard | `events.manage_postcard` |
+| can_review_postcard | `events.review_postcard` 或 `events.manage_postcard` 或超管 | can_manage_songrequest | `events.manage_songrequest` |
+| can_review_songrequest | `events.review_songrequest` 或 `events.manage_songrequest` 或超管 | can_broadcast_songrequest | `events.broadcast_songrequest` 或 `events.manage_songrequest` 或超管 |
+| can_unarchive_songrequest | `events.unarchive_songrequest` 或超管 | | |
 
 ### 更新资料 / 修改密码
 
@@ -342,7 +347,7 @@
 | `method` | 载荷 | 说明 |
 |---|---|---|
 | `totp` | `code`（6 位） | 任一已确认的滚动密钥通过即可；带重放保护 |
-| `email` | `code`（6 位） | 先调 `POST /auth/login/challenge/` 发信（60 秒冷却，只发已认证邮箱）；旧挑战记录可能仍为 `email_code`，两值等价 |
+| `email` | `code`（6 位） | 先调 `POST /auth/login/challenge/` 发信（60 秒冷却，只发已绑定邮箱 `User.email`）；旧挑战记录可能仍为 `email_code`，两值等价 |
 | `question` | `question_id` + `answer` | 从账号已设安全问题中选一题 |
 | `recovery` | `code` | 一次性恢复代码，用后作废 |
 
@@ -379,7 +384,7 @@
 }
 ```
 
-邮箱地址打码；`passkeys` 当前恒为 0（P5 待域名 + HTTPS）；`stepup` 汇总安全验证可用性：`available` 供「无验证方式时退回密码确认」的端点判断（只计已认证邮箱 / 安全问题），`totp` 表示是否已绑定可用的滚动密钥。
+邮箱地址打码；`passkeys` 当前恒为 0（P5 待域名 + HTTPS）；`stepup` 汇总安全验证可用性：`available` 供「无验证方式时退回密码确认」的端点判断（只计已绑定邮箱 / 安全问题），`totp` 表示是否已绑定可用的滚动密钥。
 
 **设备**
 
@@ -434,7 +439,7 @@
 **批准** `POST /auth/password-reset-requests/{pk}/approve/`（body 可带 `note`）
 
 - 密码重置为 **一次性随机临时密码**（14 位，`secrets` 生成，塞在批准响应的 `temp_password`
-  字段里只出现一次；目标有已认证邮箱时同时发信）；`AccountLifecycle.must_change_password=true`；
+  字段里只出现一次；目标有已绑定邮箱时同时发信）；`AccountLifecycle.must_change_password=true`；
 - **吊销该账号全部会话**（Django Session + `UserSession.revoked_at` / `revoked_reason=security`），旧设备立即下线；
 - 申请转 `approved`、记录处理人 / 时间 / 说明；站内通知当事人（可选补邮件）；
 - 幂等：仅 `pending` 可处理，重复批准 `409 already_reviewed`；**不能审批自己的申请**（`403 cannot_review_self`）；
@@ -512,13 +517,21 @@
 
 **认证**：登录；**权限**：—。请求体 JSON：`key`（是，取自上面响应的 `key`）。仅当 `key` 等于**当前**快照键时才写回（防止用旧键吞掉新状态）；响应 `200`：`{"acknowledged": true}`，键已过期 / 不匹配返回 `{"acknowledged": false}`；缺 `key` → 400。已读标记存服务端（跨设备一致），续期 / 重新认证后键变化，弹窗会再次出现。
 
-### 邮箱通道：绑定 / 换邮 / 重发
+### 邮箱绑定与邮箱认证（2026-12-25 解构）
+
+绑定 / 改绑邮箱归**安全中心**；认证通道只用**已绑定邮箱**（`User.email`）。两者不再共用一条流程：
 
 `POST /auth/verification/email/bind/`
 
-**认证**：登录；**权限**：—。请求体 JSON：`email`（是）。统一置 email 通道 `pending` + `identifier`=新地址并发信，`User.email` 不动，认证通过才晋升。首次绑定 / 重发同邮箱 → 建或刷新 `pending` 行；换邮箱（含已认证旧邮箱）→ 回 `pending` 且旧 `verified_at` 失效；已认证同邮箱再绑 → no-op：`{"message": "该邮箱已认证。"}`。**后缀须在白名单内**；与既有 `identifier` 相同的重发 / 复绑不重复判定（不回溯旧地址）。
+**认证**：登录；**权限**：—（换绑需要 Step-up `change_email`，首次绑定 / 同址重发不拦）。请求体 JSON：`email`（是）。**只给新地址发一封确认链接**（不写 `User.email`、不动 `Verification`）：链接形如 `/#/verify-email?uid=&token=&email=&action=bind`，令牌绑 `user.pk + 当前 User.email + 新邮箱`（改绑成功后旧链接自动失效，不可重放）。校验：格式、后缀白名单（ADR-0023，只拦新地址）、唯一性（不可占他人有效 / pending 邮箱）。**响应 `200 OK`**：`{"message": "确认邮件已发送到新邮箱，请查收。"}`；**错误**：400 邮箱缺失 / 格式非法 / 后缀不在白名单（`{"error": "该邮箱后缀暂不可用，请换用其他邮箱。详询社长或服务器管理员", "reason": "email_domain_not_allowed", "domain": "gmail.com"}`）/ 已被占用（`{"error": "该邮箱已被占用"}`）/ JSON 非法；403 `step_up_required`；429 每 IP 每小时重发次数超限。
 
-**响应 `200 OK`**：`{"message": "认证邮件已发送，请查收。"}`；**错误**：400 邮箱缺失 / 格式非法 / 后缀不在白名单（`{"error": "该邮箱后缀暂不可用，请换用其他邮箱。详询社长或服务器管理员", "reason": "email_domain_not_allowed", "domain": "gmail.com"}`）/ 已被占用（`{"error": "该邮箱已被占用"}`，含他人 `pending`）/ JSON 非法；403 `verification_closed`；429 每 IP 每小时重发次数超限。
+`GET /auth/email-bind/confirm/?uid=&token=&email=`
+
+**认证**：公开（凭邮件链接里的签名令牌）；**权限**：—。校验令牌后写 `User.email = 新邮箱`；若地址确实变了且 email 通道已是 `approved`，则把它退回 `pending`（`verified_at` / `verified_by` / `expires_at` 清零、`identifier` 改为新地址）——新地址需重新认证。**响应 `200 OK`**：`{"message": "邮箱绑定成功。"}`；**错误**：400 `{"error": "链接无效或已过期。", "reason": "invalid"}` / `{"error": "该邮箱已被占用"}`。
+
+`POST /auth/verification/email/send/`
+
+**认证**：登录；**权限**：—。向**已绑定邮箱**（`User.email`）发认证邮件（链接仍走 `/auth/verify-email/?uid=&token=`，落地即 email 通道 `approved` + 有效期）。未绑定邮箱 → 400 `{"error": "请先在安全中心绑定邮箱。"}`；已认证且未过期 → `{"message": "该邮箱已认证。"}`；成功：`{"message": "认证邮件已发送，请查收。"}`。受站点策略 `verification_enabled` 约束（关闭时 403 `verification_closed`）；429 每 IP 每小时重发次数超限。
 
 ### 实名认证通道：提交身份证明
 
@@ -624,7 +637,7 @@
 }
 ```
 
-仅 `is_active=True` 用户；按 `username, id` 排序。**用户名脱敏（issue #379）**：用户名常形如「学号 + 姓名」，非管理员视角会去掉开头的 4–12 位学号段（如 `20260123 张三` → `张三`），管理员仍看完整用户名（后台处置需要）。
+仅 `is_active=True` 用户；按 `username, id` 排序。**用户名脱敏（issue #379）**：用户名常形如「学号 + 姓名」，非管理员视角会去掉开头的 4–12 位学号段（如 `20260123 张三` → `张三`），管理员仍看完整用户名（后台处置需要）。**号码型用户名（issue #539，2026-12）**：整串只有数字与 `+ 空格 - ( ) .` 的用户名（如 `+86 138****0081`）对非管理员整串打码、只留末 4 位（`***0081`）；剥学号段后为空的纯数字用户名同样打码，不回退原文。`?search=` 对非管理员**不匹配号码型用户名的原始串**（防数字片段 oracle），昵称匹配不受影响；管理员不受限。
 
 ### 他人主页资料
 
@@ -644,7 +657,7 @@
   "role": {"label": "用户", "variant": "user"},
   "viewer": {"is_owner": true, "is_admin": false, "is_member": false},
   "permissions": {"can_manage_news": false, "can_manage_tasks": false, "can_assign_task": false, "can_manage_tags": false,
-                  "can_change_activity": false, "can_view_feedback": false, "can_handle_reports": false, "can_review_collections": false,
+                  "can_change_activity": false, "can_view_feedback": false, "can_review_collections": false,
                   "can_edit_about": false, "can_manage_panoramas": false, "can_manage_exam": false, "can_review_content": false,
                   "can_review_identity": false, "can_force_publish": false, "can_manage_comment_thread": false, "can_mute_user": false,
                   "can_manage_announcement": false, "can_manage_announcements": false,
@@ -657,7 +670,7 @@
 
 字段可见性（`accounts/visibility.py`）：
 
-- 公开（始终输出）：`user.id` / `username` / `date_joined`、`profile.avatar` / `nickname` / `bio`、`role`、`viewer`。`viewer.is_member` 表示**被查看者**是否绑定社员名册（所有查看者可见，前端据此显示社员徽标）。**对外徽章（issue #379）**：非本人且非管理员视角下，`admin` / `superadmin` 一律回落为「用户」；只有管理员视角（超管或持 `news.manage_news`）才看到超级管理员显示为「管理员」（ADR-0042）。
+- 公开（始终输出）：`user.id` / `username` / `date_joined`、`profile.avatar` / `nickname` / `bio`、`role`、`viewer`。非本人且非管理员视角下 `username` 经 `public_username()` 脱敏（剥学号前缀 / 号码型整串打码，issue #379 / #539）。`viewer.is_member` 表示**被查看者**是否绑定社员名册（所有查看者可见，前端据此显示社员徽标）。**对外徽章（issue #379）**：非本人且非管理员视角下，`admin` / `superadmin` 一律回落为「用户」；只有管理员视角（超管或持 `news.manage_news`）才看到超级管理员显示为「管理员」（ADR-0042）。
 - ★ 私密（仅本人，`can_see_private`）：`user.email`、`profile.birthday`、`profile.gender`。
 - ★ 敏感（本人或管理员视角，`can_see_sensitive`）：`permissions`、`groups`（组名列表）。管理员视角 = 超管或持 `news.manage_news`。
 
@@ -678,6 +691,16 @@
 | tasks | `id` / `title` / `status` / `priority` / `created_at` |
 
 可见范围：本人全部；他人仅公开项（`news` 还需 `is_published=true`；`feedback` 恒为空；`activities` / `tutorials` 按审核轴公开）。**查看他人任务返回 403** `{"error": "无权查看他人任务"}`。`review_status` 可为 `null`（尚无审核行）。
+
+### 风控挑战（PoW，`/auth/risk-challenge/`）
+
+新风控评分层（`accounts/risk_score.py`，ADR-0053）的 challenge 档（60–79 分）浏览器导航请求会收到挑战页；三个端点均 `AllowAny`：
+
+- `GET /auth/risk-challenge/`：HTML 挑战页（内联 CSS/JS、无外部依赖）。页面找 nonce 使 `sha256("<salt>:<nonce>")` 前 `difficulty` bit 为 0，提交到 verify；`difficulty` 取站点策略 `challenge_difficulty`（默认 16，8–24）。
+- `POST /auth/risk-challenge/verify/`：JSON `{salt, nonce, difficulty, expires, sig}` → 校验签名、PoW 与防重放（同 salt 只认一次）→ `200 {"ok": true}` 并种 `risk_pass` Cookie（30 分钟；7 天内通过 3 次升级为 24 小时），同一 IP 前缀免挑战。
+- `GET /auth/pow-challenge/`：给 `challenge_mode=pow` 的 8 个人机校验入口（注册 / 找回密码 / 重置密码 / 重发认证邮件 / 游客投票 / 明信片登记 / 明信片建议 / 匿名反馈）的前端小部件签发参数 JSON `{salt, difficulty, expires, sig}`（不种 Cookie）；提交凭据时把整段 JSON 作为 `turnstile_token` 传入（一次性）。
+
+挑战页只拦浏览器导航（`Accept: text/html` 的 GET / HEAD，且 `/auth/` `/admin/` `/static/` `/media/` `/api/` 前缀豁免），API fetch 不拦；throttle / ban 档则只作用于匿名请求（登录用户不计分）。
 
 ### 社员身份（[ADR-0025](../adr/0025-member-identity.md)）
 
@@ -767,7 +790,7 @@
 
 `factors` 只含该账号当前**可用且未被该 scope 排除**的方式，顺序即展示顺序：动态口令 → 邮箱验证码 → 安全问题 → 恢复代码（「管理动态口令」时不含动态口令）。新增方式由后端注册表下发，前端不写死选项。
 
-`POST /auth/stepup/email/send/`：**认证**登录。发 6 位验证码到**已认证邮箱**。`400 email_unavailable`（无已认证邮箱）；`429`：60 秒冷却（`reason: cooldown` + `retry_after`）或账号 / IP 小时上限；成功 `{"message": "验证码已发送，请查收邮件。"}`。
+`POST /auth/stepup/email/send/`：**认证**登录。发 6 位验证码到**已绑定邮箱**（`User.email`，2026-12-25 解构后不再要求邮箱认证通道通过）。`400 email_unavailable`（未绑定邮箱）；`429`：60 秒冷却（`reason: cooldown` + `retry_after`）或账号 / IP 小时上限；成功 `{"message": "验证码已发送，请查收邮件。"}`。
 
 `POST /auth/stepup/verify/`：**认证**登录。`{"method": "totp"|"email"|"question"|"recovery", "scope", …}`——`totp` / `email` / `recovery` 传 `code`，`question` 传 `question_id` + `answer` → `{"grant", "expires_in": 600, "message"}`。错误统一 `400`，文案分四类：未知方式「未知的验证方式。」、该操作不允许「「X」不能用于当前操作，请换一种方式。」、账号不具备「「X」当前不可用。」、校验失败（「验证码错误或已过期。」/「答案不正确。」等）。grant 是签名令牌（账号 + scope + 时间戳、10 分钟）；**受保护端点**凭请求头 `X-StepUp-Grant` 复用。
 

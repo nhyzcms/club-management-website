@@ -265,7 +265,7 @@ sudo -u clubdeploy /opt/club/scripts/deploy.sh now <记下的 tag>  # 用同一�
 | `LOGIN_CHALLENGE` | 陌生设备二次验证开关 | 默认开启；线上异常可置 `0` 应急回滚（设备与登录事件照常记录） |
 | `RISK_BAN` | 风控封禁总开关 | 默认 `1` 即拦；线上异常可置 `0` 应急停用（中间件整体跳过）。改完需重建容器 |
 | `ADMIN_ALLOWED_IPS` | `/admin/` 来源 IP 白名单 | 留空 = 不限制；配置后只允许名单内来源，其余 404（防后台被扫描） |
-| `IP2REGION_DB` | 离线 IP 库路径 | 默认 `<安装目录>/data/ip2region_v4.xdb`；文件缺失时静默降级为只记 IP |
+| `IP2REGION_DB` | 离线 IP 库路径 | 默认 `<安装目录>/data/ip2region_v4.xdb`；文件缺失时静默降级为只记 IP（2026-12-27 起若后台「风控系统」配了 ipchaxun API Key，定位优先走 ipchaxun，失败才回退本库） |
 | `SURVEY_UPLOAD_DEVICE_DAILY_BYTES` / `SURVEY_UPLOAD_IP_DAILY_BYTES` | 问卷附件上传的单设备 / 单 IP 日配额 | 默认 20MB / 100MB；与站点策略里的全局每日配额同时生效 |
 
 逐项默认值、派生逻辑与相关测试见[配置参考](../configuration.md)。部署相关的变量由 `deploy/docker-compose.yml` 与 `scripts/deploy.sh` 读取：`CLUB_IMAGE`（要运行的镜像 tag，`deploy.sh` 注入）、`CLUB_DEPLOY_WINDOW_START` / `CLUB_DEPLOY_WINDOW_END` / `CLUB_DEPLOY_TZ`（窗口，默认 `01:00` / `03:00` / `Asia/Shanghai`）、`CLUB_DEPLOY_KEEP_IMAGES`（默认 3）、`CLUB_DEPLOY_KEEP_DUMPS`（默认 5）、`CLUB_DEPLOY_HEALTH_TIMEOUT`（默认 90 秒）。前端构建期还可传 `AMAP_KEY` 注入高德地图 key（`AMAP_KEY=… npm run build`）；未设置时登录记录页降级为城市文字。
@@ -361,13 +361,13 @@ sudo docker exec club-app python manage.py hard_delete_account <用户名或id> 
 风控封禁（ADR-0053）——后台「账户 → 风控封禁」之外的服务器侧应急通道，**两个入口都会清缓存**：
 
 ```bash
-sudo docker exec club-app python manage.py risk_report              # 最近 7 天：请求 / 404 占比 / 扫描命中 / 封了哪些网段
+sudo docker exec club-app python manage.py risk_report              # 最近 7 天：计数 / 404 占比 / 封禁台账 / 评分直方图 / 阈值建议 / 挑战通过率 / 情报计数
 sudo docker exec club-app python manage.py risk_report --days 3     # 上线首日看 3 天
 sudo docker exec club-app python manage.py lift_ban 203.0.113.7     # 解除单个 IP（自动补 /32；IPv6 补 /64）
 sudo docker exec club-app python manage.py lift_ban all             # 解除全部
 ```
 
-`RISK_BAN=0` 是应急总闸（改 `.env` 后需 `deploy.sh now <当前 tag>` 重建容器）；R2（404 洪水）可在「频控策略」里单独关掉，R1/R3/R6 继续生效。
+`RISK_BAN=0` 是应急总闸（改 `.env` 后需 `deploy.sh now <当前 tag>` 重建容器）；R2（404 洪水）可在「频控策略」里单独关掉，R1/R3/R6 继续生效。2026-12-25 起的风控评分层 / PoW 挑战 / 429 限流 / 评分封禁（`r9_score`）开关在后台「风控系统」（`RiskPolicy`，DB、即时生效）里配，**默认全关**；`risk_report` 同时输出评分直方图、分位数定阈建议、挑战通过率与观察档情报计数（`intel_query` / `intel_hit` / `intel_fail`）。观察档 IP 情报（ipchaxun）另有开关、API Key 与每日上限三个字段，同在该页配置——**只读观察、不改分档**；未配 Key 时走公开接口（匿名限流 60 次/分），失败 fail-open。
 
 问卷附件回收（审计 #271 起，匿名上传点落 `SurveyUpload` 台账；未被任何作答引用的孤儿文件可清，默认只预演）：
 
@@ -428,7 +428,7 @@ tag / Release / Milestone 都不会自动发生——用 `gh workflow run releas
    `backend` / `frontend` / `frontend-test` / `e2e`。`e2e` **只在 PR→`main`
    与 push `main` 真跑**；其余（PR→`develop`、push `develop`、`ci:full` 标签）走 no-op
    （job 仍报 success，避免必需检查停在 skipped）。develop 的集成验证交给预演环境（§6.7）。
-2. **Image** — 多阶段构建镜像，跑冒烟（布局守卫 / `migrate` / `/site-policy/` 返回 JSON /
+2. **Image** — 多阶段构建镜像（含 `rust-builder` 阶段编译 `native/club_native` 原生图像扩展；布局守卫断言 `/app/native` 未泄漏且扩展可加载），跑冒烟（布局守卫 / `migrate` / `/site-policy/` 返回 JSON /
    SPA 入口含 `id="root"`），推 `ghcr.io/nhyzcms/club-management-website:sha-<sha>` 与 `:latest`。
 3. **Deploy** — 通过 SSH 执行 `deploy.sh stage sha-<sha>`，**只拉镜像并登记，不切换**。`ensure_image` 对单次 pull 限时 20 分钟、最多重试 3 次（退避 15s → 30s）——GHCR 的层走 `pkg-containers.githubusercontent.com`，国内链路会中途断流，一次失败不代表镜像坏了；镜像已在本地时直接跳过网络。
 
@@ -578,7 +578,7 @@ sudo -u clubdeploy /opt/club-test/scripts/deploy.sh down           # 停栈，�
 | 数据库（PostgreSQL） | 本机 `club` 库（与站点同机） | `DB_ENGINE=postgresql` 时的全部业务数据 |
 | 公开媒体 | `<数据根>/media/` | 头像、新闻封面、活动图片、教程、附件、考试误刊等 |
 | 私有媒体 | `<数据根>/private_media/` | 身份证明（`IdentityProof`），**不在** `MEDIA_ROOT` 内，由鉴权视图服务 |
-| 离线 IP 库 | `<安装目录>/data/ip2region_v4.xdb`（或 `IP2REGION_DB` 指向） | 约 11 MB，**不入 git**；换机时需单独放回。缺失时登录事件只记 IP、不解析城市 |
+| 离线 IP 库 | `<安装目录>/data/ip2region_v4.xdb`（或 `IP2REGION_DB` 指向） | 约 11 MB，**不入 git**；换机时需单独放回。缺失时登录事件只记 IP、不解析城市（配了 ipchaxun API Key 时仍可在线定位，失败自动回退） |
 | App 分发 | `<数据根>/app-update/` | App 更新产物（manifest.json / latest.apk），nginx `/app-update/` 只读服务 |
 | DB 快照 | `<安装目录>/backups/db/club-<时间戳>.sql.gz` | `deploy.sh apply` 在 `migrate` 前自动 `pg_dump`（PostgreSQL；直连 5432，不走 pgbouncer 6432），保留 5 份。SQLite 部署不自动备份，需手工 `.backup` |
 

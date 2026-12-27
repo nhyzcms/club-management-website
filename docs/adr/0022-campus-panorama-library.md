@@ -2,6 +2,8 @@
 
 日期：2026-10-10 · 与站管协作
 
+> **归属变更（2026-12-25）：`panorama` app 并入 `about`。** 表名、`/panorama/` 路径、响应结构与切片产物均不变；权限代号迁为 `about.manage_panoramas`（能力键仍为 `can_manage_panoramas`），迁移合并入 `about`（0009），管理命令 `import_static_panoramas` 移到 `about/management/commands/`。
+
 > **修订（2026-10-12）：每级改为一整幅层级图，取消 512px 网格切片。**
 > 决策 2 原按 512px 网格切片（`<z>/<y>/<x>.jpg`）并配 `{z}/{y}/{x}` 取片模板。实测
 > Marzipano `EquirectGeometry` 的取片单位是「一层一整张等距柱状图」——`EquirectTile`

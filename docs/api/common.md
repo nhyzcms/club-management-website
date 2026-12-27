@@ -7,11 +7,11 @@
 ## 模块约定
 
 - **挂载位置**：`GET /site-policy/`（`SitePolicyView`）、`GET /version/`（`VersionView`）、`GET /changelog/`（`ChangelogView`）、`GET /changelog/history/`（`ChangelogHistoryView`），均无 app 前缀；`GET /file/{path}`（`re_path` + `django.views.static.serve`，`document_root = BASE_DIR/media/file`）。
-- **策略快照（`common/policy.py`）**：运营旋钮住四张单例领域表（`AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy`，各 `pk` 恒 1，[ADR-0046](../adr/0046-site-settings-split.md)），调用方一律经 `get_policy()` 读，**不查模型**；快照按缓存键 `common.site_policy` 缓存（`timeout=None`，任一策略表 `save()` 时失效），四张表无行 / DB 不可用时回退到代码内默认值（与字段默认值一致，行为中立）。加旋钮 = 对应领域表的新字段 + 迁移 + 快照字段，不做通用 KV 袋。`UpdaterPolicy` 已随旧更新器删除（2026-11-21，迁移 `common/0023`）。
+- **策略快照（`common/policy.py`）**：运营旋钮住五张单例领域表（`AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy` 在 `common`，`RiskPolicy` 在 `riskboard`，各 `pk` 恒 1，[ADR-0046](../adr/0046-site-settings-split.md)），调用方一律经 `get_policy()` 读，**不查模型**；快照按缓存键 `common.site_policy` 缓存（`timeout=None`，任一策略表 `save()` 时失效），五张表无行 / DB 不可用时回退到代码内默认值（与字段默认值一致，行为中立）。加旋钮 = 对应领域表的新字段 + 迁移 + 快照字段，不做通用 KV 袋。`UpdaterPolicy` 已随旧更新器删除（2026-11-21，迁移 `common/0023`）。
 - **版本与发行说明（`common/version.py` / `common/changelog.py`）**：`build_info.json` / `changelog.json` / `changelog_history.json` 由 CI 在 `docker build` 前生成、随镜像分发（都不进仓库）；本地开发没有构建产物时，版本回落到已安装包元数据（`source="pyproject"`），发行说明回落到仓库里的 `CHANGELOG.md`。三个端点都 `AllowAny`、`Cache-Control: no-store`。
 - **认证**：`/site-policy/`、`/version/`、`/changelog/`、`/changelog/history/` 均为 `AllowAny` 且 `authentication_classes = []`——匿名 GET，不碰 session / CSRF；`/file/{path}` 亦无鉴权。
 - **密钥与基础设施**（`SECRET_KEY`、SMTP、Turnstile secret、`FRONTEND_URL`、MEDIA 路径）仍在 `config/settings.py` + `.env`，改完需重启；**secret 永不下发**。
-- **写入路径**：旋钮只走 Django admin（`is_staff` + 对应领域表的 `change_*` 权限，四张单例、禁增删、changelist 直接跳表单）；无产品侧写接口。
+- **写入路径**：旋钮只走 Django admin（`is_staff` + 对应领域表的 `change_*` 权限，五张单例、禁增删、changelist 直接跳表单；`RiskPolicy` 在「风控系统」分栏，变更页顶部带只读总览）；无产品侧写接口。
 
 ## 端点一览
 
@@ -52,17 +52,19 @@
   "dms_enabled": true,
   "sync_upload_max_bytes": 52428800,
   "turnstile_enabled": false,
-  "turnstile_site_key": ""
+  "turnstile_site_key": "",
+  "challenge_mode": "turnstile",
+  "pow_challenge_enabled": false
 }
 ```
 
-> **这是一个显式 allowlist，不是全量快照**（审计 #274）。`common/views.py: PUBLIC_POLICY_FIELDS` 是唯一真源，`common/tests/test_public_policy.py` 冻结了字段集合——新增公开字段要三处同改。运维参数（`tus` 上限、各条 per-IP 限流阈值、内容审核开关）**不再匿名可读**，管理员在 Django 后台「认证策略 / 频控策略 / 上传策略 / 内容策略」里查看。
+> **这是一个显式 allowlist，不是全量快照**（审计 #274）。`common/views.py: PUBLIC_POLICY_FIELDS` 是唯一真源，`common/tests/test_public_policy.py` 冻结了字段集合——新增公开字段要三处同改。运维参数（`tus` 上限、各条 per-IP 限流阈值、内容审核开关）**不再匿名可读**，管理员在 Django 后台「认证策略 / 频控策略 / 上传策略 / 内容策略 / 风控系统」里查看。
 
-`turnstile_enabled` / `turnstile_site_key` 来自 `.env`（`TURNSTILE_SITE_KEY` 与 `TURNSTILE_SECRET_KEY` **都非空**才启用；只配一半视为关闭），叠加在快照之上返回，**不在**任何策略表内。未启用时 sitekey 为空串。
+`turnstile_enabled` / `turnstile_site_key` 来自 `.env`（`TURNSTILE_SITE_KEY` 与 `TURNSTILE_SECRET_KEY` **都非空**才启用；只配一半视为关闭），叠加在快照之上返回。`challenge_mode`（`turnstile` / `pow` / `off`）与 `pow_challenge_enabled`（是否 `pow` 模式）来自 `RiskPolicy`（后台「风控系统」），决定 8 个人机校验入口走哪套校验：`pow` 模式下 `turnstile_enabled` 恒 false、sitekey 留空。未启用时 sitekey 为空串。
 
 ### 公开字段（allowlist）
 
-只列 `/site-policy/` 会下发的字段。**其余运维 / 频控字段不再公开**，在 Django 后台「认证策略 / 频控策略 / 上传策略 / 内容策略」里查看与编辑（完整清单见 `docs/configuration.md`）。
+只列 `/site-policy/` 会下发的字段。**其余运维 / 频控字段不再公开**，在 Django 后台「认证策略 / 频控策略 / 上传策略 / 内容策略 / 风控系统」里查看与编辑（完整清单见 `docs/configuration.md`）。
 
 | 字段 | 类型 | 默认 | 含义 / 消费方 |
 |---|---|---|---|
@@ -77,6 +79,8 @@
 | sync_upload_max_bytes | int | `52428800`（50MB） | 同步上传单文件上限；前端据此选同步 / tus 通路 |
 | turnstile_enabled | bool | `false` | Turnstile 是否启用；前端据此挂载挂件 |
 | turnstile_site_key | string | `""` | 公开 sitekey（未启用时为空串；secret 永不下发） |
+| challenge_mode | string | `"turnstile"` | 人机校验模式：`turnstile` / `pow`（自研 PoW）/ `off`（关闭）。消费方：`accounts.turnstile` 与前端 `turnstile.ts` |
+| pow_challenge_enabled | bool | `false` | 是否自研 PoW 模式（`challenge_mode == "pow"`）；前端据此挂 PoW 小部件（先 `GET /auth/pow-challenge/` 取参数） |
 
 > 前端（`frontend/src/api/sitePolicy.ts`）内置同名默认值，`/site-policy/` 不可达时回退；`turnstile_enabled` / `turnstile_site_key` 用于挂载挂件并随请求带 `turnstile_token`。
 
@@ -196,7 +200,7 @@ curl -I http://localhost:8000/file/ClassIsland快速使用指南.pdf
 | 关注点 | 位置 |
 |---|---|
 | 快照读取与默认值 | `common/policy.py`（`get_policy` / `SitePolicy` / `invalidate_policy_cache` / `format_byte_cap`） |
-| 四张单例策略表与 admin 编辑 | `common/models.py`（`AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy`）、`common/admin.py` |
+| 五张单例策略表与 admin 编辑 | `common/models.py`（`AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy`）、`common/admin.py`；`riskboard/models.py`（`RiskPolicy`）+ `riskboard/admin.py`（「风控系统」分栏与总览） |
 | 公开视图 | `common/views.py`（`SitePolicyView` / `VersionView` / `ChangelogView` / `healthz`） |
 | 版本快照 | `common/version.py`、`common/management/commands/version.py`、`scripts/gen-build-info.sh` |
 | 发行说明 | `common/changelog.py` / `common/changelog_parse.py`、`scripts/gen_changelog.py` |

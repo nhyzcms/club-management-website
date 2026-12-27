@@ -66,7 +66,7 @@ cookie 总长 49 字符
 
 ### 数据模型
 
-新表 `accounts.DeviceToken`：`token_id` / `issued_at` / `issued_ip` / `issued_ua_hash` / `over_limit` / `risk_flags` / `revoked_at`。
+新表 `accounts.DeviceToken`：`token_id` / `issued_at` / `issued_ip` / `issued_ua_hash`（2026-12-25 起改为 `issued_ua_family`，见文末） / `over_limit` / `risk_flags` / `revoked_at`。
 
 只记**签发**，不记每次请求（活跃度走缓存）。台账写入有硬上限（`2 × 日配额`），防止爬虫每次清 Cookie 把表灌满。
 
@@ -78,7 +78,7 @@ cookie 总长 49 字符
 | R2 同令牌 IP 跳变 | 同令牌每天出现的 IP 数 > 阈值 | `ip_hop` |
 | R3 同 IP + 同令牌高频 | 由 throttle 层计数 | 直接 429 |
 
-阈值在 `RateLimitPolicy`：`device_token_issue_per_ip_per_day`（默认 10）、`new_token_burst_per_ip_per_hour`（5）、`device_ip_hop_per_day`（15）、`device_risk_enforce_enabled`（默认 `False`）。
+阈值在 `RateLimitPolicy`：`device_token_issue_per_ip_per_day`（默认 10）、`new_token_burst_per_ip_per_hour`（5）、`device_ip_hop_per_day`（15）。`device_risk_enforce_enabled` 已于 2026-12-04 取消影子期时删除——设备风险标记仍记录，封禁由 `RiskGuardMiddleware` 的 R6 规则统一执行（总闸 `RISK_BAN=0`）。
 
 ## 后果
 
@@ -140,3 +140,7 @@ cookie 总长 49 字符
 5. Admin 的 `DeviceToken` 列表加 `last_seen_at` 列与「空 / 非空」过滤。
 
 **边界**：删台账行不影响验签（HMAC 自洽）、不影响 `AccountDevice` 信任判定（独立行）、`ua_family` 缺失时 R6 只是不报；丢的只是一条签发审计。**不做**：不按 UA 豁免扫描器（会漏），不删除封禁行。
+
+## 补充（2026-12-25）：UA 家族独立成列
+
+`DeviceToken.issued_ua_hash`（整串 UA 的 sha256）改为 `issued_ua_family`（抹去版本号后的 UA 家族）：R6 比对的本来就是「同令牌的 UA 家族是否变化」，哈希列没有消费方、也无法在后台看懂。迁移 `accounts/0052_device_token_ua_family.py` 从旧哈希回填不了家族、旧行置空（缺失时 R6 不报，符合「缺数据不误杀」）。**同一批**新增已验证搜索引擎爬虫的有限豁免（`accounts/crawler.py` + `crawler_exempt_enabled` 开关，默认只观察）：FCrDNS 验证通过的爬虫只在开关打开后免发设备令牌、免 R2 404 洪水计分。

@@ -55,7 +55,7 @@
 | 429 | 限流：登录失败为 `login_throttled`（携带 `retry_after`，单位秒）；其他接口为 DRF 标准 `{"detail": …}`。**浏览器导航**（`Accept` 含 `text/html`）拿到 429 时返回一张 HTML 说明页（`ThrottleHTMLMiddleware`）；SPA / API 仍是 JSON |
 
 - **公开读限流**：`/about/`、`/panorama/` 与 `/legacy/`、`/legacy-retro/` 的读方法（`GET` / `HEAD` / `OPTIONS`）共用一份按 IP 的兜底桶（默认 300 次/分）；写方法不占读额度。超出回 `429`（标准 `detail`，不带 `reason`）。
-- **`/legacy/` 与 `/legacy-retro/` 不是 API**：它们是服务端直出的只读 HTML 页面（旧浏览器精简版及其复古前端），同样占上面那份公开读额度，超出时返回 legacy 自己的 429 提示页（带 `Retry-After`）。见 [旧浏览器精简版](../guides/legacy-readonly.md)。
+- **`/legacy/` 与 `/legacy-retro/` 不是 API**：它们是服务端直出的只读 HTML 页面（旧浏览器精简版及其复古前端），同样占上面那份公开读额度，超出时返回 legacy 自己的 429 提示页（带 `Retry-After`）。它们也纳入了风控（2026-12-21 起不再豁免），被封网段访问返回 legacy 自己的 403 提示页。见 [旧浏览器精简版](../guides/legacy-readonly.md)。
 - **会话契约**：登录态相关的特殊结果通过响应体 `reason` 字段区分（前端按类型化错误分支处理，不匹配文案）：
 
 | reason | 场景 | 载荷 |
@@ -64,9 +64,9 @@
 | `login_protection` | 同一账号 10 分钟内成功登录已达 5 次，新登录被暂时挡住 | `retry_after` |
 | `new_device` | 陌生设备登录，需先完成二次验证（HTTP **202**，不建会话） | `challenge` / `methods` / `questions` / `expires_in` |
 | `login_throttled` | 登录尝试过于频繁 | `retry_after` |
+| `risk_throttled` | 风控评分 throttle 档（80–99 分）限流：429 + `Retry-After` 头（到当前小时桶结束） | `retry_after` |
 | `account_disabled` | 账号已停用 | — |
 | `account_expired_unverified` | 超期未认证被系统停用（登录被拒，携专属文案） | — |
-| `email_not_verified` | 邮箱未认证，登录被拒 | `email` |
 
 ### 实时通道（WebSocket）
 
@@ -96,7 +96,7 @@
 | 任务 | [tasks](tasks.md) | 任务与标签，状态机流转 |
 | 教程 | [tutorials](tutorials.md) | 教程文章与收藏 |
 | 消息与评论 | [messaging](messaging.md) | 评论 / 私信 / 通知 / 横幅 |
-| 审核系统 | [reviews](reviews.md) | 发布审核 / 意见反馈 / 举报案 |
+| 审核系统 | [reviews](reviews.md) | 发布审核 / 意见反馈（举报案模块 2026-12-25 移除） |
 | 招聘与加入 | [recruitment](recruitment.md) | 招生公告与加入流程 |
 | 考试看板 | [exam-board](exam-board.md) | 批次 / 科目 / 误刊广播 |
 | 关于页 | [about](about.md) | 关于页区块内容 |

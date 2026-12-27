@@ -15,7 +15,8 @@
 ### 登录与注册
 
 - 邮箱认证、实名认证、认证码、后台委任等多条认证通道；**任一条通过后，其余通道自动显示「无需再次认证」**，不重复折腾。
-- **注册查重**：用户名、邮箱各自唯一；真实姓名不单独判重，**姓名 + 校牌号**同时一致才视为同一账号，提示「请登录原账户」。
+- **邮箱绑定与认证解耦（2026-12-25）**：绑定 / 改绑邮箱归**安全中心**（给新地址发确认链接，点链接才写账号邮箱；换绑需安全验证 `change_email`，换绑后原邮箱认证作废）；**邮箱认证通道**只用已绑定邮箱——在认证面板向已绑定邮箱发认证邮件、点链接确认。登录 / 找回密码 / 邮箱验证码只认已绑定邮箱。
+- **注册查重**：用户名、邮箱各自唯一；真实姓名不单独判重，**姓名 + 校牌号**同时一致才视为同一账号，提示「请登录原账户」。**用户名不能是手机号**（11 位 1 开头 / 带 `+` 或 `00` 国际区号 / `86` 开头 13 位，issue #539）；用户目录与主页对号码型用户名整串打码只留末 4 位，非管理员搜索不再匹配号码型用户名的原始串。
 - 教师注册可选填部门（德育处 / 体育组），存枚举 key 防脏值；审核队列显示「教师 · 德育处」。
 - **记住登录**：勾选 → 30 天持久会话；不勾 → 关闭浏览器即失效（桌面默认不勾，移动端默认勾选）。
 - **注册后引导认证（v1.8.0）**：注册成功页把「去完成身份认证」作为主按钮（直达 `/profile?tab=verification`，保留「先进入首页」）；手机版「我的」为未认证用户提供「账号认证」入口；个人中心认证面板适配 ≤640px 窄屏。
@@ -151,7 +152,7 @@ SurveyJS 问卷本体独立于活动：**发起活动时即可设计**，创建�
 - **新闻**：富文本正文（编辑器支持导入 Word 与 PDF 文字——PDF 只取文字层、扫描件提示不支持）、封面上传、编辑器插图，发布走审核。
 - **教程**：上传与审核。
 - **关于页**：固定五块富文本（关于社团 / 关于一中 / 关于网站 / 联系我们 / 校园一览）+ 社团概览，不按块拆权限（`about.manage_aboutpage`）。
-- **校园全景图**（[ADR-0022](adr/0022-campus-panorama-library.md)）：等距柱状全景入库时自动切多级瓦片 + 低清预览，浏览侧只吃瓦片（避开移动端 GPU 纹理上限）；支持 DJI Fly / DJI GO 4 球面全景与 zip 导入。
+- **校园全景图**（[ADR-0022](adr/0022-campus-panorama-library.md)）：等距柱状全景入库时自动切多级瓦片 + 低清预览，浏览侧只吃瓦片（避开移动端 GPU 纹理上限）；支持 DJI Fly / DJI GO 4 球面全景与 zip 导入。2026-12-25 起 `panorama` app 并入 `about`（表名、`/panorama/` 路径与页面不变；权限迁为 `about.manage_panoramas`）。
 - **站点政策**：`GET /site-policy/` 下发运行时策略的公开子集，前端据此开关功能（[ADR-0010](adr/0010-runtime-site-policy.md)）。
 
 ---
@@ -167,7 +168,7 @@ SurveyJS 问卷本体独立于活动：**发起活动时即可设计**，创建�
 
 ## 8. 审核（[ADR-0017](adr/0017-unified-moderation-system.md)）
 
-统一的一套队列，桌面 `/#/reviews`，手机 `/#/m/review`。共六张桌：
+统一的一套队列，桌面 `/#/reviews`，手机 `/#/m/review`。共五张桌（举报案模块已于 2026-12-25 整体移除——模型 / 端点 / 权限 / 前端举报入口一并删除）：
 
 | 桌 | 处理什么 |
 |---|---|
@@ -175,7 +176,6 @@ SurveyJS 问卷本体独立于活动：**发起活动时即可设计**，创建�
 | 密码重置 | 忘记密码的手动重置申请 |
 | 内容 | 新闻 / 活动 / 教程发布送审（三张子桌共用一条队列） |
 | 意见反馈 | 用户反馈 |
-| 举报案 | 评论 / 内容举报；成立时按对象执行默认处置（内容下架 / 评论墓碑 / 全站禁言） |
 | 明信片 | AI 判定不匹配的登记复核（双面照片 + AI 结论 + 通过 / 不通过 + 备注） |
 
 各桌共用同一套「下一条」流转；取数规则在 `frontend/src/utils/reviewDesk.ts`，两端共用、勿复制。流程细则见 [审核系统指南](guides/moderation.md)。
@@ -184,7 +184,7 @@ SurveyJS 问卷本体独立于活动：**发起活动时即可设计**，创建�
 
 ## 9. 通知与运营
 
-- **站内通知**：按来源可开关；未读红点 30 s 轮询 + 窗口可见 / 聚焦刷新。
+- **站内通知**：按来源可开关；未读红点 30 s 轮询 + 窗口可见 / 聚焦刷新。通知页（桌面与手机版）在标题下列出**摘要行**，可展开「查看详情」看载荷字段（中文标签、结果值翻译）；所有通知类型通用。
 - **横幅公告**、**全站禁言**。
 - **全站弹窗公告**（[ADR-0042](adr/0042-site-wide-popup-announcement.md)）：后台发布 → 登录即弹窗；可导入 PDF / Word 并**按原排版渲染**（pdf.js / docx-preview，不转站内富文本）；受众可选全站 / 注册用户 / 认证用户 / 认证社员 / 管理员；可选同步发邮件到已认证邮箱；关闭即已读（服务端台账），后台可看已读人数 / 阅读率 / 逐人明细。
 - **有效期群发**：`manage.py send_validity_broadcast`（支持 `--dry-run`）。
@@ -221,7 +221,7 @@ SurveyJS 问卷本体独立于活动：**发起活动时即可设计**，创建�
 - **同源内容**：直接查主站同一数据库，可见性复用公开过滤（已发布 + 已过审；活动限公开受众且不含征集），不做二次发布。
 - **配图**：服务端先定尺寸——封面 / 列表缩略图居中裁切（头条 960×480、列表 440×280），正文图 / 头图 / 教程封面只限宽不放大；每个 `<img>` 写真实 `width` / `height`（IE6 只认属性像素）；同源 WebP / AVIF 用 `<picture>` 做渐进增强，旧浏览器落到基线 JPEG（IE3 的正文 PNG/BMP/TIFF 也转 JPEG）；外链图只给「未自动加载」占位、服务端不代理；SVG / HEIC 等转不了的格式给文字说明；原图丢失给文字占位。
 - **环境标识**：test 环境顶部挂 TEST 横幅（含「返回生产」），生产页脚给「测试环境」入口；页脚有版本 chip 与「更新日志」页 `/legacy/changelog/`（与主站同一份发行说明）。
-- **响应策略**：成功页 / 404 走 60 秒共享缓存（按 UA 分键 `Vary: User-Agent`，不随 Cookie 变化），400 / 429 不缓存；页面按 IP 公开读限流 300 次/分（与 `/about/`、`/panorama/` 共用额度），兜底图端点独立 1200 次/分、缓存 7 天；`noindex`。行为与改动约束见 [旧浏览器精简版](guides/legacy-readonly.md)。
+- **响应策略**：成功页 / 404 走 60 秒共享缓存（按 UA 分键 `Vary: User-Agent`，不随 Cookie 变化），400 / 429 不缓存；页面按 IP 公开读限流 300 次/分（与 `/about/`、`/panorama/` 共用额度），兜底图端点独立 1200 次/分、缓存 7 天；`noindex`。`/legacy/` 与 `/legacy-retro/` 自 2026-12-21 起**纳入风控**（不再豁免）：按匿名口径计分（不读 session），被封网段访问只读页返回 403 提示页（legacy 自己的模板渲染，带 `Retry-After` / `Cache-Control: no-store`）。行为与改动约束见 [旧浏览器精简版](guides/legacy-readonly.md)。
 
 ---
 
@@ -231,12 +231,14 @@ SurveyJS 问卷本体独立于活动：**发起活动时即可设计**，创建�
 - **容器化部署**：CI 构建镜像（`image.yml`）→ `Deploy` 登记 → 服务器 `club-deploy.timer` 在夜间窗口内重建容器；宿主机只留 nginx / PG / pgbouncer / Redis 与运行时资产。
 - **更新与回滚**：发布走 SemVer（`release.yml` + Milestone），部署走容器 CD（`deploy.sh stage/apply/now/rollback`），apply 前自动 `pg_dump`、健康检查失败自动回滚；旧「GitHub Release + 更新守护进程」已于 2026-11-20 弃用，更新器代码与 `UpdaterPolicy` 表于 2026-11-21 删除。
 - **版本可见**：页脚常驻版本号（发布版 `vX.Y.Z`；开发版 `vX.Y.Z+距 tag 提交数`，如 `v1.1.1+2`，悬停看完整版本、提交与构建时间）；发新版后首次访问弹一次「更新了什么」，按发行说明版本判，只列社员可见改动（`ci` / `test` / `chore` / `build` 不进）；页脚「更新日志」入口展示最近 5 次发版。`GET /version/`、`GET /changelog/`、`GET /changelog/history/` 公开可查。
-- **运行时旋钮**：四张单例策略表（Auth / RateLimit / Upload / Content，[ADR-0046](adr/0046-site-settings-split.md)），后台可改、免重启。
+- **运行时旋钮**：五张单例策略表（Auth / RateLimit / Upload / Content + 后台「风控系统」的 `RiskPolicy`，[ADR-0046](adr/0046-site-settings-split.md)），后台可改、免重启。
 - **统一数据根**：`media/`、`private_media/`、`data/` 的布局与换根剧本见 [统一数据根](operations/data-root.md)。
-- **风控封禁**（`accounts/risk.py`）：按 R1 扫描敏感路径 / R2 404 洪水 / R3 登录撞库 / R6 设备令牌 UA 家族不符（同一令牌换成另一 UA 家族 → 吊销该令牌；同 IP 60 分钟内 5 枚令牌触发 → 封 IP）四条规则自动封 IP 网段（IPv4 `/32`、IPv6 `/64`），默认即拦、`RISK_BAN=0` 可整体停用；登录用户与 `/auth/` `/admin/` 等入口永不被封。后台「账户 → 风控封禁」可解封 / 把候选转正式，服务器侧可用 `manage.py lift_ban` 应急；「账号设备」支持封禁单台设备（登录 403）。
+- **风控封禁**（`accounts/risk.py`）：按 R1 扫描敏感路径 / R2 404 洪水 / R3 登录撞库 / R6 设备令牌 UA 家族不符（同一令牌换成另一 UA 家族 → 吊销该令牌；同 IP 60 分钟内 5 枚令牌触发 → 封 IP）四条规则自动封 IP 网段（IPv4 `/32`、IPv6 `/64`），默认即拦、`RISK_BAN=0` 可整体停用；登录用户与 `/auth/` `/admin/` 等入口永不被封（`/legacy/` 自 2026-12-21 起不再豁免）。后台「账户 → 风控封禁」可解封 / 把候选转正式，服务器侧可用 `manage.py lift_ban` 应急；「账号设备」支持封禁单台设备（登录 403）。
+- **风控评分层与自研挑战（2026-12-25，影子先行）**：按 IP 前缀 1 小时窗口累加信号分（0–29 放行 / 30–59 观察 / 60–79 挑战 / 80–99 限流 / ≥100 封禁），后台「风控系统」分栏配置（`RiskPolicy`：评分总开关 + 挑战 / 429 / 评分封禁三个分档开关 + 人机校验模式与 PoW 难度），**默认全关**。挑战档对浏览器导航出自研 **PoW 挑战页**（`/auth/risk-challenge/`，通过发 `risk_pass` Cookie 30 分钟、7 天 3 次升 24 小时）；限流档回 429 + `Retry-After`（`reason=risk_throttled`）；封禁档落 `RiskBan` 规则 `r9_score`（1h → 6h → 1d，仅匿名）。8 个原 Turnstile 入口（注册 / 找回密码 / 重置密码 / 重发认证邮件 / 游客投票 / 明信片登记 / 明信片建议 / 匿名反馈）共用 `challenge_mode`（turnstile / pow / off）。总览页给计数、分数直方图、分位数阈值建议、挑战通过率与最近封禁；`manage.py risk_report` 同源输出；未启用时只观察不计分。**评分状态**页列出当前小时桶每个 IP 前缀的分数 / 档位 / 信号；**观察档（30–59）IP 情报**可选接入 ipchaxun（默认关，只读观察、不改分档）：命中时异步查一次（归属地 / ASN / 代理分 / hosting / 威胁等级）并在该页展示，缓存 24h、每日查询有上限。2026-12-27 起安全中心的登录定位也优先用 ipchaxun（配了 API Key 时），失败回退 ip2region。
 - **已验证爬虫有限豁免**（`accounts/crawler.py`，2026-12-25）：搜索引擎爬虫经 FCrDNS（PTR 后缀白名单 + 正查回同一 IP）验证后，公开只读请求（GET / HEAD、非 `/auth/` `/admin/`）可免发设备令牌、免 R2 404 洪水计分；其余（R1 扫描敏感路径、登录、写操作、限流）照旧。开关 `crawler_exempt_enabled` 默认关 = 只记「已验证爬虫」计数观察。验证结果缓存 24 h（失败 1 h），另有每小时 120 次 DNS 查询预算。
 - **设备令牌激活与回收**（2026-12-25）：`DeviceTokenMiddleware` 验签通过（非本次新签发）时写 `last_seen_at`（激活，只写首次）；签发后 1 小时仍未被带回来的令牌由 `purge_unactivated` 惰性回收（挂 `record_issue`，每小时最多一批 500 行，封禁行不删）；`manage.py device_token_gc [--all|--dry-run|--backfill-used]` 手动 / 上线清存量。
 - **后台入口白名单**：`.env` 的 `ADMIN_ALLOWED_IPS` 非空时，只有名单内来源能访问 `/admin/`，其余一律 404；留空 = 不限制。
+- **原生图像内核**（`native/club_native`，Rust PyO3）：legacy 转码与全景切片的像素计算走原生扩展（baseline / progressive JPEG），释放 GIL；异常 / 缺扩展 / `NATIVE_IMAGE_ENABLED=0` 时自动回退 Pillow；镜像 `rust-builder` 阶段编译，CI `backend` 用 `REQUIRE_NATIVE_IMAGE=1` 强制测真实原生路径。
 
 ---
 
@@ -268,7 +270,7 @@ SurveyJS 问卷本体独立于活动：**发起活动时即可设计**，创建�
 accounts/     账号、登录、认证、会话、能力投影
 activities/   活动（众议/征集/展示/调研）与问卷
 events/       活动壳 + 形态模块 modules/postcard（通用 CRUD 已下线）
-about/        关于页五块内容
+about/        关于页五块内容 + 校园全景图（2026-12-25 并入）
 announcements/全站弹窗公告与已读台账
 attachments/  统一附件与 tus 可续传上传
 common/       站点策略、富文本清洗、公开策略视图
@@ -276,12 +278,13 @@ exam_board/   考试看板（批次课表 + 误刊广播）
 legacy/       旧浏览器只读版（`/legacy/` 与复古前端 `/legacy-retro/`，服务端直出 HTML，GET / HEAD）
 messaging/    评论区 / 私信 / 通知 / 横幅
 news/         新闻
-panorama/     校园全景图（瓦片化）
 recruitment/  招生与加入
-reviews/      统一审核队列（六张桌）
+reviews/      统一审核队列（五张桌）
 tasks/        任务与标签
 tutorials/    教程
 frontend/     React SPA（src/ · e2e/ · dist/）
+riskboard/    风控系统后台（总览 + RiskPolicy 开关 + 评分状态页）
+native/club_native/  Rust 原生图像扩展（PyO3，可选加速）
 scripts/      install.sh / install-docker-host.sh / deploy.sh / pack-release.sh / pack-debug.sh / release_notes.py
 ```
 

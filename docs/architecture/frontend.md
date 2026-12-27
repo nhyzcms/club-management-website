@@ -90,7 +90,7 @@ frontend/
 `components/` 分组职责（不逐个穷举）：
 
 - **布局与守卫**：`AppShell`（全站顶栏/移动抽屉/用户菜单/未认证提醒/横幅公告/回顶/页脚）、`UserMenu`（顶栏头像菜单：`个人中心 / 私信 / 通知 / 待办 / 任务 / 活动 / 反馈 / 审核队列` 按能力裁剪，**「后台管理」只在 `utils/roles.ts::canAccessAdmin(role.variant)` 为真时出现**，即 `admin` / `superadmin` 两种 `is_staff` 徽章）、`PageChrome`（AppShell 的 embed 变体）、`ProtectedRoute`、`SessionGuard`、`LoginModal` + `LoginModalProvider`、`SessionSupersedeModal`、`ShellVersionGate`（App 壳版本闸门：版本码过低时提示下载新版 APK，可暂时跳过）、`AnnouncementHost`（全站弹窗公告宿主：进入站点后拉 `/announcements/active/` 逐条弹，关闭即记已读）、`ChangelogHost`（页脚版本号 + 发版更新弹窗：读 `/version/` 与 `/changelog/`，按**发行说明版本**判——本地记录的上次版本与 `/changelog/` 的 `version` 不同且有说明时弹一次，首次访问只记录不弹，不再看 `channel`（生产常跑 tag 之后的 dev 构建）；页脚「更新日志」入口另读 `/changelog/history/?limit=5`，按版分节展示最近 5 次发版；页脚发布版显示 `vX.Y.Z`、开发版显示 `v<base_version>+<距 tag 提交数>`（如 `v1.1.0+3`），悬停给完整版本号、提交与本地时区构建时间）。
-- **内容与活动**：`CommentSection`（评论树，含协管 UI）、`MessageThread`（私信/任务讨论线程）、`Avatar`、`ReportButton`、`AuthorReviewBanner`（作者视角审核状态横幅）、`Pagination`、`ArticleToc`（正文目录）、`ClubFeed` + `feed/FeedCards`（首页动态流）。
+- **内容与活动**：`CommentSection`（评论树，含协管 UI）、`MessageThread`（私信/任务讨论线程）、`Avatar`、`AuthorReviewBanner`（作者视角审核状态横幅）、`Pagination`、`ArticleToc`（正文目录）、`ClubFeed` + `feed/FeedCards`（首页动态流）。
 - **表单与编辑器**：`RichTextEditor`（Tiptap 封装）、`DocxPreview`、`UserSearchSelect`（用户搜索选择器）、`MentionField`（@ 提及）、`CommentThreadStatusField`（评论线程开关）、`PasswordInput`、`SurveyFill`。
 - **视图部件**：`TaskGantt`（frappe-gantt 甘特）、`TaskTimeline`（任务时间线）。
 - **看板娘**：`mascot/MascotHost`、`mascot/loadWidget`（懒加载 chunk）、`mascot/speak`（气泡喊话）。
@@ -135,7 +135,7 @@ frontend/
 | `/m/join/form` | `MobileJoinFormPage` |  | 手机版加入问卷 |
 | `/m/me` | `MobileMePage` |  | 手机版「我的」（工作 / 常用 / 更多分组，含外观切换） |
 | `/m/about-app` | `MobileAboutAppPage` |  | 「关于 APP」（App 图标 / 版本 / 开源协议与链接）；仅 App 壳内可达，浏览器访问重定向到 `/m/me` |
-| `/m/review` | `MobileReviewPage` | ✅ | 手机版审核台（身份 / 内容 / 意见反馈 / 举报案，权限按能力键派生） |
+| `/m/review` | `MobileReviewPage` | ✅ | 手机版审核台（身份 / 内容 / 意见反馈，权限按能力键派生） |
 | `/m/inbox` | `MobileInboxPage` | ✅ | 手机版待办（需已认证） |
 | `/m/notifications` | `MobileNotificationsPage` | ✅ | 手机版通知中心（「加载更多」分页） |
 | `/m/tasks` | `MobileTaskListPage` | ✅ | 手机版任务列表（状态 / 优先级 / 搜索） |
@@ -169,11 +169,11 @@ frontend/
 | `/tasks/:id/edit` | `TaskFormPage` | ✅ | 编辑任务 |
 | `/messages` | `MessagePage` | ✅ | 私信（无选中会话） |
 | `/messages/:id` | `MessagePage` | ✅ | 私信（指定会话） |
-| `/notifications` | `NotificationsPage` | ✅ | 通知中心；手机 UA 由 `MobileAware` 改道到对应 `/m` 页面 |
+| `/notifications` | `NotificationsPage` | ✅ | 通知中心（摘要行 + 可展开详情）；手机 UA 由 `MobileAware` 改道到对应 `/m` 页面 |
 | `/inbox` | `InboxPage` | ✅ | 「待办」聚合（任务/活动/私信等 kind 合并）；手机 UA 由 `MobileAware` 改道到对应 `/m` 页面 |
 | `/feedback` | `FeedbackPage` |  | 意见反馈（匿名可提交） |
 | `/feedback/:id` | `FeedbackDetailPage` | ✅ | 反馈详情与处理 |
-| `/reviews` | `ReviewQueuePage` | ✅ | 审核队列（内容/身份/反馈/举报分栏）；手机 UA 由 `MobileAware` 改道到对应 `/m` 页面 |
+| `/reviews` | `ReviewQueuePage` | ✅ | 审核队列（内容/身份/反馈分栏）；手机 UA 由 `MobileAware` 改道到对应 `/m` 页面 |
 | `/exam` | `ExamBoardPage` |  | 考试看板（访客可看，独立全屏布局；2026-12 起为动态播报舞台）；手机 UA 下不渲染看板本体：持 `can_manage_exam` 直接进编辑面板，其他人显示「请用大屏打开」引导 |
 | `/schedule` | `SchedulePage` |  | 课表下载 |
 | `/tutorials` | `TutorialListPage` |  | 教程列表 |
@@ -183,7 +183,7 @@ frontend/
 | `/join/form` | `JoinFormPage` |  | 填写自我介绍问卷（`SurveyFill`） |
 | `/join/editor` | `JoinEditorPage` | ✅ | 编辑自我介绍问卷（复用 `SurveyCreatorPage`） |
 | `/register` | `RegisterPage` |  | 自助注册（用户名 + 双密码 + 真实姓名 / 身份 + Turnstile；成功即登录、进入社员认领阶段） |
-| `/verify-email` | `VerifyEmailPage` |  | 邮箱认证落地页（邮件链接带 `?uid=&token=`） |
+| `/verify-email` | `VerifyEmailPage` |  | 邮箱认证 / 绑定落地页（邮件链接带 `?uid=&token=`，绑定另带 `&email=&action=bind`） |
 | `/verify-email-pending` | `VerifyEmailPendingPage` |  | 重发认证邮件（`?email=` 可预填） |
 | `/v` | `MemberLookupPage` |  | 编号查询入口（摄像头扫工牌 Code128 条码 / 手动输入；12 位载荷免额度，8 位编号 / 真实姓名按身份额度） |
 | `/v/:code` | `MemberVerifyPage` |  | 社员识别码公开校验页（`?s=` 签名；只出最小公开字段） |
@@ -208,7 +208,7 @@ frontend/
 - **刷新改道**：`utils/uaSwitch.ts` 的 `TO_MOBILE` / `TO_DESKTOP` 也登记了这批页面
   （含 `/tasks/:id` 的数字 id 特判），否则切换 UA 类别刷新时会掉回 `/m` 首页。
 - **共用逻辑**：审核台的取数与「跳过已浏览条目」规则抽到 `src/utils/reviewDesk.ts`，桌面 `ReviewQueuePage`
-  与手机 `MobileReviewPage` 共用 `deskTabs()` / `firstIdentity()` / `firstContent()` / `firstFeedback()` / `firstReport()` / `firstPostcard()`。
+  与手机 `MobileReviewPage` 共用 `deskTabs()` / `firstIdentity()` / `firstContent()` / `firstFeedback()` / `firstPostcard()`（`firstReport()` 随举报案模块 2026-12-25 移除）。
   新增审核桌时必须改这一处，否则两端会漂移（`src/utils/__tests__/reviewDesk.test.ts` 锁定顺序与可见性）。
 - **页面框架**：二级页统一用 `components/MobilePage.tsx`（返回 + 标题 + 右侧操作 + 底部 tab）；
   样式在 `styles/mobile-work.css`（`mw-` 前缀），审核内容预览直接复用 `ReviewPreview`，
@@ -244,14 +244,14 @@ URL 查询参数约定（hash 部分之后）：tab 状态用查询参数（如 
 
 | 模块 | 前缀 | 覆盖 |
 |------|------|------|
-| `api/client.ts` | `/auth` | 登录/登出/`me`/资料/改密/密码重置/注册/邮箱认证/会话列表/用户检索/社员查询（含额度）/收件箱；`api/security.ts` 另封装安全中心（设备 / 登录记录 / TOTP / 恢复代码） |
+| `api/client.ts` | `/auth` | 登录/登出/`me`/资料/改密/密码重置/注册/邮箱认证/会话列表/用户检索/社员查询（含额度）/收件箱；`api/security.ts` 另封装安全中心（设备 / 登录记录 / TOTP / 恢复代码 / 邮箱绑定 EmailPanel） |
 | `api/news.ts` | `/news` | 列表/详情/我的/增删改/图片上传/featured/hot/tags/overview/feed |
 | `api/tasks.ts` | `/tasks` | 任务 CRUD、认领/审批/完成/指派等动作、标签 |
 | `api/activities.ts` | `/activities` | 活动 CRUD、生命周期动作、问卷 schema、征集/展品 |
 | `api/postcard.ts` / `api/postcardAdmin.ts` | `/events/postcard` | 公开侧：门户 / 登记 / 查询 / 历史；管理侧：配置 / 条码 / AI / 复核 / 记录 / 统计 / 签收 |
 | `api/song.ts` | `/events/song` | 学生：portal / 公告确认 / 投稿 / 撤回 / 复核 / 歌单；教师：配置与撤销 / 公告上传 / 审核与撤销 / 周计划 / 重抽与撤销 / 学生资料 / 统计；广播：今日 / 播放动作与撤销 / 停跑 / 恢复 |
 | `api/messaging.ts` | `/messaging` | 私信会话、通知、评论线程、未读数、横幅公告 |
-| `api/reviews.ts` / `api/feedback.ts` / `api/reports.ts` | `/reviews` | 发布审核、意见反馈、举报案 |
+| `api/reviews.ts` / `api/feedback.ts` | `/reviews` | 发布审核、意见反馈（`api/reports.ts` 随举报案模块 2026-12-25 移除） |
 | `api/identityReviews.ts` | `/auth` | 身份审核（预约认证、证明投递） |
 | `api/about.ts` | `/about` | 关于页读写 |
 | `api/panorama.ts` | `/panorama` | 全景图列表/详情、导入（multipart）、改/删/重切片；`listAll()` 逐页拉全 |
@@ -286,7 +286,7 @@ try {
 
 站点策略 `sitePolicy.ts` 是模块级单例：`fetchSitePolicy()` 在 App 启动时拉取并合并 `DEFAULTS`，`useSitePolicy()` / `useSitePolicyReady()` 订阅快照。`turnstile_enabled`、`dms_enabled`、`comments_enabled`、`verification_enabled`、`registration_enabled` 等开关据此驱动前端显隐（如关闭私信时导航与收件箱相应收敛）；拉取失败静默回退默认值（默认与后端一致，均为开启）。
 
-`src/types/` 按域放纯类型（`news / tasks / activities / messaging / profile / inbox / feed / feedback / reports / reviews / identityReviews / panorama / announcements / pagination`），并含少量展示常量（状态中文标签、配色映射等），不 import React。
+`src/types/` 按域放纯类型（`news / tasks / activities / messaging / profile / inbox / feed / feedback / reviews / identityReviews / panorama / announcements / pagination`（`types/reports.ts` 已随举报模块移除）），并含少量展示常量（状态中文标签、配色映射等），不 import React。
 
 ## 身份与会话
 
@@ -311,7 +311,7 @@ try {
 - **下线提示（多端登录 / 挤号）**：`SessionGuard` 注册回调并在已登录时每 15s 轮询 `api.me()`；被下线的响应（类型化 `session_superseded`，含 `revokedReason` + 接管设备名/IP/时间）触发 `SessionSupersedeModal`（幂等展示，已显示则不覆盖），文案按 `sessionEndedMessage()` 区分「名额已满被替换 / 在个人中心被下线 / 设备重登 / 安全吊销」，确认后重新打开登录弹窗。未登录则不轮询。
 - **登录态变化广播**：登录（`LoginModal` 的 `onLoggedIn`）与登出（`AppShell` 用户菜单的 `api.logout()`）都自增 `authNonce`；`AppShell`、受保护路由、`SessionGuard` 据此重新拉取身份，避免同页登出后本地 `user` 状态过期。
 - **陌生设备挑战**：`api.login()` 收到 202 + `reason: "new_device"` 时，`LoginModal` 原地切到二次验证界面（TOTP / 邮箱码 / 安全问题 / 恢复代码），验证通过后再走 `onLoggedIn`；无 2FA 豁免（`must_bind_2fa`）则跳 `/#/security?bind=1`。不要在别处复制这套状态机。
-- **注册与认证链路**：`/register` 建登录身份（用户名 + 双密码 + 真实姓名 / 身份 + Turnstile），**注册成功即登录**；若名册存在匹配的未绑定行，进入**社员身份认领**阶段（可跳过、之后在个人中心「社员身份」补办——[ADR-0025](../adr/0025-member-identity.md)）。邮箱绑定与身份证明在登录后的「账号认证」面板（`components/profile/VerificationPanel`）；邮箱认证走邮件链接到 `/verify-email`，未认证登录被拒时跳 `/verify-email-pending` 重发。身份状态徽章由 `me.role` 驱动（见「能力投影」）。
+- **注册与认证链路**：`/register` 建登录身份（用户名 + 双密码 + 真实姓名 / 身份 + Turnstile），**注册成功即登录**；若名册存在匹配的未绑定行，进入**社员身份认领**阶段（可跳过、之后在个人中心「社员身份」补办——[ADR-0025](../adr/0025-member-identity.md)）。邮箱绑定 / 改绑在安全中心（`components/security/EmailPanel`，2026-12-25 起），身份证明与「发认证邮件」在登录后的「账号认证」面板（`components/profile/VerificationPanel`）；邮箱认证 / 绑定确认走邮件链接到 `/verify-email`，重发认证邮件入口 `/verify-email-pending`。身份状态徽章由 `me.role` 驱动（见「能力投影」）。
 
 ## 能力投影（permissions → UI）
 
@@ -321,7 +321,7 @@ try {
 |----------|------------------|
 | `can_manage_news` | 新闻列表的新建/编辑入口；`NewsFormPage` 打开前预检 |
 | `can_review_content` / `can_review_identity` | 审核队列入口（`AppShell`）；新闻列表的审核入口；`ReviewQueuePage` 分栏 |
-| `can_view_feedback` / `can_handle_reports` | 反馈详情可见性；审核队列入口与反馈/举报分栏 |
+| `can_view_feedback` | 反馈详情可见性；审核队列入口与反馈分栏 |
 | `can_change_activity` | 活动详情管理动作（编辑/生命周期）；`SurveyEditorPage` 编辑权限（或本人创建） |
 | `can_review_collections` | 活动征集复审（`CollectionPanel` 的 isReviewer） |
 | `can_edit_about` | 关于页/首页编辑入口；`JoinEditorPage` 问卷编辑权限 |

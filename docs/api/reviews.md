@@ -1,17 +1,19 @@
 # 审核系统 API
 
-审核系统（`/reviews/`）是职员侧的统一审核入口，台面上三张桌子：**发布审核**（新闻 / 活动 / 教程共用一条审核轴：通过 / 驳回 / 下架）、**意见反馈**（无对象投递箱：匿名 / 署名提交、了结）、**举报案**（有对象调查票：进行中 → 驳回 / 成立并处置）。统一审核台还挂着身份、密码重置与明信片复核三张桌，但它们的端点分别属于 accounts 与 events 形态模块，不在本模块——身份审核见 [accounts.md](accounts.md)，密码重置见 accounts，明信片见 [postcard.md](postcard.md)。
+审核系统（`/reviews/`）是职员侧的统一审核入口，台面上两张桌子：**发布审核**（新闻 / 活动 / 教程共用一条审核轴：通过 / 驳回 / 下架）与**意见反馈**（无对象投递箱：匿名 / 署名提交、了结）。统一审核台还挂着身份、密码重置与明信片复核三张桌，但它们的端点分别属于 accounts 与 events 形态模块，不在本模块——身份审核见 [accounts.md](accounts.md)，密码重置见 accounts，明信片见 [postcard.md](postcard.md)。
+
+> 2026-12-25 起**举报案模块已整体移除**：`ReportCase` / `ReportFiling` 模型、`/reviews/reports/*` 端点、`reviews.handle_report` 权限与前端举报入口均已删除，旧数据随迁移 `reviews/0015` 清除。
 
 > 全局约定（认证 / 错误 / 分页 / CSRF）见 [API 总览](README.md)。相关设计记录：[ADR-0017：统一审核系统](../adr/0017-unified-moderation-system.md)、[ADR-0003：不抽共享生命周期基类](../adr/0003-no-shared-task-proposal-lifecycle-base.md)、[ADR-0004：署名反馈媒体上传](../adr/0004-feedback-media-tus-resumable-upload.md)、[ADR-0005：访问控制原则](../adr/0005-access-control-principle.md)
 
 ## 概念与约定
 
-- 三个资源挂载于同一前缀（`reviews/urls.py`，DRF Router）：`/reviews/reviews/` 发布审核、`/reviews/feedbacks/` 意见反馈、`/reviews/reports/` 举报案。`GET /reviews/` 为 Router 根视图，仅列出子资源，不是业务端点。
-- 权限代号（`Meta.permissions`，ADR-0017）：`reviews.moderate`（发布审核）、`reviews.read_feedback`（查看并了结意见反馈）、`reviews.handle_report`（处理举报案）。`reviews.force_publish`（免审发布）作用于内容的创建路径，不经过本模块端点。
+- 两个资源挂载于同一前缀（`reviews/urls.py`，DRF Router）：`/reviews/reviews/` 发布审核、`/reviews/feedbacks/` 意见反馈。`GET /reviews/` 为 Router 根视图，仅列出子资源，不是业务端点。
+- 权限代号（`Meta.permissions`，ADR-0017）：`reviews.moderate`（发布审核）、`reviews.read_feedback`（查看并了结意见反馈）。`reviews.force_publish`（免审发布）作用于内容的创建路径，不经过本模块端点。`reviews.handle_report` 已随举报模块移除。
 - **审核（Review）**状态机（`reviews/lifecycle.py`）：`pending` 待审 →`approved` 通过 / `rejected` 驳回；`approved` →`removed` 下架；`removed` 可再 `approve` 重新上架。**驳回评语必填**，通过 / 下架评语选填。审核行恰好挂一个父级（新闻 / 活动 / 教程），只门控「公开展示」，不改对象自身生命周期。
 - 免审直通：持 `reviews.force_publish` 或站点策略 `content_review_enabled` 关闭时，新对象创建即 `approved`，不出现在待审队列。
 - **不能自己批准自己创建的内容**（`403 不能审核自己创建的内容`）：`approve` 动作校验宿主创建者，持 `reviews.force_publish` 者除外（他们本就走免审直通）。否则「创建权 + `reviews.moderate`」就能绕过审核轴；驳回 / 下架不在此限。
-- 审核动作写**通知**（category=`review`）：`approved` / `rejected` / `removed` 通知宿主主人（新闻作者 / 活动发起人 / 教程上传者）；反馈了结通知署名提交者。前端能力布尔见 [accounts.md](accounts.md)（`can_review_content` / `can_view_feedback` / `can_handle_reports`）。
+- 审核动作写**通知**（category=`review`）：`approved` / `rejected` / `removed` 通知宿主主人（新闻作者 / 活动发起人 / 教程上传者）；反馈了结通知署名提交者。前端能力布尔见 [accounts.md](accounts.md)（`can_review_content` / `can_view_feedback`）。
 - 对象侧的审核投影（`review_status` / `review_comment`、作者预览）见 [news.md](news.md)、[activities.md](activities.md)、[tutorials.md](tutorials.md)。征集作品的**复审**（录用 / 退稿）不是本模块的「审核」，见 [activities.md](activities.md)。
 - 列表端点统一走全局分页（`page` 参数，每页 20；响应为 `count` / `next` / `previous` / `results` 信封）。
 
@@ -28,11 +30,6 @@
 | GET | `/reviews/feedbacks/` | 登录 | `reviews.read_feedback` | 意见反馈列表 |
 | GET | `/reviews/feedbacks/{id}/` | 登录 | 署名创建人本人或 `reviews.read_feedback` | 反馈详情 |
 | POST | `/reviews/feedbacks/{id}/close/` | 登录 | `reviews.read_feedback` | 了结反馈 |
-| POST | `/reviews/reports/` | 已认证 | — | 提交举报（附到进行中案或开新案） |
-| GET | `/reviews/reports/` | 登录 | `reviews.handle_report` | 举报案列表 |
-| GET | `/reviews/reports/{id}/` | 登录 | `reviews.handle_report` | 举报案详情 |
-| POST | `/reviews/reports/{id}/dismiss/` | 登录 | `reviews.handle_report` | 驳回举报案 |
-| POST | `/reviews/reports/{id}/uphold/` | 登录 | `reviews.handle_report` | 成立并处置 |
 
 ## 端点详情
 
@@ -140,7 +137,7 @@
 |---|---|---|---|
 | `title` | string | 是 | 标题（≤200 字符） |
 | `description` | string | 否 | 详细说明，缺省为空串 |
-| `category` | string | 是 | 类别：`suggestion` 建议 / `complaint` 投诉 / `other` 其他（举报不是反馈类别，走举报案） |
+| `category` | string | 是 | 类别：`suggestion` 建议 / `complaint` 投诉 / `other` 其他 |
 | `contact` | string | 否 | 联系方式（≤100 字符），缺省为空串 |
 | `disclose_identity` | boolean | 否 | 默认 `false`（匿名）；`true` 时须登录，反馈记入 `creator` |
 | `turnstile_token` | string | 否 | 仅匿名且站点启用 Turnstile 时必带；已登录忽略 |
@@ -254,141 +251,3 @@
 **响应 `200 OK`**：详情对象，`status` 变为 `closed`，`closed_by` / `closed_at` / `close_note` 落库。**署名**反馈会通知提交者（事件 `closed`）；匿名反馈无提交者，不通知。
 
 **错误**：400 已了结（`{"detail": "当前状态不可了结"}`）；403；404。
-
-### 提交举报
-
-`POST /reviews/reports/`
-
-**认证**：已认证（登录且任一认证通道通过）；**权限**：—
-
-对**作为普通读者可见、且非自己**的新闻 / 活动 / 教程 / 评论 / 用户提交。同一对象同一时刻至多一张**进行中**案：第二人举报会作为新的一份举报附到该案上；同一人重复举报同一对象、或对象不可见 / 属于自己，都会被拒。
-
-**请求体**
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `target_type` | string | 是 | `news` / `activity` / `tutorial` / `comment` / `user` |
-| `target_id` | integer | 是 | 对象主键 |
-| `reason` | string | 是 | 举报理由（去空白后非空） |
-
-```json
-{ "target_type": "news", "target_id": 34, "reason": "内容含未经核实的指控" }
-```
-
-**响应 `201 Created`**
-
-```json
-{ "id": 5, "status": "open", "target_type": "news", "target_id": 34 }
-```
-
-`status` 为 `open`：新案即 `open`，附到既有进行中案时同样是 `open`；两种情况都返回 201 与案子的 `id`。
-
-**错误**
-
-| 状态码 | 场景 |
-|---|---|
-| 400 | `请填写举报理由` / `不支持的举报对象`（类型不在列表、`target_id` 非整数）/ `不能举报该对象`（对象不存在或对举报人不可见）/ `不能举报自己的内容` / `你已举报过该对象`（均为 `{"detail": …}`） |
-| 403 | 未登录或未完成账号认证 |
-| 429 | 举报节流：每用户每天 N 条（N 由站点策略 `reports_per_user_per_day` 决定，默认 10） |
-
-### 举报案列表
-
-`GET /reviews/reports/`
-
-**认证**：登录；**权限**：`reviews.handle_report`
-
-**查询参数**
-
-| 名称 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `status` | string | 否 | `open` 进行中 / `dismissed` 驳回 / `upheld` 成立并处置 |
-| `ordering` | string | 否 | `created_at` / `resolved_at`，默认 `-created_at` |
-| `page` | integer | 否 | 页码（全局分页，每页 20） |
-
-**响应 `200 OK`**
-
-```json
-{
-  "count": 1,
-  "next": null,
-  "previous": null,
-  "results": [
-    {
-      "id": 5,
-      "status": "open",
-      "target_type": "comment",
-      "target_id": 88,
-      "title": "这条内容纯属造谣……",
-      "resolved_by": null,
-      "resolved_at": null,
-      "resolution_comment": "",
-      "filings": [
-        {
-          "id": 6,
-          "reporter": { "id": 9, "username": "reporter", "nickname": "阿黄", "avatar": null },
-          "reason": "含人身攻击",
-          "created_at": "2026-09-18T10:00:00Z"
-        }
-      ],
-      "created_at": "2026-09-18T10:00:00Z",
-      "updated_at": "2026-09-18T10:00:00Z"
-    }
-  ]
-}
-```
-
-`title` 的取法：新闻 / 活动 / 教程取对象标题；评论取正文前 80 字（超出加 `…`）；用户取 `username`。`filings` 为该案下全部举报（每举报人一份）。
-
-### 举报案详情
-
-`GET /reviews/reports/{id}/`
-
-**认证**：登录；**权限**：`reviews.handle_report`
-
-返回列表中单案同形对象（200）。403 同上；404 案件不存在。
-
-### 驳回举报案
-
-`POST /reviews/reports/{id}/dismiss/`
-
-**认证**：登录；**权限**：`reviews.handle_report`
-
-**请求体**：`comment`（string，**必填**，去空白后非空）— 驳回理由。
-
-```json
-{ "comment": "经核实内容属实，不构成违规" }
-```
-
-**响应 `200 OK`**：案件对象，`status` 变为 `dismissed`，`resolved_by` / `resolved_at` / `resolution_comment` 落库。
-
-**错误**：400 `{"detail": "该举报案已结案"}`（非进行中）；400 `{"detail": "请填写驳回理由"}`；403；404。
-
-### 成立并处置
-
-`POST /reviews/reports/{id}/uphold/`
-
-**认证**：登录；**权限**：`reviews.handle_report`
-
-成立即按对象执行**默认处置**（ADR-0017 决策 4）：新闻 / 活动 / 教程把对应审核行置为**下架**（无审核行或非「通过」时不动该行，只结案；已下架则幂等）；评论执行墓碑处置；用户执行**全站禁言**。处置不要求操作者另持 `reviews.moderate` / `messaging` 权限。
-
-**请求体**
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `comment` | string | 否 | 处理说明，落 `resolution_comment`（用户对象时作禁言理由） |
-| `ends_at` | string | 否 | 禁言结束时间（ISO 8601，如 `2026-10-02T12:00:00+08:00`）；仅 `target_type=user` 有效，省略即永久禁言 |
-
-```json
-{ "comment": "确认违规，禁言两周", "ends_at": "2026-10-02T12:00:00+08:00" }
-```
-
-**响应 `200 OK`**：案件对象，`status` 变为 `upheld`，`resolved_by` / `resolved_at` / `resolution_comment` 落库。
-
-**错误**
-
-| 状态码 | 场景 |
-|---|---|
-| 400 | `{"detail": "该举报案已结案"}`（非进行中）；`{"detail": "结束时间格式无效"}`（`ends_at` 非空但无法解析） |
-| 400 | 处置被拒：`不能禁言自己` / `该用户已被禁言` / `结束时间须晚于当前时间`（均为 `{"detail": …}`） |
-| 403 | 未登录或未持 `reviews.handle_report` |
-| 404 | 案件不存在 |

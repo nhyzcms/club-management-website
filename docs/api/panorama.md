@@ -6,6 +6,8 @@
 
 挂载：`config/urls.py` 的 `panorama/` + app 内 router 前缀 `panoramas`，路径均为 `/panorama/panoramas/…`。列表响应为 DRF 分页信封（`PAGE_SIZE=20`）。
 
+> **实现归属（2026-12-25）**：原独立的 `panorama` app 已并入 `about`（`about/panorama_urls.py`、`about/tiling.py`、`about/services.py`；表名、`/panorama/` 路径、响应结构与切片产物都不变）。权限代号随 app 迁为 `about.manage_panoramas`（能力键仍是 `can_manage_panoramas`），管理命令 `import_static_panoramas` 住在 `about/management/commands/`。
+
 ## 为什么分层取片
 
 原静态全景页把 5~8MB 的整张原图交给 WebGL，移动端 GPU 纹理上限（4096 / 8192）直接超限。现在导入即切出：
@@ -30,13 +32,13 @@
 | 方法 | 路径 | 认证 | 权限 | 说明 |
 |---|---|---|---|---|
 | GET | /panorama/panoramas/ | 公开 | — | 全景图列表（仅已发布且可浏览），分页 |
-| POST | /panorama/panoramas/ | 登录 | `panorama.manage_panoramas` | 导入全景图（multipart：图片或 zip） |
+| POST | /panorama/panoramas/ | 登录 | `about.manage_panoramas` | 导入全景图（multipart：图片或 zip） |
 | GET | /panorama/panoramas/{id}/ | 公开 | — | 详情（含取片模板 / 层级表 / 初始视角） |
-| PUT / PATCH | /panorama/panoramas/{id}/ | 登录 | `panorama.manage_panoramas` | 改标题 / 描述 / 排序 / 公开 / 初始视角 |
-| DELETE | /panorama/panoramas/{id}/ | 登录 | `panorama.manage_panoramas` | 删除，连层级图一起回收 |
-| POST | /panorama/panoramas/{id}/reprocess/ | 登录 | `panorama.manage_panoramas` | 用存档原图重新切片 |
+| PUT / PATCH | /panorama/panoramas/{id}/ | 登录 | `about.manage_panoramas` | 改标题 / 描述 / 排序 / 公开 / 初始视角 |
+| DELETE | /panorama/panoramas/{id}/ | 登录 | `about.manage_panoramas` | 删除，连层级图一起回收 |
+| POST | /panorama/panoramas/{id}/reprocess/ | 登录 | `about.manage_panoramas` | 用存档原图重新切片 |
 
-**可见性**（读走「身份 + 可见性」，不门禁权限，[ADR-0005](../adr/0005-access-control-principle.md) 决策 8）：公开侧只返回 `is_published=true` **且** `status=ready` 的条目；持 `panorama.manage_panoramas` 者可见全部（含 `processing` / `failed`）。
+**可见性**（读走「身份 + 可见性」，不门禁权限，[ADR-0005](../adr/0005-access-control-principle.md) 决策 8）：公开侧只返回 `is_published=true` **且** `status=ready` 的条目；持 `about.manage_panoramas` 者可见全部（含 `processing` / `failed`）。
 
 **切片状态机**（非访问控制，由流水线写）：`processing`（创建后短暂停留）→ `ready` / `failed`。失败不丢记录，带 `error` 供排查，可 `reprocess`。
 
@@ -89,7 +91,7 @@
 ### 导入全景图
 `POST /panorama/panoramas/`
 
-**认证**：登录；**权限**：`panorama.manage_panoramas`
+**认证**：登录；**权限**：`about.manage_panoramas`
 
 **请求体**（`multipart/form-data`）
 
@@ -154,7 +156,7 @@
 }
 ```
 
-`source_url` 仅对持 `panorama.manage_panoramas` 者返回（字段掩码），其余人为 `null`。
+`source_url` 仅对持 `about.manage_panoramas` 者返回（字段掩码），其余人为 `null`。
 `status` 可能是 `failed`（切片失败）——此时记录已建、HTTP 仍为 201，请读 `error` 并调 `reprocess`。
 
 **错误**
@@ -162,7 +164,7 @@
 | 状态码 | 场景（`reason`） |
 |---|---|
 | 400 | 未带 `source`；`title` 为空；`too_large` / `unknown_format` / `unsupported_image` / `not_equirectangular` / `too_many_pixels` / `empty_file` / `bad_zip` / `no_image_in_archive` / `archive_too_large` / `unreadable_image` |
-| 403 | 匿名，或未持 `panorama.manage_panoramas` |
+| 403 | 匿名，或未持 `about.manage_panoramas` |
 
 ### 全景图详情
 `GET /panorama/panoramas/{id}/`
@@ -177,7 +179,7 @@
 ### 编辑全景图
 `PUT /panorama/panoramas/{id}/`、`PATCH /panorama/panoramas/{id}/`
 
-**认证**：登录；**权限**：`panorama.manage_panoramas`
+**认证**：登录；**权限**：`about.manage_panoramas`
 
 **可写字段**：`title` / `description` / `order` / `is_published` / `initial_yaw` / `initial_pitch` / `initial_fov`。
 其余字段（尺寸、元数据、切片产物、`status`、`origin`、`source_*`）均只读——它们由切片流水线写。
@@ -189,14 +191,14 @@
 ### 删除全景图
 `DELETE /panorama/panoramas/{id}/`
 
-**认证**：登录；**权限**：`panorama.manage_panoramas`
+**认证**：登录；**权限**：`about.manage_panoramas`
 
 **响应 `204 No Content`**。级联回收磁盘产物：层级图目录 + 预览图 + 缩略图（`post_delete` 信号，无定时任务）；原图同时删除。
 
 ### 重新切片
 `POST /panorama/panoramas/{id}/reprocess/`
 
-**认证**：登录；**权限**：`panorama.manage_panoramas`
+**认证**：登录；**权限**：`about.manage_panoramas`
 
 用存档原图重跑流水线（换源图后、切片失败后、想重调层级）。先清旧产物再重建，`tile_dir` 会换新（旧目录已回收）。
 
@@ -207,7 +209,7 @@
 | 状态码 | 场景 |
 |---|---|
 | 400 | 该条目没有存档原图；或切片失败（`reason: processing_failed`，`detail` 带底层原因） |
-| 403 | 无 `panorama.manage_panoramas` |
+| 403 | 无 `about.manage_panoramas` |
 | 404 | 条目不存在 |
 
 ## 前端取片（Marzipano）

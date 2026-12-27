@@ -29,7 +29,7 @@
 
 ## 硬约束（改这个 app 前先读）
 
-1. **只读、无状态**：不读 session、不写 Cookie、不写任何表。`MultiDeviceSessionMiddleware`、`PasswordChangeRequiredMiddleware`、`ValidityEnforcementMiddleware` 对 `/legacy`、`/legacy-retro`、`/legacy-new` 及其子路径整段豁免（`accounts/middleware.py:is_legacy_readonly_path()`）；响应不带 `Set-Cookie`，`Vary` 里也不出现 Cookie——否则共享缓存无法命中。**无尾斜杠的 `/legacy`、`/legacy-retro` 与 `/legacy-new` 也算只读路径**：漏掉这一跳，301 响应会带上设备 Cookie 与 `Vary: Cookie`，共享缓存从此命中不了入口。`Vary: User-Agent` 则是**所有页面都带**的（响应按 UA 分 IE3 / IE4 / 其他三套字节，见下），共享缓存按 UA 分键。
+1. **只读、无状态**：不读 session、不写 Cookie、不写任何表。`MultiDeviceSessionMiddleware`、`PasswordChangeRequiredMiddleware`、`ValidityEnforcementMiddleware` 对 `/legacy`、`/legacy-retro`、`/legacy-new` 及其子路径整段豁免（`accounts/middleware.py:is_legacy_readonly_path()`）；响应不带 `Set-Cookie`，`Vary` 里也不出现 Cookie——否则共享缓存无法命中。**无尾斜杠的 `/legacy`、`/legacy-retro` 与 `/legacy-new` 也算只读路径**：漏掉这一跳，301 响应会带上设备 Cookie 与 `Vary: Cookie`，共享缓存从此命中不了入口。`Vary: User-Agent` 则是**所有页面都带**的（响应按 UA 分 IE3 / IE4 / 其他三套字节，见下），共享缓存按 UA 分键。**风控不豁免**（2026-12-21 起）：`/legacy/`、`/legacy-retro/` 按匿名口径计分（`RiskGuardMiddleware` 不读 `request.user` / session），被封网段访问返回 legacy 自己的 403 提示页（`Retry-After` + `Cache-Control: no-store`），且不会给响应加上 `Vary: Cookie`。
 2. **可见性不自己发明**：一律复用 `reviews.visibility.public_q()`。活动另加 `audience="public"` 与类型白名单（`deliberation` / `exhibition` / `survey`）——**征集（collection）匿名永远不出现**。自己抄一份过滤条件，迟早把草稿 / 待审 / 仅成员内容漏给游客。
 3. **不用前端那套东西**：零 `<script>`、无 CSS 变量 / flex / grid / 圆角 / 阴影 / 双冒号伪元素；HTML 4.01 Transitional、全 px。标准页面样式集中在 `static/legacy/legacy.css`；复古前端用表格布局 + `static/legacy/legacy-retro.css`；IE3/IE4 兜底降级另有 `legacy-ie3.css` / `legacy-ie4.css`。
 4. **富文本走 `legacy/sanitize.py`**：不要换成主站的 `common.rich_text.sanitize_html()`——那个白名单放行 iframe / video / style，旧浏览器用不上还扩大攻击面。`style` / `script` / `iframe` / `object` / `embed` / `video` / `audio` / `canvas` / `svg` / `noscript` 整块删除。图片按四种情况处理（富文本正文见 `legacy/sanitize.py`；封面 / 展品 / 教程封面同样走 `legacy/queries.py:image_box()`，判断口径只有这一份）：
@@ -38,7 +38,7 @@
    - 同源 WebP / AVIF → `<picture><source>` + `/legacy/img/<token>.jpg` JPEG 兜底：现代浏览器看原图，IE 全系落到兜底图（`legacy/images.py`）；IE3 分支（`sanitize_legacy_html(..., ie3=True)`）额外把 PNG/BMP/TIFF 也转 JPEG 兜底；
    - 同源 SVG / HEIC 等连兜底都转不了的格式 → 文字说明，不输出破图标。
    **2026-12 起图片尺寸由服务端先定**：封面 / 列表缩略图走服务端居中裁切（`crop_url()`，如头条 960×480、列表 440×280），正文图 / 头图 / 教程封面只限宽不放大（`scaled_url()`，≤700 / ≤520）；每个 `<img>` 都写真实 `width` / `height`（IE6 只认属性像素），兜底格式统一基线 JPEG（`/legacy/img/<token>.jpg`），格式一律按文件头判断、不看扩展名。数据库有路径但磁盘原图已丢时，正文换「原图已丢失」文字、封面类换「暂无封面 / 暂无配图」，不把 404 地址交给 `<img>`。完整角色表与四条不变量见仓库 `legacy/README.md`。
-5. **响应头固定**：CSP `default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`，外加 `X-Robots-Tag: noindex, nofollow`、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`，以及 `Vary: User-Agent`（按 UA 分 IE3 / IE4 / 其他三套字节；永远不要加 `Vary: Cookie`）。`Cache-Control` **按状态给**：200 / 404 是 `public, max-age=60`；**400 / 429 必须 `no-store`**——否则限流页 / 错误页会被缓存分发给别的访客。兜底图端点单独设头：200 是 `public, max-age=604800`（7 天），404 是 `no-store` + `noindex`。
+5. **响应头固定**：CSP `default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`，外加 `X-Robots-Tag: noindex, nofollow`、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`，以及 `Vary: User-Agent`（按 UA 分 IE3 / IE4 / 其他三套字节；永远不要加 `Vary: Cookie`）。`Cache-Control` **按状态给**：200 / 404 是 `public, max-age=60`；**400 / 403 / 429 必须 `no-store`**——否则限流页 / 风控封禁页 / 错误页会被缓存分发给别的访客。兜底图端点单独设头：200 是 `public, max-age=604800`（7 天），404 是 `no-store` + `noindex`。
 6. **限流分两条额度**：所有页面先过 `common.throttles.PublicReadThrottle`，与 `/about/`、`/panorama/` **共用同一份按 IP 的读额度**（300 次/分）；`/legacy-retro/` 页面同样走这套额度。超出回 legacy 自己的 429 提示页并带 `Retry-After`。兜底图按 `LegacyImageThrottle` 独立计额度（1200 次/分）——一页可能十几张图，与页面共用 300 次/分会把正常浏览打成 429；但也不能不限（那是无上限的磁盘读 + 首次同步转码入口）。
 
 ## IE1–4 与复古前端（`/legacy-retro/`，2026-12）
@@ -60,7 +60,7 @@
 4. **正文清洗有 CPU 上限、结果复用**：入口按 `MAX_HTML_CHARS`（256KB）在标签边界截断并补一行说明；4KB 以上的结果按「正文 + 本站主机名」哈希缓存 7 天。**改清洗逻辑时把 `CACHE_TAG` 一起改**，否则旧结果还会被命中。整块删除（script / style / …）是线性扫描，不是可能超线性的正则。
 5. **兜底图先判像素再解码**：`MAX_PIXELS`（40MP）在 `Image.open()` 之后、`load()` 之前判掉——12000×12000 的 WebP 只有几百 KB，解码却要 GB 级内存，而转码发生在请求线程；`MAX_SOURCE_BYTES`（24MB）只挡体积。临时文件用 `tempfile.mkstemp` 唯一名，多 worker 并发转码不会互相覆写。
 
-缓存文件在 `CLUB_DATA_DIR/legacy-cache/`：token 含源图 mtime + size（源图换了 URL 就换），按年龄保留 7 天 + 1 天余量（不按张数淘汰；页面命中与图片请求会刷新 mtime，仍被引用的图不会进删除窗口）。**它是可重建缓存，不是站点数据**——别挪进 `MEDIA_ROOT` 当内容发；生产用 Redis 时给缓存后端设 `allkeys-lru`，避免正文缓存把内存顶死。
+缓存文件在 `CLUB_DATA_DIR/legacy-cache/`：token 含源图纳秒精度 mtime + size（源图换了 URL 就换；缓存 miss 时只有 token 与当前源版本一致才重建，旧 URL 不会把新图写进旧缓存键），按年龄保留 7 天 + 1 天余量（不按张数淘汰；页面命中与图片请求会刷新 mtime，仍被引用的图不会进删除窗口）。**它是可重建缓存，不是站点数据**——别挪进 `MEDIA_ROOT` 当内容发；生产用 Redis 时给缓存后端设 `allkeys-lru`，避免正文缓存把内存顶死。
 
 ## IE8 兼容性基线
 
