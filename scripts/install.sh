@@ -293,7 +293,10 @@ server {
     # HSTS / Alt-Svc，需在该块内重复声明，否则哈希产物的响应会缺这些头。
     location ~ "^/static/(.+\.[0-9a-f]{20}\..+)$" {
         alias $DIR/staticfiles/\$1;
-        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        # Live2D 的模型目录也含 20 位内容哈希。此正则块不继承下方 /static/ 的 gzip_static。
+        gzip_static on;
+        # 缺失的资源不能把 404 缓存一年。
+        add_header Cache-Control "public, max-age=31536000, immutable";
     }
     location /static/ {
         alias $DIR/staticfiles/;
@@ -327,6 +330,11 @@ server {
     location /media/ {
         alias $DIR/media/;
         expires 7d;
+        # 仅新闻正文图由服务端按内容识别格式、逐次分配 UUID，更新时地址随之变化。
+        # 子块继承本块的 alias 与全部安全头；封面可清除，缩略图可重建，仍按 7 天处理。
+        location ~ "^/media/news_content_images/[0-9a-f]{32}\.(jpg|png|gif|webp)$" {
+            expires 30d;
+        }
         # 封面/正文图是公开资源，缓存保持；但不能把 URL 通过 Referer 带给第三方（#439）。
         add_header Referrer-Policy "no-referrer" always;
         add_header X-Content-Type-Options nosniff always;

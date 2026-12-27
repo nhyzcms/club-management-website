@@ -6,7 +6,9 @@
 
 这里测的是 `nginx_doctor` 的解析与判定逻辑（纯函数 + 用样例配置跑命令）。
 """
+import re
 from io import StringIO
+from pathlib import Path
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -18,6 +20,25 @@ from common.management.commands.nginx_doctor import (
     missing_media_headers,
     parse_size,
 )
+
+class MediaCacheTemplateTest(SimpleTestCase):
+    def test_extended_cache_is_limited_to_uuid_inline_images(self):
+        script = Path(__file__).resolve().parents[2] / "scripts" / "install.sh"
+        config = script.read_text(encoding="utf8")
+        block = config.split("location /media/ {", 1)[1].split("\n    }", 1)[0]
+        pattern = re.search(r'location ~ "([^"]+)" \{\s*expires 30d;', block)
+        self.assertIsNotNone(pattern)
+        uuid = "abcd" * 8
+        for ext in ("jpg", "png", "gif", "webp"):
+            self.assertRegex(f"/media/news_content_images/{uuid}.{ext}", pattern[1])
+        for path in (f"attachments/{uuid}.jpg", f"news_covers/{uuid}.jpg",
+                     f"news_content_images/{uuid}.svg", "news_content_images/a.jpg",
+                     f"avatars/{uuid}.png", f"news_content_images/{uuid}.jpg.html"):
+            self.assertNotRegex("/media/" + path, pattern[1])
+        self.assertIn("expires 7d;", block)
+        self.assertEqual(missing_media_headers(config), [])
+        self.assertEqual(attachment_block_problems(config), [])
+
 
 #: 线上 2026-11-06 的实际形态（简化）：20M 且 /media/ 无任何头。
 DRIFTED = """
