@@ -74,8 +74,45 @@ def challenge_enabled() -> bool:
 
 
 def throttle_enabled() -> bool:
-    """评分到 throttle 档（80–99）真的回 429 + Retry-After。必须先开评分总开关。"""
+    """评分到 throttle 档（80–99）时启用真实限流（每分钟 N 次，超出 429）。必须先开评分总开关。"""
     return enabled() and bool(getattr(_policy(), "risk_throttle_enabled", False))
+
+
+def throttle_rpm() -> int:
+    """throttle 档每分钟允许的匿名非豁免请求数（后台 RiskPolicy.risk_throttle_rpm，默认 60）。"""
+    policy = _policy()
+    try:
+        return max(1, min(600, int(getattr(policy, "risk_throttle_rpm", 60) or 60)))
+    except Exception:  # pragma: no cover
+        return 60
+
+
+#: throttle 档限流窗口：1 分钟固定窗口（按 epoch 分钟切桶，窗口内计数）。
+THROTTLE_WINDOW = 60
+
+
+def throttle_allowed(prefix: str, now: float | None = None) -> bool:
+    """throttle 档真实限流：同一前缀每分钟最多 ``throttle_rpm()`` 次。
+
+    固定窗口计数（key = 当前分钟 + 前缀）；缓存故障 fail-open（返回 True）。
+    """
+    if not prefix:
+        return True
+    t = time.time() if now is None else now
+    window = int(t // THROTTLE_WINDOW)
+    key = f"rk:thr:{window}:{prefix}"
+    try:
+        cache.add(key, 0, timeout=2 * THROTTLE_WINDOW)
+        count = int(cache.incr(key) or 0)
+    except Exception:  # pragma: no cover - 缓存故障放行
+        return True
+    return count <= throttle_rpm()
+
+
+def throttle_window_retry_after(now: float | None = None) -> int:
+    """距离当前限流分钟窗口结束的秒数（1–60）。"""
+    t = time.time() if now is None else now
+    return max(1, int(THROTTLE_WINDOW - (t % THROTTLE_WINDOW)))
 
 
 def score_ban_enabled() -> bool:
@@ -472,9 +509,12 @@ def retry_after_seconds(now: float | None = None) -> int:
     return max(1, int(BUCKET_SECONDS - (t % BUCKET_SECONDS)))
 
 
-def throttled_response(request, prefix: str = ""):
-    """throttle 档的 429 响应：JSON（API）或短 HTML（导航），带 Retry-After。"""
-    retry = retry_after_seconds()
+def throttled_response(request, prefix: str = "", retry_after: int | None = None):
+    """throttle 档限流触发的 429 响应：JSON（API）或短 HTML（导航），带 Retry-After。
+
+    ``retry_after`` 默认取到当前小时桶结束（旧行为）；真实限流传分钟窗口的剩余秒数。
+    """
+    retry = retry_after_seconds() if retry_after is None else max(1, int(retry_after))
     accept = ""
     try:
         accept = request.headers.get("Accept", "") or ""

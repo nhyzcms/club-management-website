@@ -119,6 +119,7 @@ class AdminPageTest(TestCase):
             "risk_challenge_enabled": "on",
             "challenge_mode": "pow",
             "challenge_difficulty": "12",
+            "risk_throttle_rpm": "60",
             "observe_intel_daily_limit": "200",
         })
         self.assertEqual(resp.status_code, 302)

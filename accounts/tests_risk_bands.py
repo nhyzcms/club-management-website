@@ -17,49 +17,79 @@ def _fill(*signals: str) -> None:
 
 @override_settings(RISK_BAN_ENABLED=True)
 class ThrottleGateTest(TestCase):
+    """throttle 档（80–99）= 真实限流：每分钟 ≤rpm 次，超出 429。"""
+
     def setUp(self):
         cache.clear()
-        set_policy(risk_score_enabled=True, risk_throttle_enabled=True)
+        set_policy(
+            risk_score_enabled=True, risk_throttle_enabled=True, risk_throttle_rpm=1,
+        )
         # r3_login_spray(credential 50) + ip_hop(token 30) = 80 → throttle 档
         _fill("r3_login_spray", "ip_hop")
         self.assertEqual(risk_score.band_of(risk_score.score_of(PREFIX)), "throttle")
 
-    def test_json_429_with_retry_after(self):
+    def test_under_limit_passes_then_429_with_window_retry(self):
+        first = self.client.get(
+            "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
+        )
+        self.assertEqual(first.status_code, 200)  # 额度内：正常放行
         resp = self.client.get(
             "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
         )
         self.assertEqual(resp.status_code, 429)
         self.assertGreater(int(resp["Retry-After"]), 0)
-        self.assertLessEqual(int(resp["Retry-After"]), 3600)
+        self.assertLessEqual(int(resp["Retry-After"]), 60)
         self.assertEqual(resp.json()["reason"], "risk_throttled")
 
     def test_html_navigation_429(self):
-        resp = self.client.get("/", HTTP_ACCEPT="text/html", REMOTE_ADDR="127.0.0.1")
+        ok = self.client.get(
+            "/version/", HTTP_ACCEPT="text/html", REMOTE_ADDR="127.0.0.1",
+        )
+        self.assertEqual(ok.status_code, 200)
+        resp = self.client.get(
+            "/version/", HTTP_ACCEPT="text/html", REMOTE_ADDR="127.0.0.1",
+        )
         # 导航请求的 429 会被站点统一的 ThrottleHTMLMiddleware 换成标准 429 页
         self.assertEqual(resp.status_code, 429)
         self.assertIn("后可重试", resp.content.decode())
 
+    def test_default_rpm_is_60(self):
+        from common.policy import SitePolicy
+
+        self.assertEqual(SitePolicy.defaults().risk_throttle_rpm, 60)
+
+    def test_window_resets_next_minute(self):
+        prefix = "203.0.113.9/32"
+        self.assertTrue(risk_score.throttle_allowed(prefix, now=120.1))
+        self.assertFalse(risk_score.throttle_allowed(prefix, now=120.5))
+        self.assertTrue(risk_score.throttle_allowed(prefix, now=180.0))
+        self.assertEqual(risk_score.throttle_window_retry_after(now=120.0), 60)
+        self.assertTrue(1 <= risk_score.throttle_window_retry_after(now=120.1) <= 60)
+
     def test_off_by_default(self):
         set_policy(risk_throttle_enabled=False)
-        resp = self.client.get(
-            "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
-        )
-        self.assertEqual(resp.status_code, 200)
+        for _ in range(3):
+            resp = self.client.get(
+                "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
+            )
+            self.assertEqual(resp.status_code, 200)
 
     def test_auth_entry_exempt(self):
-        resp = self.client.get(
-            "/auth/csrf/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
-        )
-        self.assertNotEqual(resp.status_code, 429)
+        for _ in range(3):
+            resp = self.client.get(
+                "/auth/csrf/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
+            )
+            self.assertNotEqual(resp.status_code, 429)
 
     def test_logged_in_user_exempt(self):
         user = User.objects.create_user(username="throttle-user", password="pw-test-123")
         client = Client()
         client.force_login(user)
-        resp = client.get(
-            "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
-        )
-        self.assertEqual(resp.status_code, 200)
+        for _ in range(3):
+            resp = client.get(
+                "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
+            )
+            self.assertEqual(resp.status_code, 200)
 
 
 @override_settings(RISK_BAN_ENABLED=True)
