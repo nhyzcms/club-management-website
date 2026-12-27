@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { api } from "../api/client";
 import { CARD_NO_IDENTITIES } from "../types/profile";
 import { useLoginModal } from "./LoginModalProvider";
 import ProfileCompletionModal from "./ProfileCompletionModal";
@@ -71,7 +70,7 @@ function onOwnProfileEditPage(loc: { pathname: string; search: string }, userId:
  * 保证「登出再登录」或换设备登录都会重新提醒，直到资料补齐。
  */
 export default function ProfileCompletionHost() {
-  const { authNonce } = useLoginModal();
+  const { loadSession } = useLoginModal();
   const navigate = useNavigate();
   const location = useLocation();
   // 只在登录态变化时判定一次，所以位置用 ref 读「判定那一刻」的值，避免每次切页都重拉 /auth/me/。
@@ -84,7 +83,7 @@ export default function ProfileCompletionHost() {
   useEffect(() => {
     let alive = true;
     setReady(false);
-    api.me()
+    loadSession()
       .then((d: any) => {
         if (!alive) return;
         const rows = missingProfileFields(d?.profile);
@@ -107,7 +106,7 @@ export default function ProfileCompletionHost() {
     return () => {
       alive = false;
     };
-  }, [authNonce]);
+  }, [loadSession]);
 
   // 让位给已在屏幕上的弹窗（登录框 / 账号有效期 / 挤号），避免两层遮罩叠在一起。
   // 注意：不能「此刻没弹窗就立刻显示」——账号有效期等弹窗是异步渲染的，不同内核

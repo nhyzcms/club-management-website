@@ -8,7 +8,7 @@ import { api } from "../../api/client";
 vi.mock("../../api/client", () => ({ api: { me: vi.fn() } }));
 
 vi.mock("../LoginModalProvider", () => ({
-  useLoginModal: () => ({ authNonce: 0 }),
+  useLoginModal: () => ({ authNonce: 0, loadSession: api.me }),
 }));
 
 const DISMISS_KEY = "nhyz.profilePrompt.dismissed";
