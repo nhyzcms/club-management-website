@@ -91,6 +91,10 @@ class AdminLoginThrottleTest(_ThrottleTestCase):
             "/admin/login/", {"username": "adm", "password": "wrong"},
         )
         self.assertEqual(resp.status_code, 429)
+        self.assertIn("text/html", resp["Content-Type"])
+        body = resp.content.decode()
+        self.assertIn('data-page="login-throttled"', body)
+        self.assertIn("登录尝试过于频繁", body)
 
     def test_admin_success_after_one_failure_still_works(self):
         self.assertEqual(

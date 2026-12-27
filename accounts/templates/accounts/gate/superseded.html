@@ -1,0 +1,17 @@
+{% extends "common/gate/base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block page %}superseded{% endblock %}
+{% block content %}
+<div class="gate-chip gate-chip--warn"><span class="gate-dot"></span> 401 · 会话已失效</div>
+<h1 class="gate-title">{{ title }}</h1>
+<p class="gate-lede">{{ message }}</p>
+{% if device_name %}
+<div class="gate-device">
+  <div class="gate-device-title">接管设备</div>
+  <div class="gate-device-row"><span>设备</span><b>{{ device_name }}（{{ device_type }}）</b></div>
+  <div class="gate-device-row"><span>登录时间</span><b>{{ login_time }}（北京时间）</b></div>
+</div>
+{% endif %}
+<p class="gate-note">如非本人操作，请尽快重新登录并修改密码。</p>
+<a class="gate-btn" href="{{ login_url }}">重新登录</a>
+{% endblock %}

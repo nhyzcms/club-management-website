@@ -228,11 +228,18 @@ def login_blocked_response(request, username="", *, as_html=False):
         return None
     retry = login_retry_after(request, username)
     if as_html:
-        resp = HttpResponse(
-            "登录尝试过于频繁，请稍后再试。",
-            status=429,
-            content_type="text/html; charset=utf-8",
+        from django.template.loader import render_to_string
+
+        from common.gate_pages import wait_text
+
+        body = render_to_string(
+            "accounts/gate/login_throttled.html",
+            {
+                "retry_seconds": retry or 0,
+                "wait_text": wait_text(retry) if retry else "",
+            },
         )
+        resp = HttpResponse(body, status=429, content_type="text/html; charset=utf-8")
         if retry:
             resp["Retry-After"] = str(retry)
         return resp

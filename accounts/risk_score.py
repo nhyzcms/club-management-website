@@ -486,23 +486,6 @@ def challenge_stats(days: int = 7) -> dict:
 # throttle 档响应：429 + Retry-After（到当前小时桶结束，最多 1 小时）
 # ---------------------------------------------------------------------------
 
-_THROTTLED_HTML = """<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>请求太频繁</title>
-<style>
-body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f5f6f8;
- color:#1f2329;padding:24px;font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}}
-.card{{width:100%;max-width:420px;background:#fff;border-radius:16px;padding:30px 26px;text-align:center;
- box-shadow:0 8px 30px rgba(15,23,42,.08)}}
-h1{{font-size:18px;margin:0 0 10px}} p{{margin:0 0 8px;color:#4b5563;font-size:14px}}
-</style></head><body><main class="card">
-<h1>请求太频繁</h1>
-<p>当前网络（<code>{prefix}</code>）短时间内的请求过多，请在约 <b>{minutes}</b> 分钟后重试。</p>
-<p>继续操作前可以刷新页面；如果这是误判，请稍后再试。</p>
-</main></body></html>"""
-
-
 def retry_after_seconds(now: float | None = None) -> int:
     """距离当前小时桶结束的秒数（评分桶以 1 小时为周期，换桶后分数自然回落）。"""
     t = time.time() if now is None else now
@@ -521,12 +504,17 @@ def throttled_response(request, prefix: str = "", retry_after: int | None = None
     except Exception:  # pragma: no cover
         pass
     if "text/html" in accept:
-        from django.utils.html import escape
+        from django.shortcuts import render
 
-        body = _THROTTLED_HTML.format(
-            prefix=escape(prefix or ""), minutes=max(1, retry // 60),
-        )
-        resp = HttpResponse(body, status=429, content_type="text/html; charset=utf-8")
+        from common.gate_pages import wait_text
+
+        context = {
+            "prefix": prefix or "",
+            "minutes": max(1, retry // 60),
+            "retry_seconds": retry,
+            "wait_text": wait_text(retry),
+        }
+        resp = render(request, "accounts/gate/throttled.html", context, status=429)
     else:
         resp = JsonResponse(
             {
