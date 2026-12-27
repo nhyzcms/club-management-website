@@ -1,70 +1,63 @@
-"""跑操点歌 · 每周自动任务（建议周日 23:00 由 cron 触发）。
-
-做三件事（全部幂等，可重复执行）：
-
-1. 把待播队列补到水位 K（``queue.refill``）；
-2. 冻结一次「待播歌单」导出快照（``queue.export_snapshot``）——之后若有未播前缀
-   变化，管理台 / 广播台会提示重新导出；
-3. 补发已结束周的周报（``queue_report.finalize_finished_weeks``）。
-
-生产容器内示例::
-
-    docker exec club-app .venv/bin/python manage.py songrequest_weekly
-    docker exec club-app .venv/bin/python manage.py songrequest_weekly --dry-run
-"""
+"""按上海时区的 ISO 周结算所有待发送的队列周报。"""
 from __future__ import annotations
 
 import json
+import logging
 
 from django.core.management.base import BaseCommand, CommandError
 
 from events.modules.songrequest import queue, queue_report
 from events.modules.songrequest.models import SongSeason
+from events.modules.songrequest.timeutils import song_today
+
+logger = logging.getLogger(__name__)
 
 
 class Command(BaseCommand):
-    help = "跑操点歌每周自动任务：补水 → 冻结导出快照 → 补发已结束周的周报"
+    help = "补水、保存每周自动快照，并结算所有已结束的点歌周报"
 
     def add_arguments(self, parser):
-        parser.add_argument("--season-id", type=int, default=None, help="指定学期 ID；默认取进行中的学期")
-        parser.add_argument("--dry-run", action="store_true", help="只报告会做什么，不写库、不发通知")
-        parser.add_argument("--skip-snapshot", action="store_true", help="不冻结导出快照")
+        parser.add_argument("--season-id", type=int, help="只处理指定学期")
+        parser.add_argument("--dry-run", action="store_true", help="只列出待处理报告")
+        parser.add_argument("--skip-snapshot", action="store_true", help="跳过本周的自动快照")
 
     def handle(self, *args, **options):
-        season_id = options.get("season_id")
-        if season_id:
-            season = SongSeason.objects.filter(pk=season_id).first()
-            if season is None:
+        season_id = options["season_id"]
+        if season_id is not None:
+            seasons = SongSeason.objects.filter(pk=season_id)
+            if not seasons.exists():
                 raise CommandError(f"学期不存在：{season_id}")
         else:
-            season = SongSeason.objects.filter(status=SongSeason.STATUS_ACTIVE).first()
-            if season is None:
-                raise CommandError("当前没有进行中的点歌学期；可用 --season-id 指定")
+            seasons = SongSeason.objects.exclude(status=SongSeason.STATUS_DRAFT)
 
-        summary: dict = {
-            "season": season.name,
-            "queued_before": queue.queued_count(season),
-            "target_size": season.queue_target_size,
-        }
-        if options["dry_run"]:
-            summary["dry_run"] = True
-            summary["export_changed"] = queue.export_changed(season)
-            summary["pending_reports"] = len(queue_report.pending_finished_weeks(season))
-            self.stdout.write(json.dumps(summary, ensure_ascii=False))
-            return
-
-        added = queue.refill(season)
-        summary["refilled"] = len(added)
-        summary["queued_after"] = queue.queued_count(season)
-
-        if not options["skip_snapshot"]:
-            snapshot = queue.export_snapshot(season, actor=None)
-            summary["snapshot_id"] = snapshot.pk
-            summary["snapshot_count"] = len(snapshot.submission_ids or [])
-
-        reports = queue_report.finalize_finished_weeks(season)
-        summary["reports_sent"] = [
-            {"week": report["week"]["label"], "played": report["counts"]["played"]}
-            for report in reports
-        ]
-        self.stdout.write(json.dumps(summary, ensure_ascii=False))
+        today = song_today()
+        failures = 0
+        for season in seasons.iterator():
+            pending = queue_report.pending_finished_weeks(season, today=today)
+            summary = {"season": season.name, "pending_reports": len(pending)}
+            if options["dry_run"]:
+                self.stdout.write(json.dumps(summary | {"dry_run": True}, ensure_ascii=False))
+                continue
+            if season.status == SongSeason.STATUS_ACTIVE:
+                try:
+                    summary["refilled"] = len(queue.refill(season))
+                    if not options["skip_snapshot"]:
+                        snapshot = queue_report.weekly_snapshot(season)
+                        if snapshot is not None:
+                            summary["snapshot_id"] = snapshot.pk
+                except Exception:
+                    logger.exception("点歌补水或自动快照失败，仍继续结算周报：season=%s", season.pk)
+                    failures += 1
+            sent = []
+            for year, week in pending:
+                try:
+                    report = queue_report.finalize_week(season, year, week, today=today)
+                except Exception:
+                    logger.exception("点歌周报结算失败：season=%s week=%s-%s", season.pk, year, week)
+                    failures += 1
+                    continue
+                if report is not None:
+                    sent.append(report["week"]["label"])
+            self.stdout.write(json.dumps(summary | {"reports_sent": sent}, ensure_ascii=False))
+        if failures:
+            raise CommandError(f"{failures} 项点歌周任务失败，后续可以重试")

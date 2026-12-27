@@ -210,6 +210,7 @@ export interface SongQueueReport {
   week: { iso_year: number; iso_week: number; label: string; start_date: string; end_date: string };
   rows: SongQueueReportRow[];
   counts: { played: number; invalid: number; withdrawn: number; replaced: number };
+  corrections?: { item_id: number; title: string; at: string }[];
   reported_at: string | null;
 }
 
