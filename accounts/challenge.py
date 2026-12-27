@@ -18,6 +18,7 @@ from django.conf import settings
 from django.http import HttpResponse, JsonResponse
 from django.template.loader import render_to_string
 from django.urls import reverse
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.csrf import csrf_exempt
 
 COOKIE_NAME = "risk_pass"
@@ -100,13 +101,17 @@ def _set_pass(response, request):
 
 def _page(next_url: str, salt: str, difficulty: int, expires: int, sig: str) -> str:
     """渲染 PoW 挑战页（Django 模板；前端样式/逻辑由 webpack 单文件内联）。"""
-    next_url = next_url or "/"
+    if (
+        not next_url.startswith("/")
+        or next_url.startswith("//")
+        or not url_has_allowed_host_and_scheme(next_url, allowed_hosts=set())
+    ):
+        next_url = "/"
     config = {
         "salt": salt,
         "difficulty": difficulty,
         "expires": expires,
         "sig": sig,
-        "next": next_url,
         "verify": reverse("risk_challenge_verify"),
     }
     return render_to_string(
@@ -122,9 +127,7 @@ def challenge_response(request, status: int = 429):
         note_stat("challenge_shown")
     except Exception:  # pragma: no cover
         pass
-    next_url = getattr(request, "path", "/") or "/"
-    if request.META.get("QUERY_STRING"):
-        next_url = f"{next_url}?{request.META['QUERY_STRING']}"
+    next_url = request.get_full_path()
     salt = hashlib.sha256(f"{time.time()}-{request.META.get('REMOTE_ADDR','')}".encode()).hexdigest()[:32]
     difficulty = _difficulty()
     expires = int(time.time()) + CHALLENGE_TTL

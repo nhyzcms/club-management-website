@@ -95,6 +95,15 @@ class ChallengeTest(TestCase):
         self.assertNotIn("已尝试", body)
         self.assertNotIn("challenges.cloudflare.com", body)
 
+    def test_continue_link_preserves_same_site_path_and_query(self):
+        request = RequestFactory().get("/news/?page=2&tag=club")
+        response = challenge.challenge_response(request)
+        self.assertContains(response, 'href="/news/?page=2&amp;tag=club"', status_code=429)
+
+    def test_continue_link_falls_back_for_non_local_path(self):
+        body = challenge._page("//", "salt", 8, 0, "sig")
+        self.assertIn('id="challenge-continue" href="/"', body)
+
     def test_verify_sets_pass_cookie_then_has_pass(self):
         set_policy(challenge_difficulty=8)
         salt = "a" * 32
