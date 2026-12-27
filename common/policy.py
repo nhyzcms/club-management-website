@@ -54,6 +54,7 @@ DEFAULT_CRAWLER_EXEMPT_ENABLED = False
 DEFAULT_RISK_SCORE_ENABLED = False
 DEFAULT_RISK_CHALLENGE_ENABLED = False
 DEFAULT_RISK_THROTTLE_ENABLED = False
+DEFAULT_RISK_THROTTLE_RPM = 60
 DEFAULT_RISK_SCORE_BAN_ENABLED = False
 DEFAULT_CHALLENGE_MODE = "turnstile"
 DEFAULT_CHALLENGE_DIFFICULTY = 16
@@ -126,6 +127,7 @@ class SitePolicy:
     risk_score_enabled: bool
     risk_challenge_enabled: bool
     risk_throttle_enabled: bool
+    risk_throttle_rpm: int
     risk_score_ban_enabled: bool
     challenge_mode: str
     challenge_difficulty: int
@@ -175,6 +177,7 @@ class SitePolicy:
             risk_score_enabled=DEFAULT_RISK_SCORE_ENABLED,
             risk_challenge_enabled=DEFAULT_RISK_CHALLENGE_ENABLED,
             risk_throttle_enabled=DEFAULT_RISK_THROTTLE_ENABLED,
+            risk_throttle_rpm=DEFAULT_RISK_THROTTLE_RPM,
             risk_score_ban_enabled=DEFAULT_RISK_SCORE_BAN_ENABLED,
             challenge_mode=DEFAULT_CHALLENGE_MODE,
             challenge_difficulty=DEFAULT_CHALLENGE_DIFFICULTY,
@@ -328,6 +331,7 @@ def _snapshot(rows) -> SitePolicy:
         risk_score_enabled=pick(risk, "risk_score_enabled", DEFAULT_RISK_SCORE_ENABLED),
         risk_challenge_enabled=pick(risk, "risk_challenge_enabled", DEFAULT_RISK_CHALLENGE_ENABLED),
         risk_throttle_enabled=pick(risk, "risk_throttle_enabled", DEFAULT_RISK_THROTTLE_ENABLED),
+        risk_throttle_rpm=pick(risk, "risk_throttle_rpm", DEFAULT_RISK_THROTTLE_RPM),
         risk_score_ban_enabled=pick(risk, "risk_score_ban_enabled", DEFAULT_RISK_SCORE_BAN_ENABLED),
         challenge_mode=pick(risk, "challenge_mode", DEFAULT_CHALLENGE_MODE),
         challenge_difficulty=pick(risk, "challenge_difficulty", DEFAULT_CHALLENGE_DIFFICULTY),

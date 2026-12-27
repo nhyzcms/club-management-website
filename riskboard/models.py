@@ -35,11 +35,21 @@ class RiskPolicy(_SingletonPolicy):
         ),
     )
     risk_throttle_enabled = models.BooleanField(
-        "启用限流 429（80–99 分）",
+        "启用限流（80–99 分）",
         default=False,
         help_text=(
-            "分数落 throttle 档时返回 429 + Retry-After（到当前小时桶结束，最长 1 小时）。"
+            "分数落 throttle 档时启用真实限流：匿名非豁免请求每分钟最多 N 次"
+            "（N = 下面的限流阈值），超出回 429 + Retry-After（到下一分钟）。"
             "豁免 /auth/ /admin/ /static/ /media/ 与已登录用户。需先启用评分系统。"
+        ),
+    )
+    risk_throttle_rpm = models.PositiveSmallIntegerField(
+        "限流阈值（每分钟请求数）",
+        default=60,
+        validators=[MinValueValidator(1), MaxValueValidator(600)],
+        help_text=(
+            "throttle 档（80–99 分）下每个 IP 前缀每分钟允许的匿名非豁免请求数；"
+            "超出回 429，未超限正常放行。默认 60。"
         ),
     )
     risk_score_ban_enabled = models.BooleanField(
