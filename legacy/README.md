@@ -33,7 +33,8 @@
 
 - 两套共用 `legacy/views.py`、`legacy/queries.py`、`legacy/images.py`、`legacy/sanitize.py`、`legacy/tests.py`；`_render()` 按 `request.legacy_retro` 切换模板目录与样式版本号。
 - 图片转码 `images._convert` 优先调用原生扩展 `club_native`（经 `common/native_image.py` 校验为 SOF0 baseline JPEG 后才落盘），未安装扩展、AVIF 等不支持格式或设 `NATIVE_IMAGE_ENABLED=0` 时自动回退 Pillow；token、缓存文件名与签名完全一致，切换实现无需清缓存。
-- retro 走同一套只读/限流/缓存/安全响应头；IE3 访问 retro 时 `_render()` 仍按 GBK（`charset=gb2312`）输出。
+- retro 走同一套只读/限流/缓存/安全响应头。IE1–3 和实测 Netscape `Mozilla/3.04 (Win95; U)` 默认使用 GBK 字节并声明 `charset=gb2312`，其他 UA 默认 UTF-8。页首 ASCII 链接以 `?charset=gbk` / `?charset=utf-8` 覆盖默认值，站内导航、筛选、分页和搜索随请求携带该参数。共享缓存须保留原查询串并尊重 `Vary: User-Agent`。
+- Netscape 3.04 的探针显示 `gb2312` 声明下 GBK 扩展字「镕」可读，单栏和图文并排的中文均能自动换行。声明 `gbk` 时中文字可读，但长中文会撑宽表格。深色面板和其中的链接使用 `<font color>` 提供 HTML 前景色，保留原 CSS 类。
 
 ## 代码地图
 
@@ -54,6 +55,8 @@
 
 1. **只读**：页面视图同时挂 `@readonly`（限流）与 `@require_http_methods(["GET", "HEAD"])`；视图本身不写业务数据、不写 Cookie、不读登录态。新增视图照此办理（`views.image()` 只挂 `require_http_methods`，它有自己的图片限流）。
    - **风控不豁免 legacy**（2026-12-21 起）：`accounts.middleware.RiskGuardMiddleware` 对 `/legacy/`、`/legacy-retro/` 同样检查封禁并按匿名口径计分（R1 扫描路径 / R2 404 洪水）——不读 `request.user` / session（`risk._should_score()` 对 legacy 路径直接返回 True），所以响应仍是 `Vary: User-Agent` 而不含 `Cookie`，共享缓存不受影响；计分只写缓存桶，命中时才写 `RiskBan`（全站同一套风控台账，不是业务数据）。
+   - **评分处置**：评分总开关关闭时跳过只读版的评分查询，已有封禁仍然生效。开启时，各档按各自开关独立处置。挑战档开启后，只读版不执行 PoW、不读通行 Cookie，改用与限流档相同的每分钟前缀额度（`risk_throttle_rpm`），即使限流档开关关闭也适用。这只限制频率，不能验证客户端完成了计算。限流档与主站共用计数；封禁档走同一条 `r9_score` 台账，当前请求也返回旧版 403。
+   - **风险额度覆盖页面与兜底图**，先于下文的普通读取额度检查。超额时页面返回旧版 429，图片返回 200 占位图，两者均保留 `Retry-After` 和 `no-store`。已生效的封禁优先。IE 1–4 入口跳转仍先于风控执行，目标页面按同一策略检查。
    - 被封时中间件返回 `views.banned_response()` 渲染的 403：仍走 `_render`（retro 模板表 / IE3 GBK / IE4 降级 / CSP），带 `Retry-After`、`Cache-Control: no-store`——封禁按 IP，代理层不能缓存这个 403 给别人。`accounts/tests_risk_ban.py::LegacyReadonlyPathTests` 钉着这些约定。
 2. **可见性只有一份**：查询一律走 `legacy/queries.py` 的 `public_news()` / `public_activities()`，它们内部用 `reviews.visibility.public_q()`；活动另加 `audience="public"` 与 `PUBLIC_ACTIVITY_TYPES`（`deliberation` / `exhibition` / `survey`）白名单。不要另写过滤条件。
 3. **不引入现代前端技术**：零 `<script>`；HTML 4.01 Transitional；`legacy.css` 只用 CSS 2.1 + IE8 能识别的部分（无变量 / flex / grid / 圆角 / 阴影 / 双冒号伪元素，尺寸用 px）。IE5.5/6 的补丁集中在 `legacy.css` 末尾「IE6 象征性兼容」一节，用 `* html` 前缀隔离，别往基础层加。retro 用表格布局。

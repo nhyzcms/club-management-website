@@ -1,0 +1,36 @@
+{% extends "common/gate/base.html" %}
+{% load gate_assets %}
+{% block title %}访问被临时限制{% endblock %}
+{% block page %}banned{% endblock %}
+{% block card_class %}gate-card--duo{% endblock %}
+{% block footer %}觉之瞳 · 闭门谢客{% endblock %}
+{% block content %}
+<div class="gate-visual">
+  {% satori_art "banned" %}
+  {% satori_bubble "banned" "wait" %}
+</div>
+<div class="gate-content">
+  <div class="gate-chip gate-chip--warn"><span class="gate-dot"></span> 403 · 觉之瞳 · 闭门谢客</div>
+  <h1 class="gate-title">访问被临时限制</h1>
+  <p class="gate-lede">你的请求太吵闹，把地灵殿的怨灵都惊醒了。觉之瞳暂时关上了门，等限制解除后再来吧。</p>
+  <div class="gate-panel">
+    <div class="gate-row">
+      <span class="gate-k">当前网络</span>
+      <code class="gate-code">{{ prefix }}</code>
+    </div>
+    <div class="gate-row">
+      <span class="gate-k">预计解除</span>
+      <span class="gate-v" data-countdown-seconds="{{ retry_seconds }}" data-countdown-prefix="约 " data-countdown-suffix="后" data-countdown-ready="限制已到期">{{ wait_text }}</span>
+    </div>
+    <div class="gate-row">
+      <span class="gate-k">限制编号</span>
+      <code class="gate-code">{{ ban_id }}</code>
+    </div>
+  </div>
+  {% if retry_seconds %}
+  <div class="gate-progress" aria-hidden="true"><span class="gate-progress-bar" data-countdown-bar data-total="{{ retry_seconds }}"></span></div>
+  {% endif %}
+  <button class="gate-btn gate-btn--ghost" type="button" data-reload>刷新重试</button>
+  <p class="gate-note">如果是误判，请在限制解除后重试；仍然无法访问请联系社团管理员，并附上这个限制编号。</p>
+</div>
+{% endblock %}

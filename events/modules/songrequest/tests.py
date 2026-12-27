@@ -19,6 +19,7 @@ from accounts.testing import make_profile
 from messaging.models import Notification
 
 from common import ai_openai
+from common.ai_agent import AgentResult
 
 from . import ai, draw, lifecycle, report, services
 from . import defaults as song_defaults
@@ -191,6 +192,7 @@ class ProfileQuotaTests(SongFixture):
             url="https://music.163.com/song?id=77",
         )
         self.assertEqual(submission.status, SongSubmission.STATUS_AI_PENDING)
+        self.assertIsNotNone(submission.ai_queued_at)
 
     def test_profile_name_comes_from_account(self):
         """姓名锁定账户实名：即使调用方硬塞姓名也不采纳。"""
@@ -772,6 +774,7 @@ class WeekReportTests(SongFixture):
 
     def test_admin_report_endpoint_returns_latest(self):
         self._finished_week()
+        report.finalize_finished_weeks(self.season, today=self.today)
         resp = self.client.get("/events/song/admin/report/")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data["report"]["counts"]["selected"], 1)
@@ -1060,13 +1063,9 @@ class AdminConsoleTests(SongFixture):
         row = next(item for item in resp.data["results"] if item["id"] == self.submission.pk)
         self.assertTrue(row["can_undo_review"])
 
-        week = draw.ensure_week(self.season, self.today)
-        target = SongDraw.objects.filter(week=week).order_by("slot_index").first()
-        SongDraw.objects.filter(pk=target.pk).update(
-            submission=self.submission,
-            status=SongDraw.STATUS_SCHEDULED,
-            scheduled_date=self.today,
-        )
+        from . import queue
+
+        queue.refill(self.season)
         resp = self.client.get("/events/song/admin/submissions/")
         row = next(item for item in resp.data["results"] if item["id"] == self.submission.pk)
         self.assertFalse(row["can_undo_review"])
@@ -1270,7 +1269,7 @@ class AISafetyTests(SongFixture):
         self.assertEqual(ai_openai.missing_opencode_headers(merged), [])
         self.assertIn("x-opencode-session", ai_openai.missing_opencode_headers({}))
 
-    def test_sweep_stuck_moves_to_manual(self):
+    def test_sweep_stuck_moves_legacy_submission_to_manual(self):
         student = self.make_student("卡住", self.grades[0], self.grades[0].classes.first())
         sub = self.make_submission(student, status=SongSubmission.STATUS_AI_PENDING)
         SongSubmission.objects.filter(pk=sub.pk).update(
@@ -1278,6 +1277,22 @@ class AISafetyTests(SongFixture):
         )
         moved = ai.sweep_stuck(self.season)
         self.assertEqual(moved, [sub.pk])
+        sub.refresh_from_db()
+        self.assertEqual(sub.status, SongSubmission.STATUS_MANUAL_PENDING)
+        self.assertIn("超时", sub.ai_comment)
+
+    def test_sweep_stuck_uses_enqueue_time_for_retries(self):
+        student = self.make_student("卡住", self.grades[0], self.grades[0].classes.first())
+        sub = self.make_submission(student, status=SongSubmission.STATUS_AI_PENDING)
+        now = timezone.now()
+        SongSubmission.objects.filter(pk=sub.pk).update(
+            created_at=now - timedelta(hours=1),
+            ai_queued_at=now - timedelta(minutes=9),
+        )
+        with mock.patch.object(ai.timezone, "now", return_value=now):
+            self.assertEqual(ai.sweep_stuck(self.season), [])
+        with mock.patch.object(ai.timezone, "now", return_value=now + timedelta(minutes=2)):
+            self.assertEqual(ai.sweep_stuck(self.season), [sub.pk])
         sub.refresh_from_db()
         self.assertEqual(sub.status, SongSubmission.STATUS_MANUAL_PENDING)
         self.assertIn("超时", sub.ai_comment)
@@ -1322,19 +1337,34 @@ class AIConfigConsoleTests(SongFixture):
         resp = self.client.post(f"/events/song/admin/submissions/{sub.pk}/ai-retry/")
         self.assertEqual(resp.status_code, 400)
 
-    def test_ai_retry_resets_to_pending(self):
+    def test_ai_retry_of_old_submission_survives_queue_refresh(self):
         SongAIConfig.objects.create(
             base_url="https://example.test/v1", model="m", api_key="sk", enabled=True,
         )
         sub = self.make_submission(self.student, status=SongSubmission.STATUS_MANUAL_PENDING)
+        created_at = timezone.now() - timedelta(minutes=30)
         SongSubmission.objects.filter(pk=sub.pk).update(
+            created_at=created_at,
             ai_comment="AI 初审暂不可用（network）", ai_checked_at=timezone.now(),
         )
-        resp = self.client.post(f"/events/song/admin/submissions/{sub.pk}/ai-retry/")
+        with mock.patch.object(ai._pool, "submit", return_value=True) as enqueue:
+            with self.captureOnCommitCallbacks(execute=True):
+                resp = self.client.post(f"/events/song/admin/submissions/{sub.pk}/ai-retry/")
         self.assertEqual(resp.status_code, 200)
+        self.assertEqual(self.client.get("/events/song/admin/review/").status_code, 200)
         sub.refresh_from_db()
+        self.assertEqual(sub.created_at, created_at)
+        self.assertIsNotNone(sub.ai_queued_at)
+        enqueue.assert_called_once_with((sub.pk, sub.ai_queued_at))
         self.assertEqual(sub.status, SongSubmission.STATUS_AI_PENDING)
         self.assertEqual(sub.ai_comment, "")
+        verdict = AgentResult(verdict={"decision": "pass", "reasons": ["新的 AI 审核意见"]}, trace=[])
+        with mock.patch.object(ai, "call_agent", return_value=verdict) as call_agent:
+            ai._worker((sub.pk, sub.ai_queued_at))
+        self.assertEqual(call_agent.call_count, 1)
+        sub.refresh_from_db()
+        self.assertEqual(sub.status, SongSubmission.STATUS_MANUAL_PENDING)
+        self.assertEqual(sub.ai_comment, "新的 AI 审核意见")
 
     def test_portal_reports_ai_ready(self):
         SongAIConfig.objects.create(

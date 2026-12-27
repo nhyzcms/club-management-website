@@ -1,8 +1,9 @@
 {% extends "legacy_retro/base.html" %}
+{% load retro_links %}
 {% block title %}{{ card.title }} · 教程集锦{% endblock %}
 {% block content %}
-<span class="crumb"><a href="{% url 'legacy_retro:home' %}">主页</a> / <a href="{% url 'legacy_retro:tutorials_list' %}">教程集锦</a> / {{ card.title }}</span><br><br>
-<span class="pagehead">{{ card.title }}</span><br>
+<span class="crumb"><a href="{% retro_url 'home' %}">主页</a> / <a href="{% retro_url 'tutorials_list' %}">教程集锦</a> / {{ card.title }}</span><br><br>
+<font class="pagehead" size="5"><b>{{ card.title }}</b></font><br>
 <span class="smalldim">{{ card.uploader }} · {{ card.views }} 播放 · {{ card.favorites }} 收藏 · {{ card.date|date:"Y.m.d" }}</span>
 <hr size="1" noshade>
 <table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
@@ -20,7 +21,7 @@
     <p class="small">文件名：{{ card.file_name }}</p>
     {% else %}<p class="small">原件暂不可用。</p>{% endif %}
     <hr size="1" noshade>
-    <a href="{% url 'legacy_retro:tutorials_list' %}">&laquo; 返回教程列表</a>
+    <a href="{% retro_url 'tutorials_list' %}">&laquo; 返回教程列表</a>
   </td></tr></table>
   </td></tr></table>
   {% if card.desc %}
@@ -36,7 +37,7 @@
 <td width="2%">&nbsp;</td>
 <td width="26%" valign="top">
   <table width="100%" cellpadding="0" cellspacing="1" border="0" bgcolor="#b9c9dc">
-  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><span class="hd">条目信息</span></td></tr></table></td></tr>
+  <tr><td bgcolor="#0c63b4"><table width="100%" cellpadding="6" cellspacing="0" border="0"><tr><td><font class="hd" color="#ffffff">条目信息</font></td></tr></table></td></tr>
   <tr><td bgcolor="#ffffff"><table width="100%" cellpadding="6" cellspacing="0" border="0">
   <tr><td class="muted">类型</td><td align="right">{{ card.type }}</td></tr>
   <tr><td class="muted">播放</td><td align="right">{{ card.views }}</td></tr>

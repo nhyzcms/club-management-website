@@ -11,13 +11,14 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import html
 import json
 import time
-from urllib.parse import quote
 
 from django.conf import settings
 from django.http import HttpResponse, JsonResponse
+from django.template.loader import render_to_string
+from django.urls import reverse
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.csrf import csrf_exempt
 
 COOKIE_NAME = "risk_pass"
@@ -99,68 +100,24 @@ def _set_pass(response, request):
 
 
 def _page(next_url: str, salt: str, difficulty: int, expires: int, sig: str) -> str:
-    safe_next = quote(next_url or "/", safe="/")
-    return f"""<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>正在确认访问 · 南汇一中传媒社</title>
-<style>
- body {{ font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:#f4f6fb; color:#1a2233;
-        display:flex; min-height:100vh; align-items:center; justify-content:center; margin:0 }}
- .card {{ background:#fff; border:1px solid #e2e8f3; border-radius:14px; padding:28px 26px; max-width:420px;
-          width:calc(100% - 40px); box-shadow:0 4px 24px rgba(30,50,90,.08); text-align:center }}
- h1 {{ font-size:19px; margin:0 0 8px }} p {{ color:#5b6478; font-size:14px; line-height:1.6; margin:6px 0 }}
- button {{ margin-top:14px; width:100%; border:0; border-radius:10px; padding:11px 16px; font-size:15px;
-           background:#2a5bd7; color:#fff; cursor:pointer }}
- button:disabled {{ opacity:.6; cursor:default }}
- .hint {{ font-size:12.5px; color:#8a93a6; margin-top:10px }}
-</style></head><body>
-<div class="card">
- <h1>访问前，先确认一下</h1>
- <p id="msg">这个网络刚刚出现了较多异常请求。点一下按钮完成一个小验证，之后 30 分钟内不用再验。</p>
- <button id="go" type="button">我是正常访问，继续</button>
- <p class="hint" id="hint">正在准备…</p>
- <p><a href="{safe_next}" id="back" style="display:none;color:#2a5bd7">继续访问 →</a></p>
-</div>
-<script>
-(function () {{
-  var salt = "{salt}", diff = {difficulty}, expires = {expires}, sig = "{sig}";
-  var nextUrl = decodeURIComponent("{safe_next}");
-  var btn = document.getElementById("go"), hint = document.getElementById("hint");
-  var msg = document.getElementById("msg");
-  hint.textContent = "验证完成后会自动继续。";
-  function hex(buf) {{ return Array.from(new Uint8Array(buf)).map(function (b) {{ return b.toString(16).padStart(2, "0"); }}).join(""); }}
-  async function solve() {{
-    btn.disabled = true; msg.textContent = "正在验证…";
-    var enc = new TextEncoder();
-    for (var nonce = 0; nonce < 100000000; nonce++) {{
-      var buf = await crypto.subtle.digest("SHA-256", enc.encode(salt + ":" + nonce));
-      var h = hex(buf);
-      var ok = true;
-      var fullBits = Math.floor(diff / 4), rem = diff % 4;
-      for (var i = 0; i < fullBits; i++) if (h[i] !== "0") {{ ok = false; break; }}
-      if (ok && rem) {{ var nib = parseInt(h[fullBits] || "0", 16); if (nib >> (4 - rem) !== 0) ok = false; }}
-      if (ok) return nonce;
-    }}
-    throw new Error("pow");
-  }}
-  btn.addEventListener("click", async function () {{
-    try {{
-      var nonce = await solve();
-      var res = await fetch("/auth/risk-challenge/verify/", {{
-        method: "POST", headers: {{ "Content-Type": "application/json" }}, credentials: "same-origin",
-        body: JSON.stringify({{ salt: salt, nonce: String(nonce), difficulty: diff, expires: expires, sig: sig, next: nextUrl }})
-      }});
-      if (!res.ok) throw new Error("verify");
-      msg.textContent = "验证通过，正在继续…";
-      window.location.href = nextUrl || "/";
-    }} catch (e) {{
-      btn.disabled = false; msg.textContent = "验证没通过，请再点一次。";
-    }}
-  }});
-}})();
-</script></body></html>"""
-
+    """渲染 PoW 挑战页（Django 模板；前端样式/逻辑由 webpack 单文件内联）。"""
+    if (
+        not next_url.startswith("/")
+        or next_url.startswith("//")
+        or not url_has_allowed_host_and_scheme(next_url, allowed_hosts=set())
+    ):
+        next_url = "/"
+    config = {
+        "salt": salt,
+        "difficulty": difficulty,
+        "expires": expires,
+        "sig": sig,
+        "verify": reverse("risk_challenge_verify"),
+    }
+    return render_to_string(
+        "accounts/gate/challenge.html",
+        {"next_url": next_url, "challenge_config": config},
+    )
 
 def challenge_response(request, status: int = 429):
     """给 challenge 档的请求回挑战页（HTML）。"""
@@ -170,9 +127,7 @@ def challenge_response(request, status: int = 429):
         note_stat("challenge_shown")
     except Exception:  # pragma: no cover
         pass
-    next_url = getattr(request, "path", "/") or "/"
-    if request.META.get("QUERY_STRING"):
-        next_url = f"{next_url}?{request.META['QUERY_STRING']}"
+    next_url = request.get_full_path()
     salt = hashlib.sha256(f"{time.time()}-{request.META.get('REMOTE_ADDR','')}".encode()).hexdigest()[:32]
     difficulty = _difficulty()
     expires = int(time.time()) + CHALLENGE_TTL

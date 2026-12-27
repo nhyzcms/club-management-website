@@ -18,9 +18,9 @@ from pathlib import Path
 
 from django.conf import settings
 from django.core.exceptions import DisallowedHost
-from django.http import FileResponse, HttpResponse
+from django.http import FileResponse, HttpResponse, QueryDict
 from django.template.loader import render_to_string
-from django.urls import reverse
+from django.urls import resolve, reverse
 from django.views.decorators.http import require_http_methods
 
 from about.models import AboutBlock, AboutPage
@@ -149,6 +149,8 @@ def _is_ie4(request):
 #: IE 1–3 都不认 UTF-8，中文页面统一用 GBK 字节 + GB2312 声明。
 #: IE1/IE2 只做象征式兼容：沿用 IE3 的 GBK 与降级分支，不追求完整排版。
 _OLD_IE_GBK_UA = re.compile(r"MSIE\s+[1-3](?:\.|\b)", re.IGNORECASE)
+# Navigator 3.04 on Win95 wraps Chinese inside tables when the GBK bytes are labelled GB2312.
+_NETSCAPE_304_WIN95_UA = "mozilla/3.04 (win95; u)"
 
 
 def _is_ie3(request):
@@ -469,6 +471,15 @@ def _wrap_middle_dots(html):
     return "".join(out)
 
 
+def _retro_query(request):
+    query = request.GET.copy()
+    # Some old browsers submit forms using the document's encoding.
+    if query.get("charset") == "gbk" and "\ufffd" in query.get("q", ""):
+        fallback = QueryDict(request.META.get("QUERY_STRING", ""), encoding="gbk")
+        query["q"] = fallback.get("q", query["q"])
+    return query
+
+
 def _render(template_name, context, status=200, request=None):
     retro = _is_retro(request)
     is_ie4 = _is_ie4(request)
@@ -488,6 +499,22 @@ def _render(template_name, context, status=200, request=None):
     context.setdefault("asset_version", version)
     context.setdefault("is_ie4", is_ie4)
     context.setdefault("is_ie3", is_ie3)
+    use_gbk = is_ie3
+    if retro:
+        query = _retro_query(request)
+        selection = query.get("charset")
+        if selection in ("gbk", "utf-8"):
+            use_gbk = selection == "gbk"
+        else:
+            selection = ""
+            use_gbk = is_ie3 or request.META.get("HTTP_USER_AGENT", "").lower() == _NETSCAPE_304_WIN95_UA
+        query["charset"] = "utf-8"
+        context["utf8_query"] = query.urlencode()
+        query["charset"] = "gbk"
+        context["gbk_query"] = query.urlencode()
+        context["retro_charset"] = selection
+        context["form_charset"] = selection or ("gbk" if use_gbk else "")
+        context["page_charset"] = "gb2312" if use_gbk else "utf-8"
     # 环境与版本逐页注入：横幅在 404 上也要出现（测试环境最容易撞见的就是 404）。
     for key, value in _site_meta(request).items():
         context.setdefault(key, value)
@@ -499,7 +526,7 @@ def _render(template_name, context, status=200, request=None):
             body = _degrade_ie4_html(body)
         else:
             body = _wrap_middle_dots(body)
-    if is_ie3:
+    if use_gbk:
         response = HttpResponse(
             body.encode("gbk", "replace"),
             content_type="text/html; charset=gb2312",
@@ -542,11 +569,21 @@ def _too_many_requests(request):
     if throttle.allow_request(request, None):
         return None
     wait = max(1, int(throttle.wait() or 60))
-    response = _render("legacy/notice.html", {
-        "heading": "请求太频繁",
-        "message": "这个页面被请求得太频繁，请等 %d 秒后再刷新。" % wait,
-    }, status=429, request=request)
+    return _throttle_notice(request, wait)
+
+
+def risk_throttled_response(request, wait):
+    """风控先于 URL 分发，仅在已限流时解析路由以识别兜底图。"""
+    if resolve(request.path_info).view_name in ("legacy:image", "legacy_retro:image"):
+        return _image_throttled(wait)
+    return _throttle_notice(request, wait)
+
+
+def _throttle_notice(request, wait):
+    response = _risk_notice(request, 429, "请求太频繁",
+                            "这个页面被请求得太频繁，请等 %d 秒后再刷新。" % wait)
     response["Retry-After"] = str(wait)
+    response.legacy_throttle_notice = True
     return response
 
 
@@ -571,6 +608,13 @@ def banned_response(request, ban):
         "如果是误判，请在解除后重试；仍然不行请联系社团管理员，附上这个编号：%s。"
         % (ban.get("prefix", ""), minutes, ban.get("ban_id", ""))
     )
+    response = _risk_notice(request, 403, "访问被临时限制", message)
+    if retry:
+        response["Retry-After"] = str(retry)
+    return response
+
+
+def _risk_notice(request, status, heading, message):
     # request.legacy_retro 是 URL 分发时才挂上的；风控在路由之前拦截，
     # 这里按路径补上，否则 retro 访客会拿到标准版模板（链接也会指错）。
     retro = request.path.startswith("/legacy-retro")
@@ -580,17 +624,15 @@ def banned_response(request, ban):
         request.legacy_retro = True
     try:
         response = _render("legacy/notice.html", {
-            "heading": "访问被临时限制",
+            "heading": heading,
             "message": message,
-        }, status=403, request=request)
+        }, status=status, request=request)
     finally:
         if retro:
             if had_attr:
                 request.legacy_retro = old
             else:
                 del request.legacy_retro
-    if retry:
-        response["Retry-After"] = str(retry)
     return response
 
 
@@ -727,7 +769,8 @@ def about(request):
 @readonly
 @require_http_methods(["GET", "HEAD"])
 def news_list(request):
-    keyword = request.GET.get("q", "")
+    query = _retro_query(request) if _is_retro(request) else request.GET
+    keyword = query.get("q", "")
     if _CONTROL_CHARS.search(keyword):
         # 不把控制字符送进 ILIKE：线上 PG 对 \x00 直接抛 ValueError，
         # 匿名访客拼一个 %00 就能换一个 500。给 400 + 可读提示。
@@ -827,11 +870,11 @@ def _throttled_image_bytes():
     return buffer.getvalue()
 
 
-def _image_throttled(throttle):
+def _image_throttled(wait):
     """限流兜底：200 + 占位图 + X-Legacy-Throttled，别让整页破图。"""
     response = HttpResponse(_throttled_image_bytes(), content_type="image/jpeg", status=200)
     response["Cache-Control"] = "no-store"
-    response["Retry-After"] = str(max(1, int(throttle.wait() or 60)))
+    response["Retry-After"] = str(wait)
     response["X-Legacy-Throttled"] = "1"
     response["X-Content-Type-Options"] = "nosniff"
     response["X-Robots-Tag"] = "noindex"
@@ -863,7 +906,7 @@ def image(request, token):
     """
     throttle = LegacyImageThrottle()
     if not throttle.allow_request(request, None):
-        return _image_throttled(throttle)
+        return _image_throttled(max(1, int(throttle.wait() or 60)))
     path = fallback_file(token)
     if path is None:
         # 缓存被清理后，签名 URL 自带源路径/尺寸，可以按需重转；

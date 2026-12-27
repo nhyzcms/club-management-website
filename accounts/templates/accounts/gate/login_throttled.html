@@ -1,0 +1,23 @@
+{% extends "common/gate/base.html" %}
+{% load gate_assets %}
+{% block title %}登录尝试过于频繁{% endblock %}
+{% block page %}login-throttled{% endblock %}
+{% block card_class %}gate-card--duo{% endblock %}
+{% block content %}
+<div class="gate-visual">
+  {% satori_art "login" %}
+  {% satori_bubble "login" "wait" %}
+</div>
+<div class="gate-content">
+  <div class="gate-chip gate-chip--danger"><span class="gate-dot"></span> 429 · 登录保护</div>
+  <h1 class="gate-title">请稍后再试</h1>
+  <p class="gate-lede">登录尝试过于频繁，请稍后再试。</p>
+  {% if retry_seconds %}
+  <div class="gate-wait">
+    <span class="gate-wait-value" data-countdown-seconds="{{ retry_seconds }}" data-countdown-prefix="约 " data-countdown-suffix="后可重试" data-countdown-ready="现在可以重试了">{{ wait_text }}</span>
+  </div>
+  {% endif %}
+  <button class="gate-btn gate-btn--ghost" type="button" data-reload>刷新重试</button>
+  <p class="gate-note">为了保护账号安全，登录入口对失败尝试做了临时限制。</p>
+</div>
+{% endblock %}

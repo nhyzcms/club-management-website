@@ -13,7 +13,7 @@ from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.files.storage import default_storage
 from django.db import IntegrityError, transaction
-from django.db.models import Q, Sum
+from django.db.models import OuterRef, Q, Subquery, Sum
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -154,17 +154,22 @@ class ActivityViewSet(viewsets.ModelViewSet):
         transition_due_starts()
         transition_overdue()
         transition_overdue_collections()
-        qs = Activity.objects.select_related(
-            "creator", "creator__profile", "questionnaire",
-        ).prefetch_related(
-            "options", "options__selections",
-            "ballots", "ballots__selections", "ballots__voter__profile",
-            "submissions", "submissions__submitter__profile",
-            "submissions__moderated_by",
-            "exhibits",
-            "exhibits__vote_option", "exhibits__vote_option__selections",
-            "exhibits__ratings",
-        )
+        qs = Activity.objects.select_related("creator", "creator__profile")
+        if self.action in ("list", "mine"):
+            review = Review.objects.filter(target__kind="activity", target__object_id=OuterRef("pk"))
+            qs = qs.select_related("creator__lifecycle").annotate(
+                _review_status=Subquery(review.order_by().values("status")[:1]),
+            )
+        else:
+            qs = qs.select_related("questionnaire").prefetch_related(
+                "options", "options__selections",
+                "ballots", "ballots__selections", "ballots__voter__profile",
+                "submissions", "submissions__submitter__profile",
+                "submissions__moderated_by",
+                "exhibits",
+                "exhibits__vote_option", "exhibits__vote_option__selections",
+                "exhibits__ratings",
+            )
         user = self.request.user
         if not user.is_authenticated:
             # 访客：过审的公开调研 + 公开受众的众议/展示（公开投票入口；

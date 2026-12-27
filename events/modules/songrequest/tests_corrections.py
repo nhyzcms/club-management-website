@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -75,6 +76,19 @@ class StudentCorrectionTests(SongFixture):
             format="json",
         )
         self.assertEqual(resp.status_code, 400)
+
+    def test_profile_update_returns_fixed_message_for_service_error(self):
+        with patch.object(
+            services, "update_student_profile",
+            side_effect=services.StudentProfileError("grade_unavailable"),
+        ):
+            resp = self.client.post(
+                f"/events/song/admin/students/{self.student.pk}/profile/",
+                {"unlock": True},
+                format="json",
+            )
+        self.assertEqual(resp.status_code, 400)
+        self.assertEqual(resp.json(), {"detail": "年级不存在或已停用"})
 
     def test_refund_submission_quota(self):
         self.student.submit_count = 3

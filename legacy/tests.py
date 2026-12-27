@@ -419,6 +419,62 @@ class IE3LayoutTest(LegacyTestCase):
 class OldBrowserRedirectTest(LegacyTestCase):
     """IE1–4 统一导流到 /legacy-retro/；IE5+ 和现代浏览器保持旧入口。"""
 
+    def test_netscape_304_defaults_to_gbk_with_gb2312_declaration(self):
+        ua = "Mozilla/3.04 (Win95; U)"
+        response = self.client.get("/legacy-retro/news/", HTTP_USER_AGENT=ua)
+        self.assertEqual(response["Content-Type"], "text/html; charset=gb2312")
+        body = response.content.decode("gbk")
+        self.assertIn('charset=gb2312', body)
+        self.assertIn('name="charset" value="gbk"', body)
+        self.assertIn("已过审的新闻标题", body)
+        vary = {header.strip().lower() for header in response["Vary"].split(",")}
+        self.assertIn("user-agent", vary)
+        self.assertNotIn("cookie", vary)
+
+        explicit = self.client.get("/legacy-retro/news/?charset=utf-8", HTTP_USER_AGENT=ua)
+        self.assertEqual(explicit["Content-Type"], "text/html; charset=utf-8")
+        other = self.client.get("/legacy-retro/news/", HTTP_USER_AGENT="Mozilla/3.03 (Win95; U)")
+        self.assertEqual(other["Content-Type"], "text/html; charset=utf-8")
+
+    def test_retro_dark_panels_have_html_foreground_colors(self):
+        home = self.client.get("/legacy-retro/").content.decode("utf-8")
+        self.assertIn('<font class="herotitle" color="#ffffff" size="7"><b>', home)
+        self.assertIn('class="btndark" href="/"><font color="#eaf4ff">', home)
+        self.assertIn('<font class="hd" color="#ffffff">社团概览</font>', home)
+        self.assertIn('<font class="foot" color="#c7d7e6">', home)
+        self.assertIn('class="footlink" href="/"><font color="#8fc5ef">', home)
+
+    def test_retro_uses_ascii_separators_and_html_heading_sizes(self):
+        ua = "Mozilla/3.04 (Win95; U)"
+        home = self.client.get("/legacy-retro/?charset=gbk", HTTP_USER_AGENT=ua).content.decode("gbk")
+        self.assertNotIn("&nbsp;|&nbsp;", home)
+        self.assertIn(">首页</a> |", home)
+        self.assertIn('class="brandlink" href="/legacy-retro/?charset=gbk"><font size="5"><b>', home)
+        self.assertIn('<font class="sectiontitle" size="4"><b>最新消息</b></font>', home)
+
+        news = self.client.get("/legacy-retro/news/", HTTP_USER_AGENT=ua).content.decode("gbk")
+        self.assertIn('<font class="pagehead" size="5"><b>新闻</b></font>', news)
+        self.assertIn('<font size="4"><b>已过审的新闻标题</b></font>', news)
+
+    def test_retro_encoding_choice_overrides_user_agent(self):
+        gbk = self.client.get("/legacy-retro/?charset=gbk", HTTP_USER_AGENT="Mozilla/3.04 (Win95; I)")
+        self.assertEqual(gbk["Content-Type"], "text/html; charset=gb2312")
+        self.assertIn('charset=gb2312', gbk.content.decode("gbk"))
+        self.assertIn('href="/legacy-retro/news/?charset=gbk"', gbk.content.decode("gbk"))
+        self.assertFalse(gbk.cookies)
+
+        utf8 = self.client.get("/legacy-retro/?charset=utf-8", HTTP_USER_AGENT=IE3_UA)
+        self.assertEqual(utf8["Content-Type"], "text/html; charset=utf-8")
+        self.assertIn('charset=utf-8', utf8.content.decode("utf-8"))
+        self.assertIn('href="/legacy-retro/news/?charset=utf-8"', utf8.content.decode("utf-8"))
+
+    def test_retro_encoding_switch_keeps_search_and_page(self):
+        response = self.client.get("/legacy-retro/news/?q=%D0%C2%CE%C5&page=2&charset=gbk")
+        body = response.content.decode("gbk")
+        self.assertIn('name="q" value="新闻"', body)
+        self.assertIn('name="charset" value="gbk"', body)
+        self.assertIn('href="?q=%E6%96%B0%E9%97%BB&amp;page=2&amp;charset=utf-8"', body)
+
     def test_ie1_to_ie4_redirects(self):
         for ua in (IE1_UA, IE2_UA, IE3_UA, IE4_UA):
             response = self.client.get("/legacy/", headers={"user-agent": ua})
@@ -2393,7 +2449,7 @@ class OldBrowserLandingTest(TestCase):
         self.assertIn("<!DOCTYPE HTML PUBLIC", self.html)
         self.assertIn("charset=gb2312", self.html)
         # IE3 忽略 <table align="center">；居中靠外层 100% 表格的 <td align="center">，
-        # 内层保持 620px 定宽。不用 <center>：IE8/IE9 会把按钮也一起居中。
+        # 内层保持 620px 定宽。不用 <center>：IE8/IE9 会把入口文字也一起居中。
         self.assertIn('align="center"', self.html)
         self.assertIn('align="left"', self.html)
         self.assertIn('width="620"', self.html)
@@ -2401,8 +2457,10 @@ class OldBrowserLandingTest(TestCase):
         self.assertNotIn("<style", self.html.lower())
         # HTML 4.01 不允许 <p> 里放块级 <table>；去掉外层 <p> 避免 IE3 解析异常。
         self.assertNotIn("<p><table", self.html.lower())
-        # IE6 里任何外链都可能拖慢甚至拖垮首屏，页面必须一眼就能开。
-        self.assertNotIn("<script", self.html.lower())
+        # IE6 跳过模块脚本，三个普通入口仍在脚本之前。
+        script = '<script type="module" src="/static/legacy/https-entry.js">'
+        self.assertEqual(self.html.lower().count("<script"), 1)
+        self.assertLess(self.html.index('href="/legacy/"'), self.html.index(script))
         self.assertNotIn('rel="stylesheet"', self.html)
         self.assertNotIn("@import", self.html)
 
@@ -2420,15 +2478,18 @@ class OldBrowserLandingTest(TestCase):
             'IE3 会忽略 <table align="center">，居中必须由外层单元格承担',
         )
 
-    def test_links_stay_on_plain_http(self):
-        # 落地页只能往明文里带：出现 https 链接，IE6 点下去就是握手失败。
-        self.assertNotIn("https://", self.html)
-        self.assertIn('href="/legacy/"', self.html)
+    def test_manual_links_cover_https_and_plain_http(self):
+        self.assertIn(
+            '<p><a id="full-site" href="https://8.153.145.175/">进入完整版(HTTPS, 适合现代浏览器)</a> | '
+            '<a href="/legacy/">只读精简版 (HTTP, 老浏览器入口)</a> | '
+            '<a href="/legacy-retro/?charset=gbk">Retro (GBK, 上古浏览器入口)</a></p>',
+            self.html,
+        )
 
     def test_page_names_the_cause_and_the_way_out(self):
         # 文案是这页唯一的说明渠道：说清「不是站点坏了」并给出精简版入口。
         self.assertIn("精简版", self.html)
-        self.assertIn("TLS1.2", self.html)
+        self.assertIn("TLS 1.2", self.html)
 
 
 class LegacyCssCompatTest(TestCase):

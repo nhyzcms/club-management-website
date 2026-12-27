@@ -15,7 +15,8 @@ from accounts.models import MemberIdentity
 from accounts.utils import device_id_from_request, get_client_ip
 from messaging.services import thread_for
 from reviews.lifecycle import open_review, reopen_on_edit
-from reviews.visibility import public_q, visible_queryset
+from reviews.visibility import public_q, visible_queryset, with_review_status
+from common.http_cache import revalidate_json
 from common.models import Tag
 from common.uploads import rename_upload, sniff_image_extension
 
@@ -51,6 +52,8 @@ class NewsViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self): # pyright: ignore[reportIncompatibleMethodOverride]
         qs = News.objects.select_related("author", "author__profile").prefetch_related(prefetch_news_tags())
+        if self.action in ("list", "mine", "featured", "hot"):
+            qs = with_review_status(qs.select_related("author__lifecycle"))
         user = self.request.user
         if self.action == "mine":
             if not user.is_authenticated:
@@ -262,10 +265,11 @@ class NewsViewSet(viewsets.ModelViewSet):
         成员数取社员名册行数（``MemberIdentity`` = 一人一个编号，ADR-0025），
         不再取活跃账号数：名册导入即计入，与本人是否注册账号、账号是否仍活跃无关。
         """
-        return Response({
+        data = {
             "members": MemberIdentity.objects.count(),
             "works": News.objects.filter(public_q("news"), is_published=True).count(),
-        })
+        }
+        return revalidate_json(request, Response(data))
 
     @action(detail=False, methods=["get"])
     def feed(self, request):
@@ -274,4 +278,8 @@ class NewsViewSet(viewsets.ModelViewSet):
             limit = int(request.query_params.get("limit", 6))
         except (TypeError, ValueError):
             limit = 6
-        return Response(build_feed(request=request, limit=limit))
+        response = Response(build_feed(request=request, limit=limit))
+        if request.user.is_authenticated:
+            response["Cache-Control"] = "private, no-store"
+            return response
+        return revalidate_json(request, response)

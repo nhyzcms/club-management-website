@@ -54,6 +54,7 @@ DEFAULT_CRAWLER_EXEMPT_ENABLED = False
 DEFAULT_RISK_SCORE_ENABLED = False
 DEFAULT_RISK_CHALLENGE_ENABLED = False
 DEFAULT_RISK_THROTTLE_ENABLED = False
+DEFAULT_RISK_THROTTLE_RPM = 60
 DEFAULT_RISK_SCORE_BAN_ENABLED = False
 DEFAULT_CHALLENGE_MODE = "turnstile"
 DEFAULT_CHALLENGE_DIFFICULTY = 16
@@ -61,6 +62,7 @@ DEFAULT_CHALLENGE_DIFFICULTY = 16
 DEFAULT_OBSERVE_INTEL_ENABLED = False
 DEFAULT_IPCHAXUN_API_KEY = ""
 DEFAULT_OBSERVE_INTEL_DAILY_LIMIT = 200
+DEFAULT_OBSERVE_INTEL_HIGH_BAND_PROBABILITY = 50
 # 调研作答频控（issue #377）：「一人一份」由 dedupe_key 唯一约束保证；这一层防的是
 # 「换设备 / 换 IP 反复提交不同问卷」与「同一出口的脚本高频」。默认值足够一个班在
 # 同一 NAT 出口下填完，对脚本是硬上限。
@@ -126,12 +128,14 @@ class SitePolicy:
     risk_score_enabled: bool
     risk_challenge_enabled: bool
     risk_throttle_enabled: bool
+    risk_throttle_rpm: int
     risk_score_ban_enabled: bool
     challenge_mode: str
     challenge_difficulty: int
     observe_intel_enabled: bool
     ipchaxun_api_key: str
     observe_intel_daily_limit: int
+    observe_intel_high_band_probability: int
 
     @classmethod
     def defaults(cls) -> SitePolicy:
@@ -175,12 +179,14 @@ class SitePolicy:
             risk_score_enabled=DEFAULT_RISK_SCORE_ENABLED,
             risk_challenge_enabled=DEFAULT_RISK_CHALLENGE_ENABLED,
             risk_throttle_enabled=DEFAULT_RISK_THROTTLE_ENABLED,
+            risk_throttle_rpm=DEFAULT_RISK_THROTTLE_RPM,
             risk_score_ban_enabled=DEFAULT_RISK_SCORE_BAN_ENABLED,
             challenge_mode=DEFAULT_CHALLENGE_MODE,
             challenge_difficulty=DEFAULT_CHALLENGE_DIFFICULTY,
             observe_intel_enabled=DEFAULT_OBSERVE_INTEL_ENABLED,
             ipchaxun_api_key=DEFAULT_IPCHAXUN_API_KEY,
             observe_intel_daily_limit=DEFAULT_OBSERVE_INTEL_DAILY_LIMIT,
+            observe_intel_high_band_probability=DEFAULT_OBSERVE_INTEL_HIGH_BAND_PROBABILITY,
         )
 
 
@@ -328,6 +334,7 @@ def _snapshot(rows) -> SitePolicy:
         risk_score_enabled=pick(risk, "risk_score_enabled", DEFAULT_RISK_SCORE_ENABLED),
         risk_challenge_enabled=pick(risk, "risk_challenge_enabled", DEFAULT_RISK_CHALLENGE_ENABLED),
         risk_throttle_enabled=pick(risk, "risk_throttle_enabled", DEFAULT_RISK_THROTTLE_ENABLED),
+        risk_throttle_rpm=pick(risk, "risk_throttle_rpm", DEFAULT_RISK_THROTTLE_RPM),
         risk_score_ban_enabled=pick(risk, "risk_score_ban_enabled", DEFAULT_RISK_SCORE_BAN_ENABLED),
         challenge_mode=pick(risk, "challenge_mode", DEFAULT_CHALLENGE_MODE),
         challenge_difficulty=pick(risk, "challenge_difficulty", DEFAULT_CHALLENGE_DIFFICULTY),
@@ -335,6 +342,10 @@ def _snapshot(rows) -> SitePolicy:
         ipchaxun_api_key=pick(risk, "ipchaxun_api_key", DEFAULT_IPCHAXUN_API_KEY),
         observe_intel_daily_limit=pick(
             risk, "observe_intel_daily_limit", DEFAULT_OBSERVE_INTEL_DAILY_LIMIT,
+        ),
+        observe_intel_high_band_probability=pick(
+            risk, "observe_intel_high_band_probability",
+            DEFAULT_OBSERVE_INTEL_HIGH_BAND_PROBABILITY,
         ),
     )
 

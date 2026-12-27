@@ -15,6 +15,7 @@ from .models import (
     SongGrade,
     SongQuotaAdjustment,
     SongRule,
+    SongSeason,
     SongStudent,
     SongSubmission,
 )
@@ -24,6 +25,14 @@ from .timeutils import SONG_TZ, song_today
 
 class SubmissionError(ValueError):
     """业务拒绝；``str(exc)`` 可直接展示给学生。"""
+
+
+class StudentProfileError(SubmissionError):
+    """管理端资料修改失败，API 用错误码查找对外文案。"""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
 
 
 class MetadataMismatch(SubmissionError):
@@ -114,6 +123,9 @@ def set_profile(season, user, *, grade_key: str, class_name: str) -> SongStudent
         raise SubmissionError("请选择年级和班级")
 
     with transaction.atomic():
+        season = SongSeason.objects.select_for_update(no_key=True).get(pk=season.pk)
+        if season.status != SongSeason.STATUS_ACTIVE or season.suspended:
+            raise SubmissionError("当前学期未开放")
         student = (
             SongStudent.objects.select_for_update()
             .filter(season=season, user=user)
@@ -145,6 +157,7 @@ def set_profile(season, user, *, grade_key: str, class_name: str) -> SongStudent
                     raise
                 if student.class_locked_at is not None:
                     raise SubmissionError("班级已在首次登记时锁定，下学期才会自动解锁")
+        class_changed = student.grade_id != grade.pk or student.klass_id != klass.pk
         student.real_name = real_name
         student.grade = grade
         student.klass = klass
@@ -152,6 +165,10 @@ def set_profile(season, user, *, grade_key: str, class_name: str) -> SongStudent
         student.save(update_fields=[
             "real_name", "grade", "klass", "class_locked_at", "updated_at",
         ])
+        if class_changed:
+            from . import queue
+
+            queue.on_student_class_changed(student, actor=user)
     return student
 
 
@@ -309,6 +326,7 @@ def create_submission(
             artist_norm=artist_norm,
             meta_snapshot=meta_snapshot,
             status=SongSubmission.STATUS_AI_PENDING,
+            ai_queued_at=timezone.now(),
         )
         student.submit_count += 1
         student.day_submit_count = day_used + 1
@@ -318,7 +336,7 @@ def create_submission(
         ])
 
     # 事务提交后再起线程 / 投通知，避免读到未提交的行。
-    transaction.on_commit(lambda: ai.queue_review(submission.pk))
+    transaction.on_commit(lambda: ai.queue_review(submission.pk, submission.ai_queued_at))
     return submission
 
 
@@ -392,11 +410,21 @@ def default_rule(season) -> SongRule:
     return ensure_rule(season)
 
 
+@transaction.atomic
 def update_student_profile(
     student: SongStudent, *, real_name: str, grade=None, klass=None,
     unlock: bool, actor,
 ) -> SongStudent:
     """管理端更正学生姓名 / 年级 / 班级；可选解锁，让本人重新登记。"""
+    season = SongSeason.objects.select_for_update(no_key=True).get(pk=student.season_id)
+    if season.status == SongSeason.STATUS_ARCHIVED:
+        raise StudentProfileError("season_archived")
+    student = SongStudent.objects.select_for_update().get(pk=student.pk)
+    if grade is not None:
+        if not SongGrade.objects.filter(pk=grade.pk, season=season, active=True).exists():
+            raise StudentProfileError("grade_unavailable")
+        if klass is None or not SongClass.objects.filter(pk=klass.pk, grade=grade, active=True).exists():
+            raise StudentProfileError("class_unavailable")
     before = {
         "real_name": student.real_name,
         "grade": student.grade.label if student.grade_id else "",

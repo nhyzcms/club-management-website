@@ -74,8 +74,45 @@ def challenge_enabled() -> bool:
 
 
 def throttle_enabled() -> bool:
-    """评分到 throttle 档（80–99）真的回 429 + Retry-After。必须先开评分总开关。"""
+    """评分到 throttle 档（80–99）时启用真实限流（每分钟 N 次，超出 429）。必须先开评分总开关。"""
     return enabled() and bool(getattr(_policy(), "risk_throttle_enabled", False))
+
+
+def throttle_rpm() -> int:
+    """throttle 档每分钟允许的匿名非豁免请求数（后台 RiskPolicy.risk_throttle_rpm，默认 60）。"""
+    policy = _policy()
+    try:
+        return max(1, min(600, int(getattr(policy, "risk_throttle_rpm", 60) or 60)))
+    except Exception:  # pragma: no cover
+        return 60
+
+
+#: throttle 档限流窗口：1 分钟固定窗口（按 epoch 分钟切桶，窗口内计数）。
+THROTTLE_WINDOW = 60
+
+
+def throttle_allowed(prefix: str, now: float | None = None) -> bool:
+    """throttle 档真实限流：同一前缀每分钟最多 ``throttle_rpm()`` 次。
+
+    固定窗口计数（key = 当前分钟 + 前缀）；缓存故障 fail-open（返回 True）。
+    """
+    if not prefix:
+        return True
+    t = time.time() if now is None else now
+    window = int(t // THROTTLE_WINDOW)
+    key = f"rk:thr:{window}:{prefix}"
+    try:
+        cache.add(key, 0, timeout=2 * THROTTLE_WINDOW)
+        count = int(cache.incr(key) or 0)
+    except Exception:  # pragma: no cover - 缓存故障放行
+        return True
+    return count <= throttle_rpm()
+
+
+def throttle_window_retry_after(now: float | None = None) -> int:
+    """距离当前限流分钟窗口结束的秒数（1–60）。"""
+    t = time.time() if now is None else now
+    return max(1, int(THROTTLE_WINDOW - (t % THROTTLE_WINDOW)))
 
 
 def score_ban_enabled() -> bool:
@@ -131,17 +168,40 @@ def note_signal(prefix: str, signal: str, *, points: int | None = None) -> int:
         cache.incr(_sum_key(bucket, prefix, cat), pts)
     except Exception:  # pragma: no cover
         logger.exception("risk_score 写分失败 prefix=%s signal=%s", prefix, signal)
+    signals_seen: list[str] = [signal]
+    try:
+        siglist_key = f"rk:sc:sigs:{bucket}:{prefix}"
+        cached_sigs = cache.get(siglist_key)
+        if isinstance(cached_sigs, list):
+            signals_seen = [str(x) for x in cached_sigs if isinstance(x, str)]
+        if signal not in signals_seen:
+            signals_seen.append(signal)
+        cache.set(siglist_key, signals_seen, SCORE_TTL)
+    except Exception:  # pragma: no cover
+        signals_seen = [signal]
     score = score_of(prefix)
     try:
         cache.add(_hist_key(score), 0, timeout=HIST_TTL)
         cache.incr(_hist_key(score))
     except Exception:  # pragma: no cover
         pass
-    # 观察档（30–59）：异步查一次 ipchaxun 情报（只读观察，失败/未开开关不影响计分）。
+    # 历史落库：每个前缀 × 小时桶一条快照（失败不影响计分）。
     try:
-        if BAND_OBSERVE <= score < BAND_CHALLENGE:
-            from accounts import observe_intel
+        from riskboard.score_store import record_score_snapshot
 
+        record_score_snapshot(
+            prefix=prefix, bucket_epoch=bucket, score=score, band=band_of(score),
+            categories=score_categories(prefix, bucket=bucket), signals=signals_seen,
+        )
+    except Exception:  # pragma: no cover
+        logger.exception("risk_score 历史快照记录异常 prefix=%s", prefix)
+    # 情报查询：观察档（30–59）直接查一次；更高档位（≥60）按概率查（可配置）。
+    try:
+        from accounts import observe_intel
+
+        if score >= BAND_CHALLENGE:
+            observe_intel.schedule_high_band(prefix)
+        elif score >= BAND_OBSERVE:
             observe_intel.schedule(prefix)
     except Exception:  # pragma: no cover
         pass
@@ -166,6 +226,25 @@ def score_of(prefix: str, *, bucket: int | None = None) -> int:
             continue
         total += mx + 0.5 * max(0, sm - mx)
     return int(min(MAX_SCORE, round(total)))
+
+
+def score_categories(prefix: str, *, bucket: int | None = None) -> list[dict]:
+    """某前缀当前桶的分类计分明细（与 ``active_scores`` 同口径，给历史快照用）。"""
+    if not prefix:
+        return []
+    b = _bucket() if bucket is None else int(bucket)
+    cats: list[dict] = []
+    for cat in CATEGORIES:
+        try:
+            mx = int(cache.get(_max_key(b, prefix, cat)) or 0)
+            sm = int(cache.get(_sum_key(b, prefix, cat)) or 0)
+        except Exception:  # pragma: no cover
+            continue
+        if mx <= 0:
+            continue
+        pts = mx + 0.5 * max(0, sm - mx)
+        cats.append({"cat": cat, "max": mx, "sum": sm, "points": round(pts, 1)})
+    return cats
 
 
 def band_of(score: int) -> str:
@@ -449,44 +528,35 @@ def challenge_stats(days: int = 7) -> dict:
 # throttle 档响应：429 + Retry-After（到当前小时桶结束，最多 1 小时）
 # ---------------------------------------------------------------------------
 
-_THROTTLED_HTML = """<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>请求太频繁</title>
-<style>
-body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f5f6f8;
- color:#1f2329;padding:24px;font:15px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}}
-.card{{width:100%;max-width:420px;background:#fff;border-radius:16px;padding:30px 26px;text-align:center;
- box-shadow:0 8px 30px rgba(15,23,42,.08)}}
-h1{{font-size:18px;margin:0 0 10px}} p{{margin:0 0 8px;color:#4b5563;font-size:14px}}
-</style></head><body><main class="card">
-<h1>请求太频繁</h1>
-<p>当前网络（<code>{prefix}</code>）短时间内的请求过多，请在约 <b>{minutes}</b> 分钟后重试。</p>
-<p>继续操作前可以刷新页面；如果这是误判，请稍后再试。</p>
-</main></body></html>"""
-
-
 def retry_after_seconds(now: float | None = None) -> int:
     """距离当前小时桶结束的秒数（评分桶以 1 小时为周期，换桶后分数自然回落）。"""
     t = time.time() if now is None else now
     return max(1, int(BUCKET_SECONDS - (t % BUCKET_SECONDS)))
 
 
-def throttled_response(request, prefix: str = ""):
-    """throttle 档的 429 响应：JSON（API）或短 HTML（导航），带 Retry-After。"""
-    retry = retry_after_seconds()
+def throttled_response(request, prefix: str = "", retry_after: int | None = None):
+    """throttle 档限流触发的 429 响应：JSON（API）或短 HTML（导航），带 Retry-After。
+
+    ``retry_after`` 默认取到当前小时桶结束（旧行为）；真实限流传分钟窗口的剩余秒数。
+    """
+    retry = retry_after_seconds() if retry_after is None else max(1, int(retry_after))
     accept = ""
     try:
         accept = request.headers.get("Accept", "") or ""
     except Exception:  # pragma: no cover
         pass
     if "text/html" in accept:
-        from django.utils.html import escape
+        from django.shortcuts import render
 
-        body = _THROTTLED_HTML.format(
-            prefix=escape(prefix or ""), minutes=max(1, retry // 60),
-        )
-        resp = HttpResponse(body, status=429, content_type="text/html; charset=utf-8")
+        from common.gate_pages import wait_text
+
+        context = {
+            "prefix": prefix or "",
+            "minutes": max(1, retry // 60),
+            "retry_seconds": retry,
+            "wait_text": wait_text(retry),
+        }
+        resp = render(request, "accounts/gate/throttled.html", context, status=429)
     else:
         resp = JsonResponse(
             {

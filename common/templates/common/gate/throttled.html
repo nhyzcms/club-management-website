@@ -1,0 +1,26 @@
+{% extends "common/gate/base.html" %}
+{% load gate_assets %}
+{% block title %}请求过于频繁{% endblock %}
+{% block page %}throttled{% endblock %}
+{% block card_class %}gate-card--duo{% endblock %}
+{% block footer %}觉之瞳 · 站点限流{% endblock %}
+{% block content %}
+<div class="gate-visual">
+  {% satori_art "common" %}
+  {% satori_bubble "common" "wait" %}
+</div>
+<div class="gate-content">
+  <div class="gate-chip gate-chip--warn"><span class="gate-dot"></span> 429 · 请求过于频繁 · 觉之瞳</div>
+  <h1 class="gate-title">慢一点，站点有点忙</h1>
+  <p class="gate-lede">你的操作频率超过了站点的限制。等这一阵过去，等回声重新整齐了再继续吧。</p>
+  {% if wait_seconds %}
+  <div class="gate-wait">
+    <span class="gate-wait-value" data-countdown-seconds="{{ wait_seconds }}" data-countdown-prefix="约 " data-countdown-suffix="后可重试" data-countdown-ready="现在可以重试了">{{ wait_text }}</span>
+  </div>
+  {% else %}
+  <p class="gate-status">请稍后再试。</p>
+  {% endif %}
+  <button class="gate-btn gate-btn--ghost" type="button" data-reload>刷新重试</button>
+  <p class="gate-note">一直遇到这个页面？请联系社长或信息组。</p>
+</div>
+{% endblock %}

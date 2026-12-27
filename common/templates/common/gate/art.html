@@ -1,0 +1,25 @@
+<figure class="gate-art gate-art--{{ art.kind }}">
+  <span class="gate-art-halo" aria-hidden="true"></span>
+  <div class="gate-art-frame">
+    <div class="gate-art-img" role="img" aria-label="{{ art.alt }}"></div>
+    <span class="gate-art-veil" aria-hidden="true"></span>
+    <span class="gate-art-sheen" aria-hidden="true"></span>
+    <span class="gate-art-stamp" aria-hidden="true">{{ art.stamp }}</span>
+    <span class="gate-art-seal" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2.6 12c2.7-4.1 5.8-6.2 9.4-6.2s6.7 2.1 9.4 6.2c-2.7 4.1-5.8 6.2-9.4 6.2S5.3 16.1 2.6 12Z"/>
+        <circle cx="12" cy="12" r="3.2" fill="currentColor" stroke="none"/>
+        <ellipse cx="12" cy="12" rx=".9" ry="2.7" fill="#fff" stroke="none"/>
+      </svg>
+    </span>
+  </div>
+  <figcaption class="gate-art-credit">
+    <span class="gate-credit-line">
+      <span class="gate-credit-artist">画师 <a href="https://www.pixiv.net/artworks/{{ art.pixiv_id }}" target="_blank" rel="noopener noreferrer">{{ art.artist }}</a></span>
+      <span class="gate-credit-work">《{{ art.title }}》</span>
+    </span>
+    <span class="gate-credit-line gate-credit-id">
+      <a href="https://www.pixiv.net/artworks/{{ art.pixiv_id }}" target="_blank" rel="noopener noreferrer">Pixiv #{{ art.pixiv_id }} ↗</a>
+    </span>
+  </figcaption>
+</figure>

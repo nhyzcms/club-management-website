@@ -78,12 +78,31 @@ class ChallengeTest(TestCase):
     def setUp(self):
         cache.clear()
 
-    def test_page_renders_self_contained(self):
+    def test_page_renders_template_and_config(self):
         resp = self.client.get("/auth/risk-challenge/")
         self.assertEqual(resp.status_code, 200)
         body = resp.content.decode()
-        self.assertIn("crypto.subtle.digest", body)
+        self.assertIn('data-page="challenge"', body)
+        self.assertIn('id="challenge-config"', body)
+        self.assertIn('"verify": "/auth/risk-challenge/verify/"', body)
+        self.assertIn("开始验证并继续", body)
+        self.assertIn("觉之瞳", body)
+        self.assertIn("古明地 觉", body)
+        self.assertIn('id="satori-line"', body)
+        self.assertIn("先让我读一读你的心声", body)
+        self.assertNotIn("30 分钟", body)
+        self.assertNotIn("难度", body)
+        self.assertNotIn("已尝试", body)
         self.assertNotIn("challenges.cloudflare.com", body)
+
+    def test_continue_link_preserves_same_site_path_and_query(self):
+        request = RequestFactory().get("/news/?page=2&tag=club")
+        response = challenge.challenge_response(request)
+        self.assertContains(response, 'href="/news/?page=2&amp;tag=club"', status_code=429)
+
+    def test_continue_link_falls_back_for_non_local_path(self):
+        body = challenge._page("//", "salt", 8, 0, "sig")
+        self.assertIn('id="challenge-continue" href="/"', body)
 
     def test_verify_sets_pass_cookie_then_has_pass(self):
         set_policy(challenge_difficulty=8)
