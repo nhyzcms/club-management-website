@@ -1,0 +1,247 @@
+{% extends "admin/base_site.html" %}
+{% load i18n %}
+
+{% block extrastyle %}{{ block.super }}
+<style>
+.rk-intel .rk-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:0 0 14px}
+.rk-intel .rk-card{border:1px solid var(--hairline-color,#d9d9d9);border-radius:8px;padding:10px 12px;background:var(--body-bg,#fff)}
+.rk-intel .rk-card .rk-k{font-size:12px;color:var(--body-quiet-color,#666);margin-bottom:4px}
+.rk-intel .rk-card .rk-v{font-size:18px;font-weight:600}
+.rk-intel .rk-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
+.rk-intel .rk-toolbar input[type=search]{min-width:230px;padding:5px 8px}
+.rk-intel .rk-toolbar select{padding:4px 6px}
+.rk-intel .rk-muted{color:var(--body-quiet-color,#888);font-size:12px}
+.rk-intel .rk-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin:0 0 14px}
+.rk-intel .rk-box{border:1px solid var(--hairline-color,#d9d9d9);border-radius:8px;padding:8px 12px;background:var(--body-bg,#fff)}
+.rk-intel .rk-box h3{margin:0 0 6px;font-size:12.5px;color:var(--body-quiet-color,#666);font-weight:600}
+.rk-intel .rk-box .rk-row{display:flex;justify-content:space-between;font-size:12.5px;padding:1px 0}
+.rk-intel .rk-tablewrap{overflow-x:auto}
+table.rk-tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+table.rk-tbl th,table.rk-tbl td{padding:5px 7px;border-bottom:1px solid var(--hairline-color,#eee);text-align:left;vertical-align:top}
+table.rk-tbl th{white-space:nowrap}
+.rk-ip{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+.rk-chip{display:inline-block;background:#eef0f2;border-radius:4px;padding:0 5px;margin:0 3px 2px 0;font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.rk-badge{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11.5px;font-weight:600;background:#eef0f2;color:#374151}
+.rk-type{background:#e7f0fb;color:#1d4f91}
+.rk-score{font-weight:600}
+.rk-score-hi{color:#a3201b}
+.rk-threat-hi{background:#fde2e1;color:#a3201b}
+.rk-lvl-low{background:#e8f5e9;color:#1a7f37}
+.rk-lvl-medium{background:#fff4d6;color:#8a5a00}
+.rk-lvl-high, .rk-lvl-critical{background:#fde2e1;color:#a3201b}
+.rk-nowrap{white-space:nowrap}
+tr.rk-detail td{padding:0 7px 7px;border-bottom:1px solid var(--hairline-color,#eee)}
+tr.rk-detail details summary{cursor:pointer;font-size:12px;color:var(--body-quiet-color,#777);padding:2px 0}
+.rk-detail-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:4px 18px;font-size:12px;line-height:1.55;padding:6px 10px;border-left:3px solid var(--hairline-color,#ccc);margin:4px 0 2px;word-break:break-word}
+.rk-detail-grid b{color:var(--body-quiet-color,#666);font-weight:600}
+.rk-subtbl{font-size:11.5px;margin:4px 0 0}
+.rk-empty{color:var(--body-quiet-color,#777);font-size:13px;padding:12px 0}
+</style>
+{% endblock %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">首页</a>
+  › <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+  › IP 情报
+</div>
+{% endblock %}
+
+{% block content %}
+<div id="content-main" class="rk-intel">
+  {% with d=intel %}
+  <div class="rk-cards">
+    <div class="rk-card">
+      <div class="rk-k">观察过的 IP</div>
+      <div class="rk-v">{{ d.total }}</div>
+      <div class="rk-muted">按 IP 去重</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">今日新增</div>
+      <div class="rk-v">{{ d.today_new }}</div>
+      <div class="rk-muted">今天首次被观察到</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">累计观察次数</div>
+      <div class="rk-v">{{ d.hits }}</div>
+      <div class="rk-muted">观察档 + 登录定位</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">数据中心/托管</div>
+      <div class="rk-v">{{ d.hosting }}</div>
+      <div class="rk-muted">is_hosting = true</div>
+    </div>
+    <div class="rk-card">
+      <div class="rk-k">威胁情报标记</div>
+      <div class="rk-v">{{ d.listed }}</div>
+      <div class="rk-muted">proxy≥50：{{ d.high_proxy }} 个</div>
+    </div>
+  </div>
+
+  <div class="rk-grid">
+    <div class="rk-box">
+      <h3>IP 类型分布</h3>
+      {% for t in d.types %}
+      <div class="rk-row"><span>{{ t.ip_type }}</span><b>{{ t.c }}</b></div>
+      {% empty %}<div class="rk-muted">暂无数据</div>{% endfor %}
+    </div>
+    <div class="rk-box">
+      <h3>国家/地区 Top</h3>
+      {% for c in d.countries %}
+      <div class="rk-row"><span>{{ c.country }}</span><b>{{ c.c }}</b></div>
+      {% empty %}<div class="rk-muted">暂无数据</div>{% endfor %}
+    </div>
+    <div class="rk-box">
+      <h3>ASN Top</h3>
+      {% for a in d.asns %}
+      <div class="rk-row"><span>AS{{ a.asn_number }} {{ a.asn_name|truncatechars:22 }}</span><b>{{ a.c }}</b></div>
+      {% empty %}<div class="rk-muted">暂无数据</div>{% endfor %}
+    </div>
+    <div class="rk-box">
+      <h3>威胁等级</h3>
+      {% for l in d.levels %}
+      <div class="rk-row"><span>{{ l.threat_level }}</span><b>{{ l.c }}</b></div>
+      {% empty %}<div class="rk-muted">暂无数据</div>{% endfor %}
+    </div>
+    <div class="rk-box">
+      <h3>常见风险因素（当前列表）</h3>
+      {% for f in d.factors %}
+      <div class="rk-row"><span>{{ f.0 }}</span><b>{{ f.1 }}</b></div>
+      {% empty %}<div class="rk-muted">暂无数据</div>{% endfor %}
+    </div>
+  </div>
+
+  <div class="rk-toolbar">
+    <form method="get" action="" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+      <input type="search" name="q" value="{{ d.query }}" placeholder="按 IP / ASN / 国家 / 城市 / 类型搜索">
+      <select name="type">
+        <option value="">全部类型</option>
+        {% for t in d.type_options %}
+        <option value="{{ t }}"{% if d.ip_type == t %} selected{% endif %}>{{ t }}</option>
+        {% endfor %}
+      </select>
+      <select name="sort">
+        <option value="recent"{% if d.sort == "recent" %} selected{% endif %}>最近观察</option>
+        <option value="risk"{% if d.sort == "risk" %} selected{% endif %}>代理分高→低</option>
+        <option value="seen"{% if d.sort == "seen" %} selected{% endif %}>观察次数多</option>
+        <option value="first"{% if d.sort == "first" %} selected{% endif %}>首次观察最近</option>
+      </select>
+      <button type="submit" class="button">筛选</button>
+      {% if d.query or d.ip_type or d.sort != "recent" %}
+      <a href="{% url 'admin:riskboard_observedip_changelist' %}">清空</a>
+      {% endif %}
+    </form>
+    <span class="rk-muted">匹配 {{ d.matched }} / 共 {{ d.total }} 个 IP · 最多显示 {{ d.limit }} 条{% if d.last_seen %} · 最近观测 {{ d.last_seen|date:"Y-m-d H:i" }}{% endif %}</span>
+    {% if d.query or d.ip_type %}<span class="rk-muted">当前筛选下统计卡片仍为全部记录</span>{% endif %}
+  </div>
+
+  {% if d.rows %}
+  <div class="rk-tablewrap">
+  <table class="rk-tbl">
+    <thead>
+      <tr>
+        <th>IP</th>
+        <th>来源</th>
+        <th>归属地（country · 省 · 市）</th>
+        <th>ASN</th>
+        <th>类型</th>
+        <th>代理分</th>
+        <th>托管</th>
+        <th>威胁情报</th>
+        <th>风险因素</th>
+        <th>最近观察</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for o in d.rows %}
+      <tr>
+        <td><span class="rk-ip">{{ o.ip }}</span><div class="rk-muted">{{ o.seen_count }} 次</div></td>
+        <td>{% for s in o.source_labels %}<span class="rk-chip">{{ s }}</span>{% endfor %}</td>
+        <td>
+          {{ o.country|default:"—" }}{% if o.country_code %} <span class="rk-muted">{{ o.country_code }}</span>{% endif %}
+          {% if o.region %}<div>{{ o.region }}{% if o.city %} · {{ o.city }}{% endif %}</div>{% elif o.city %}<div>{{ o.city }}</div>{% endif %}
+        </td>
+        <td>
+          {% if o.asn_number %}<b>AS{{ o.asn_number }}</b>{% endif %}
+          {{ o.asn_name }}
+          {% if o.intel.asn.info and o.intel.asn.info != o.asn_name %}<div class="rk-muted">{{ o.intel.asn.info }}</div>{% endif %}
+        </td>
+        <td>
+          {% if o.ip_type %}<span class="rk-badge rk-type">{{ o.ip_type }}</span>{% endif %}
+          {% if o.intel.type_confidence or o.intel.type_confidence == 0 %}<span class="rk-muted">{{ o.intel.type_confidence }}%</span>{% endif %}
+        </td>
+        <td>
+          {% if o.proxy_score or o.proxy_score == 0 %}
+          <span class="rk-score{% if o.proxy_score >= 50 %} rk-score-hi{% endif %}">{{ o.proxy_score }}</span>
+          {% else %}—{% endif %}
+        </td>
+        <td>{% if o.is_hosting %}是{% elif o.is_hosting == False %}否{% else %}—{% endif %}</td>
+        <td>
+          {% if o.threat_listed %}<span class="rk-badge rk-threat-hi">已标记</span>{% endif %}
+          {% if o.threat_level %}<span class="rk-badge rk-lvl-{{ o.threat_level }}">{{ o.threat_level }}</span>{% endif %}
+          {% if o.intel.threat.score or o.intel.threat.score == 0 %}<span class="rk-muted">分 {{ o.intel.threat.score }}</span>{% endif %}
+          {% if not o.threat_listed and not o.threat_level %}—{% endif %}
+        </td>
+        <td>{% for f in o.intel.risk_factors %}<span class="rk-chip">{{ f }}</span>{% empty %}—{% endfor %}</td>
+        <td class="rk-nowrap">{{ o.last_seen|date:"m-d H:i" }}<div class="rk-muted">首次 {{ o.first_seen|date:"Y-m-d H:i" }}</div></td>
+      </tr>
+      <tr class="rk-detail">
+        <td colspan="10">
+          <details>
+            <summary>展开完整情报（{{ o.ip }} · {{ o.seen_count }} 次观察）</summary>
+            <div class="rk-detail-grid">
+              <div><b>地址段</b> {{ o.intel.addr|default:"—" }}{% if o.prefix %} · 触发前缀 <span class="rk-ip">{{ o.prefix }}</span>{% endif %}</div>
+              <div><b>类型判定</b> {{ o.intel.type|default:"—" }}{% if o.intel.type_confidence or o.intel.type_confidence == 0 %}（置信 {{ o.intel.type_confidence }}%）{% endif %} · {{ o.intel.type_reason|default:"无说明" }}</div>
+              <div><b>判定依据</b>
+                {% for ts in o.intel.type_sources %}<span class="rk-chip">{{ ts.name }}{% if ts.evidence %} · {{ ts.evidence }}{% endif %}</span>{% empty %}—{% endfor %}
+              </div>
+              <div><b>注册国家</b> {{ o.intel.registered_country.name|default:"—" }} {{ o.intel.registered_country.code }} · <b>大洲</b> {{ o.intel.continent.name|default:"—" }} {{ o.intel.continent.code }}</div>
+              <div><b>ASN</b> AS{{ o.asn_number|default:"—" }} {{ o.asn_name }} · {{ o.intel.asn.info|default:"—" }}</div>
+              <div><b>origin</b> 实际 {{ o.intel.origin.actual_country|default:"—" }} / 注册 {{ o.intel.origin.registered_country|default:"—" }} / ASN {{ o.intel.origin.asn_country|default:"—" }} · {{ o.intel.origin.registry }} {{ o.intel.origin.allocated_date }} · {{ o.intel.origin.type }}</div>
+              {% if o.intel.origin.reason %}<div><b>origin 说明</b> {{ o.intel.origin.reason }}</div>{% endif %}
+              <div><b>国内行政区</b> {{ o.intel.geo_cn.division_full|default:"—" }}{% if o.intel.geo_cn.division_code %}（{{ o.intel.geo_cn.division_code }}）{% endif %} · ISP {{ o.intel.geo_cn.isp|default:"—" }}</div>
+              <div><b>坐标</b>
+                {% if o.intel.location.latitude or o.intel.location.latitude == 0 %}
+                {{ o.intel.location.latitude }}, {{ o.intel.location.longitude }}（±{{ o.intel.location.accuracy_radius|default:"?" }}m · {{ o.intel.location.time_zone|default:"—" }}）
+                {% else %}—{% endif %}
+              </div>
+              <div><b>BGP</b> {{ o.intel.network_intel.bgp.prefix|default:"—" }} · AS {{ o.intel.network_intel.bgp.asns|join:", " }} · {{ o.intel.network_intel.bgp.country_code }} {{ o.intel.network_intel.bgp.registry }} {{ o.intel.network_intel.bgp.allocated_at }}</div>
+              <div><b>RDAP</b> {{ o.intel.network_intel.rdap.name|default:"—" }} · {{ o.intel.network_intel.rdap.handle }} · {{ o.intel.network_intel.rdap.type }} · {{ o.intel.network_intel.rdap.start_address }}–{{ o.intel.network_intel.rdap.end_address }}</div>
+              <div><b>PeeringDB</b> {{ o.intel.network_intel.peeringdb.name|default:"—" }} · AS{{ o.intel.network_intel.peeringdb.asn|default:"—" }} · {{ o.intel.network_intel.peeringdb.info_type }} · {{ o.intel.network_intel.peeringdb.website }}</div>
+              <div><b>威胁情报</b>
+                {% if o.threat_listed %}已标记{% else %}未标记{% endif %} · 等级 {{ o.intel.threat.level|default:"—" }} · 分
+                {% if o.intel.threat.score or o.intel.threat.score == 0 %}{{ o.intel.threat.score }}{% else %}—{% endif %}
+                · 更新 {{ o.intel.threat.updated_at|default:"—" }}
+              </div>
+              {% if o.intel.risk_factor_details %}
+              <div style="grid-column:1/-1"><b>风险因素明细</b>
+                <table class="rk-tbl rk-subtbl">
+                  <thead><tr><th>code</th><th>label</th><th>level</th><th>detail</th></tr></thead>
+                  <tbody>
+                  {% for rf in o.intel.risk_factor_details %}
+                  <tr><td>{{ rf.code }}</td><td>{{ rf.label }}</td><td>{{ rf.level }}</td><td>{{ rf.detail }}</td></tr>
+                  {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+              {% endif %}
+              <div><b>最近来源</b> {{ o.source }} · 首次 {{ o.first_seen|date:"Y-m-d H:i:s" }} · 最近 {{ o.last_seen|date:"Y-m-d H:i:s" }}{% if o.intel.powered_by %} · {{ o.intel.powered_by }}{% endif %}</div>
+            </div>
+          </details>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if d.truncated %}<p class="rk-muted">仅显示前 {{ d.limit }} 条；用搜索/类型筛选缩小范围。</p>{% endif %}
+  {% else %}
+  <p class="rk-empty">
+    {% if d.total %}没有符合当前筛选条件的 IP。{% else %}
+    还没有观察过任何 IP。开启「观察期情报」（观察档 30–59 分会异步查询）或安全中心做过 ipchaxun 定位后，这里会自动出现记录。
+    {% endif %}
+  </p>
+  {% endif %}
+  {% endwith %}
+</div>
+{% endblock %}

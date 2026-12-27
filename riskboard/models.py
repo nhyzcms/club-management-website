@@ -5,6 +5,7 @@
 """
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.utils import timezone
 
 from common.models import _SingletonPolicy
 
@@ -115,3 +116,60 @@ class RiskStatus(RiskPolicy):
         proxy = True
         verbose_name = "评分状态"
         verbose_name_plural = "评分状态"
+
+
+class ObservedIP(models.Model):
+    """已经向 ipchaxun 查过情报的 IP（「风控系统 → IP 情报」页的数据源）。
+
+    每次成功查到情报（观察档异步查询 / 安全中心登录定位 / 缓存回填）都会 upsert 一条，
+    按 IP 去重、保留最近一次的完整情报与累计观察次数。
+    """
+
+    SOURCE_OBSERVE = "observe"
+    SOURCE_GEOLOCATE = "geolocate"
+    SOURCE_BACKFILL = "backfill"
+    SOURCE_LABELS = {
+        SOURCE_OBSERVE: "观察档",
+        SOURCE_GEOLOCATE: "登录定位",
+        SOURCE_BACKFILL: "缓存回填",
+    }
+
+    ip = models.CharField("IP", max_length=64, unique=True)
+    prefix = models.CharField("触发前缀", max_length=80, blank=True, default="")
+    source = models.CharField("最近来源", max_length=16, default=SOURCE_OBSERVE)
+    sources = models.JSONField("来源统计", default=dict, blank=True)
+    seen_count = models.PositiveIntegerField("观察次数", default=1)
+    intel = models.JSONField("情报数据", default=dict, blank=True)
+
+    # 反规范化字段：检索、筛选、排序与概览统计（也方便 admin 直接展示）
+    ip_type = models.CharField("IP 类型", max_length=32, blank=True, default="")
+    asn_number = models.IntegerField("ASN 号", null=True, blank=True)
+    asn_name = models.CharField("ASN 名称", max_length=200, blank=True, default="")
+    country = models.CharField("国家/地区", max_length=80, blank=True, default="")
+    country_code = models.CharField("国家代码", max_length=8, blank=True, default="")
+    region = models.CharField("省/州", max_length=80, blank=True, default="")
+    city = models.CharField("城市", max_length=80, blank=True, default="")
+    proxy_score = models.IntegerField("代理风险分", null=True, blank=True)
+    is_hosting = models.BooleanField("数据中心/托管", null=True, blank=True)
+    threat_listed = models.BooleanField("威胁情报标记", default=False)
+    threat_level = models.CharField("威胁等级", max_length=16, blank=True, default="")
+
+    first_seen = models.DateTimeField("首次观察", default=timezone.now)
+    last_seen = models.DateTimeField("最近观察", default=timezone.now, db_index=True)
+
+    class Meta:
+        ordering = ("-last_seen",)
+        verbose_name = "IP 情报"
+        verbose_name_plural = "IP 情报"
+
+    def __str__(self):
+        return str(self.ip)
+
+    @property
+    def source_labels(self) -> list[str]:
+        labels = self.SOURCE_LABELS
+        try:
+            items = sorted((self.sources or {}).items(), key=lambda kv: str(kv[0]))
+        except Exception:  # pragma: no cover
+            return []
+        return [f"{labels.get(str(k), k)}×{v}" for k, v in items]
