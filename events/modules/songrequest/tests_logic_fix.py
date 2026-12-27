@@ -230,7 +230,8 @@ class NoCandidateDayTests(SongFixture):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].submission_id, sub.pk)
 
-    def test_broadcast_today_reports_no_candidate(self):
+    def test_broadcast_today_reports_recorded_no_candidate(self):
+        draw.ensure_day(self.season, self.today)
         client = APIClient()
         client.force_authenticate(user=self.broadcaster)
         resp = client.get("/events/song/broadcast/today/")

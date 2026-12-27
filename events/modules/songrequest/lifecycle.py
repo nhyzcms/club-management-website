@@ -75,15 +75,6 @@ def can_undo_review(submission: SongSubmission) -> bool:
         return False
     if submission.season.status == SongSeason.STATUS_ARCHIVED:
         return False
-    if submission.status == SongSubmission.STATUS_APPROVED and SongDraw.objects.filter(
-        submission=submission,
-        status__in=[
-            SongDraw.STATUS_SCHEDULED,
-            SongDraw.STATUS_DEFERRED,
-            SongDraw.STATUS_PLAYED,
-        ],
-    ).exists():
-        return False
     return True
 
 
@@ -287,28 +278,10 @@ def withdraw_submission(submission: SongSubmission, user) -> SongSubmission:
             submission.season, user, "withdraw",
             target_type="submission", target_id=submission.pk,
         )
-        draw_pk = None
         if was_scheduled:
-            # 新队列模型：投稿在待播队列里 → 条目 withdrawn + 同位置原位补位。
             from .queue import on_submission_withdrawn
 
-            if on_submission_withdrawn(submission, user) is not None:
-                return submission
-            draw = (
-                SongDraw.objects.select_for_update()
-                .filter(submission=submission)
-                .exclude(status=SongDraw.STATUS_PLAYED)
-                .order_by("-id")
-                .first()
-            )
-            if draw is not None:
-                draw_pk = draw.pk
-        if draw_pk:
-            from .draw import refill_draw
-
-            # 补位和撤回放同一事务：补位失败时整体回滚，不留下“已撤回但仍
-            # 指向旧歌”的半截状态。
-            refill_draw(draw_pk, actor=user, reason="withdraw")
+            on_submission_withdrawn(submission, user)
     return submission
 
 
@@ -533,15 +506,6 @@ def undo_review(submission_id: int, reviewer) -> SongSubmission:
             SongSubmission.STATUS_REJECTED,
         ):
             raise SongStateError("只有待播放 / 审核未通过的投稿可以撤销审核")
-        if submission.status == SongSubmission.STATUS_APPROVED and SongDraw.objects.filter(
-            submission=submission,
-            status__in=[
-                SongDraw.STATUS_SCHEDULED,
-                SongDraw.STATUS_DEFERRED,
-                SongDraw.STATUS_PLAYED,
-            ],
-        ).exists():
-            raise SongStateError("这首已经进入排期，不能撤销审核")
         submission.status = SongSubmission.STATUS_MANUAL_PENDING
         submission.review_note = ""
         submission.reviewed_by = None
