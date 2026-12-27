@@ -19,6 +19,7 @@ from django.http import JsonResponse
 from accounts.turnstile import public_turnstile_fields
 
 from .changelog import HISTORY_LIMIT_DEFAULT, changelog_entry, changelog_history
+from .http_cache import revalidate_json
 from .policy import get_policy
 from .version import build_info
 
@@ -63,7 +64,8 @@ class SitePolicyView(APIView):
 
     def get(self, request):
         # Turnstile sitekey 来自 .env，不是 SiteSettings；叠到公开快照给 SPA。
-        return Response({**public_policy_snapshot(), **public_turnstile_fields()})
+        data = {**public_policy_snapshot(), **public_turnstile_fields()}
+        return revalidate_json(request, Response(data))
 
 
 class VersionView(APIView):
