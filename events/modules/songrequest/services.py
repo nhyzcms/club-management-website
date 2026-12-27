@@ -318,6 +318,7 @@ def create_submission(
             artist_norm=artist_norm,
             meta_snapshot=meta_snapshot,
             status=SongSubmission.STATUS_AI_PENDING,
+            ai_queued_at=timezone.now(),
         )
         student.submit_count += 1
         student.day_submit_count = day_used + 1
@@ -327,7 +328,7 @@ def create_submission(
         ])
 
     # 事务提交后再起线程 / 投通知，避免读到未提交的行。
-    transaction.on_commit(lambda: ai.queue_review(submission.pk))
+    transaction.on_commit(lambda: ai.queue_review(submission.pk, submission.ai_queued_at))
     return submission
 
 

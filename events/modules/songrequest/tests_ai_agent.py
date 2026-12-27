@@ -1,15 +1,17 @@
 """跑操点歌 · agent 审核流测试（工具调用判定 / 理由 / 轨迹 / 队列 / 配置）。"""
 from __future__ import annotations
 
+from datetime import timedelta
 from unittest import mock
 
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from common.ai_agent import AgentError, AgentResult
 from common.models import AIReviewTrace
 
 from . import ai
-from .models import SongAIConfig, SongSubmission
+from .models import SongAIConfig, SongAuditLog, SongSubmission
 from .tests import SongFixture
 
 
@@ -97,6 +99,57 @@ class SongAgentReviewTests(SongFixture):
         self.assertEqual(call.call_count, ai.RETRY_ATTEMPTS)
         sub.refresh_from_db()
         self.assertEqual(sub.status, SongSubmission.STATUS_MANUAL_PENDING)
+
+    def test_superseded_queue_item_does_not_call_agent(self):
+        sub = self.make_submission(self.student, status=SongSubmission.STATUS_AI_PENDING)
+        queued_at = timezone.now()
+        SongSubmission.objects.filter(pk=sub.pk).update(ai_queued_at=queued_at)
+        with mock.patch.object(ai, "call_agent") as call_agent:
+            ai._worker((sub.pk, queued_at - timedelta(minutes=11)))
+        call_agent.assert_not_called()
+        sub.refresh_from_db()
+        self.assertEqual(sub.status, SongSubmission.STATUS_AI_PENDING)
+
+    def test_late_worker_cannot_write_to_new_attempt(self):
+        for outcome in (
+            AgentResult(verdict=self._verdict(), trace=[]),
+            AgentError("旧请求失败", retryable=False),
+            RuntimeError("旧任务异常"),
+        ):
+            with self.subTest(outcome=type(outcome).__name__):
+                sub = self.make_submission(self.student, status=SongSubmission.STATUS_AI_PENDING)
+                queued_at = timezone.now() - timedelta(minutes=11)
+                new_queued_at = timezone.now()
+                rows = SongSubmission.objects.filter(pk=sub.pk)
+                rows.update(ai_queued_at=queued_at)
+
+                def start_next_attempt(*args):
+                    self.assertEqual(ai.sweep_stuck(self.season), [sub.pk])
+                    rows.update(
+                        status=SongSubmission.STATUS_AI_PENDING,
+                        ai_queued_at=new_queued_at,
+                        ai_comment="",
+                        ai_checked_at=None,
+                    )
+                    if isinstance(outcome, Exception):
+                        raise outcome
+                    return outcome
+
+                with mock.patch.object(ai, "call_agent", side_effect=start_next_attempt) as call_agent:
+                    ai._worker((sub.pk, queued_at))
+                call_agent.assert_called_once()
+                sub.refresh_from_db()
+                self.assertEqual(sub.status, SongSubmission.STATUS_AI_PENDING)
+                self.assertEqual(sub.ai_queued_at, new_queued_at)
+                self.assertEqual(sub.ai_comment, "")
+                self.assertEqual(sub.ai_verdict, {})
+                self.assertIsNone(sub.ai_checked_at)
+                self.assertEqual(
+                    list(SongAuditLog.objects.filter(
+                        target_type="submission", target_id=sub.pk,
+                    ).values_list("action", flat=True)),
+                    ["ai_fallback"],
+                )
 
     def test_call_agent_wires_tools_and_prompt(self):
         sub = self.make_submission(self.student, status=SongSubmission.STATUS_AI_PENDING)

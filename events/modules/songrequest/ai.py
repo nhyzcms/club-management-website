@@ -18,12 +18,13 @@ import json
 import threading
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Literal
 
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.db import connection, transaction
+from django.db.models import Q
 from django.utils import timezone
 from pydantic import BaseModel, Field
 
@@ -286,15 +287,27 @@ def _rule_for(submission) -> SongRule:
     return SongRule(**default_rule_values())
 
 
-def _settle(submission_id: int, status: str, *, verdict: dict, comment: str, confidence=None):
-    """只在仍处于 ai_pending 时落状态（教师/学生可能已经动过）。"""
-    with transaction.atomic():
-        submission = (
-            SongSubmission.objects.select_for_update()
-            .select_related("student__user", "season")
-            .get(pk=submission_id)
+def _lock_pending_attempt(submission_id: int, queued_at: datetime | None) -> SongSubmission | None:
+    return (
+        SongSubmission.objects.select_for_update()
+        .select_related("student__user", "season")
+        .filter(
+            pk=submission_id,
+            status=SongSubmission.STATUS_AI_PENDING,
+            ai_queued_at=queued_at,
         )
-        if submission.status != SongSubmission.STATUS_AI_PENDING:
+        .first()
+    )
+
+
+def _settle(
+    submission_id: int, status: str, *, queued_at: datetime | None,
+    verdict: dict, comment: str, confidence=None,
+):
+    """只给当前仍待审的这一轮初审写回判定。"""
+    with transaction.atomic():
+        submission = _lock_pending_attempt(submission_id, queued_at)
+        if submission is None:
             return None
         submission.status = status
         submission.ai_verdict = verdict
@@ -324,15 +337,11 @@ def _settle(submission_id: int, status: str, *, verdict: dict, comment: str, con
     return submission
 
 
-def _to_manual(submission_id: int, reason: str) -> None:
+def _to_manual(submission_id: int, reason: str, *, queued_at: datetime | None) -> bool:
     with transaction.atomic():
-        submission = (
-            SongSubmission.objects.select_for_update()
-            .select_related("student__user", "season")
-            .get(pk=submission_id)
-        )
-        if submission.status != SongSubmission.STATUS_AI_PENDING:
-            return
+        submission = _lock_pending_attempt(submission_id, queued_at)
+        if submission is None:
+            return False
         submission.status = SongSubmission.STATUS_MANUAL_PENDING
         submission.ai_comment = reason[:500]
         submission.ai_checked_at = timezone.now()
@@ -343,9 +352,10 @@ def _to_manual(submission_id: int, reason: str) -> None:
             detail={"reason": reason[:200], "comment": submission.ai_comment},
         )
     lifecycle.notify_reviewers(submission)
+    return True
 
 
-def review_submission(submission_id: int) -> dict:
+def review_submission(submission_id: int, *, queued_at: datetime | None = None) -> dict:
     """同步跑一次 AI 初审（队列 worker 体 / 测试直接调用）。"""
     cfg = SongAIConfig.load()
     submission = (
@@ -355,21 +365,28 @@ def review_submission(submission_id: int) -> dict:
     )
     if submission is None:
         return {"ok": False, "reason": "not_found"}
-    if submission.status != SongSubmission.STATUS_AI_PENDING:
+    if submission.status != SongSubmission.STATUS_AI_PENDING or (
+        queued_at is not None and queued_at != submission.ai_queued_at
+    ):
         return {"ok": False, "reason": "not_pending"}
+    queued_at = submission.ai_queued_at
 
     rule = _rule_for(submission)
     hit, reasons = hard_rule_hit(rule, title=submission.title, artist=submission.artist)
     if hit:
-        _settle(
+        applied = _settle(
             submission.pk, SongSubmission.STATUS_AI_REJECTED,
+            queued_at=queued_at,
             verdict={"decision": "reject", "hard_rule_hit": True, "reasons": reasons},
             comment="；".join(reasons)[:500], confidence=1.0,
         )
+        if applied is None:
+            return {"ok": False, "reason": "not_pending"}
         return {"ok": True, "status": "ai_rejected", "source": "hard_rule"}
 
     if cfg is None or not cfg.ready:
-        _to_manual(submission.pk, "AI 初审未启用，转人工审核")
+        if not _to_manual(submission.pk, "AI 初审未启用，转人工审核", queued_at=queued_at):
+            return {"ok": False, "reason": "not_pending"}
         return {"ok": True, "status": "manual_pending", "source": "no_ai"}
 
     last_error = ""
@@ -392,31 +409,33 @@ def review_submission(submission_id: int) -> dict:
         save_trace("songrequest", submission.pk, result=result)
         reject, ai_reasons = should_reject(verdict, rule)
         comment = "；".join(ai_reasons or verdict.get("reasons") or [])[:500]
-        if reject:
-            _settle(
-                submission.pk, SongSubmission.STATUS_AI_REJECTED,
-                verdict=verdict, comment=comment, confidence=verdict.get("confidence"),
-            )
-            return {"ok": True, "status": "ai_rejected", "source": "ai"}
-        _settle(
-            submission.pk, SongSubmission.STATUS_MANUAL_PENDING,
-            verdict=verdict, comment=comment or "AI 初审通过，待教师复核",
+        status = SongSubmission.STATUS_AI_REJECTED if reject else SongSubmission.STATUS_MANUAL_PENDING
+        if not reject and not comment:
+            comment = "AI 初审通过，待教师复核"
+        applied = _settle(
+            submission.pk, status, queued_at=queued_at, verdict=verdict, comment=comment,
             confidence=verdict.get("confidence"),
         )
-        return {"ok": True, "status": "manual_pending", "source": "ai"}
+        if applied is None:
+            return {"ok": False, "reason": "not_pending"}
+        return {"ok": True, "status": status, "source": "ai"}
 
     save_trace("songrequest", submission.pk, error=last_error or "ai_error", model=getattr(cfg, "model", ""))
-    _to_manual(submission.pk, f"AI 初审暂不可用（{last_error[:80]}），已转人工审核")
+    if not _to_manual(
+        submission.pk, f"AI 初审暂不可用（{last_error[:80]}），已转人工审核", queued_at=queued_at,
+    ):
+        return {"ok": False, "reason": "not_pending"}
     return {"ok": False, "status": "manual_pending", "source": "ai_error"}
 
 
-def _worker(submission_id: int) -> None:
+def _worker(item: tuple[int, datetime]) -> None:
     """队列 worker 体：任何未捕获异常 → 兜底转人工（不卡状态）。"""
+    submission_id, queued_at = item
     try:
-        review_submission(submission_id)
+        review_submission(submission_id, queued_at=queued_at)
     except Exception:  # noqa: BLE001 —— 线程内异常不外泄，兜底转人工
         try:
-            _to_manual(submission_id, "AI 初审异常，已转人工审核")
+            _to_manual(submission_id, "AI 初审异常，已转人工审核", queued_at=queued_at)
         except Exception:  # noqa: BLE001
             pass
 
@@ -430,14 +449,14 @@ _pool = BoundedWorkerPool(
 )
 
 
-def queue_review(submission_id: int) -> str:
+def queue_review(submission_id: int, queued_at: datetime) -> str:
     """事务提交后调度：AI 未启用同步转人工；启用则入有界队列缓冲。"""
     cfg = SongAIConfig.load()
     if cfg is None or not cfg.ready:
-        _to_manual(submission_id, "AI 初审未启用，转人工审核")
+        _to_manual(submission_id, "AI 初审未启用，转人工审核", queued_at=queued_at)
         return SongSubmission.STATUS_MANUAL_PENDING
-    if not _pool.submit(submission_id):
-        _to_manual(submission_id, "AI 初审队列已满，转人工审核")
+    if not _pool.submit((submission_id, queued_at)):
+        _to_manual(submission_id, "AI 初审队列已满，转人工审核", queued_at=queued_at)
         return SongSubmission.STATUS_MANUAL_PENDING
     return SongSubmission.STATUS_AI_PENDING
 
@@ -450,20 +469,19 @@ def sweep_stuck(season, *, minutes: int = 10, actor=None) -> list[int]:
     if season is None:
         return []
     cutoff = timezone.now() - timedelta(minutes=minutes)
-    ids = list(
-        SongSubmission.objects.filter(
-            season=season,
-            status=SongSubmission.STATUS_AI_PENDING,
-            created_at__lt=cutoff,
-        ).values_list("pk", flat=True)
+    expired = SongSubmission.objects.filter(
+        Q(ai_queued_at__lt=cutoff) | Q(ai_queued_at__isnull=True, created_at__lt=cutoff),
+        season=season,
+        status=SongSubmission.STATUS_AI_PENDING,
     )
+    ids = list(expired.values_list("pk", flat=True))
     moved: list[int] = []
     for pk in ids:
         with transaction.atomic():
             submission = (
-                SongSubmission.objects.select_for_update()
+                expired.select_for_update()
                 .select_related("student__user", "season")
-                .filter(pk=pk, status=SongSubmission.STATUS_AI_PENDING)
+                .filter(pk=pk)
                 .first()
             )
             if submission is None:
