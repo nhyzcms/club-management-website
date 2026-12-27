@@ -6,7 +6,6 @@ from django.conf import settings
 from django.db.utils import DatabaseError
 from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.urls import reverse
-from django.utils.html import escape
 
 from . import crawler, device_token
 from .devices import session_device_label, session_device_type, session_ip
@@ -65,58 +64,6 @@ def _prefers_html(request):
     return "text/html" in (request.headers.get("Accept") or "")
 
 
-# 被挤下线的浏览器导航页：卡片式提示 + 接管设备信息 + 重新登录入口。
-# 注意：模板经 str.format 填充，CSS 花括号须写成 {{ }}。
-_SUPERSEDED_HTML = """<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>
-<style>
-  * {{ box-sizing: border-box; }}
-  body {{
-    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-    background: #f5f6f8; color: #1f2329; padding: 24px;
-    font: 15px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  }}
-  .card {{
-    width: 100%; max-width: 430px; background: #fff; border-radius: 16px;
-    box-shadow: 0 8px 30px rgba(15, 23, 42, .08); padding: 36px 30px 28px; text-align: center;
-  }}
-  .badge {{
-    width: 56px; height: 56px; margin: 0 auto 18px; border-radius: 50%;
-    background: #fff4e5; display: flex; align-items: center; justify-content: center; font-size: 26px;
-  }}
-  h1 {{ font-size: 19px; margin: 0 0 10px; }}
-  p {{ margin: 0 0 10px; color: #4b5563; font-size: 14px; }}
-  .device {{
-    margin: 18px 0; padding: 14px 16px; border-radius: 10px; background: #f8fafc;
-    border: 1px solid #eef2f7; color: #334155; font-size: 13px; text-align: left;
-  }}
-  .device div {{ margin: 3px 0; }}
-  .device b {{ color: #0f172a; font-weight: 600; }}
-  .btn {{
-    display: inline-block; margin-top: 18px; padding: 11px 26px; border-radius: 10px;
-    background: #2563eb; color: #fff; text-decoration: none; font-size: 14px; font-weight: 500;
-  }}
-  .btn:hover {{ background: #1d4ed8; }}
-  .foot {{ margin-top: 16px; font-size: 12px; color: #9ca3af; }}
-</style>
-</head>
-<body>
-  <main class="card">
-    <div class="badge">🔒</div>
-    <h1>{title}</h1>
-    <p>{message}</p>
-    <div class="device">{device_block}</div>
-    <p>如非本人操作，请尽快重新登录并修改密码。</p>
-    <a class="btn" href="{login_url}">重新登录</a>
-    <div class="foot">南汇一中传媒社</div>
-  </main>
-</body>
-</html>"""
-
 # 下线原因 → （标题, 说明）。默认是「另一台设备登录顶替」。
 _REVOKE_COPY = {
     UserSession.REVOKE_LIMIT: (
@@ -145,22 +92,26 @@ def revoke_copy(reason):
 
 
 def _superseded_page(takeover, revoked_reason=""):
-    """渲染下线页：登录时间转北京时间展示；所有插值先转义（device_name 来自 UA）。"""
+    """渲染下线页（Django 模板）：登录时间转北京时间展示；device_name 来自 UA，模板自动转义。"""
+    from django.template.loader import render_to_string
+
     title, message = revoke_copy(revoked_reason)
-    device_block = ""
+    context = {
+        "title": title,
+        "message": message,
+        "device_name": "",
+        "device_type": "",
+        "login_time": "",
+        "login_url": getattr(settings, "FRONTEND_URL", "") or "/",
+    }
     if takeover is not None:
         local = takeover.created_at.astimezone(ZoneInfo("Asia/Shanghai"))
-        device_block = (
-            f"<div>接管设备：<b>{escape(session_device_label(takeover))}</b>"
-            f"（{escape(session_device_type(takeover))}）</div>"
-            f"<div>登录时间：<b>{escape(local.strftime('%Y-%m-%d %H:%M') + '（北京时间）')}</b></div>"
+        context.update(
+            device_name=session_device_label(takeover),
+            device_type=session_device_type(takeover),
+            login_time=local.strftime("%Y-%m-%d %H:%M"),
         )
-    return _SUPERSEDED_HTML.format(
-        title=escape(title),
-        message=escape(message),
-        device_block=device_block,
-        login_url=escape(getattr(settings, "FRONTEND_URL", "") or "/"),
-    )
+    return render_to_string("accounts/gate/superseded.html", context)
 
 
 class LoginThrottleMiddleware:

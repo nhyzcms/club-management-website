@@ -78,11 +78,14 @@ class ChallengeTest(TestCase):
     def setUp(self):
         cache.clear()
 
-    def test_page_renders_self_contained(self):
+    def test_page_renders_template_and_config(self):
         resp = self.client.get("/auth/risk-challenge/")
         self.assertEqual(resp.status_code, 200)
         body = resp.content.decode()
-        self.assertIn("crypto.subtle.digest", body)
+        self.assertIn('data-page="challenge"', body)
+        self.assertIn('id="challenge-config"', body)
+        self.assertIn('"verify": "/auth/risk-challenge/verify/"', body)
+        self.assertIn("开始验证并继续", body)
         self.assertNotIn("challenges.cloudflare.com", body)
 
     def test_verify_sets_pass_cookie_then_has_pass(self):

@@ -346,6 +346,9 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+# webpack 单文件产物目录（站内直出页：挑战 / 拦截 / 限流 / 下线）；
+# 由 common.templatetags.gate_assets 内联进模板，测试可用 override_settings 指向临时目录。
+GATE_BUNDLE_DIR = BASE_DIR / 'frontend' / 'dist' / 'gate'
 # frontend/dist is a webpack artifact (gitignored); omit it when missing so
 # `manage.py test` / a fresh clone does not trip staticfiles.W004.
 STATICFILES_DIRS = [

@@ -1,7 +1,11 @@
 """评分档位处置（2026-12-25 新风控扩展）：throttle 429 / ban r9_score 闸门。"""
+from datetime import timedelta
+
 from django.contrib.auth.models import User
 from django.core.cache import cache
-from django.test import Client, TestCase, override_settings
+from django.test import Client, RequestFactory, TestCase, override_settings
+
+from django.utils import timezone
 
 from accounts import risk_score
 from accounts.models import RiskBan
@@ -132,3 +136,38 @@ class ScoreBanGateTest(TestCase):
         from accounts import risk_score as rs
 
         self.assertTrue(1 <= rs.retry_after_seconds(0) <= 3600)
+
+
+class RiskGateTemplateTest(TestCase):
+    """挑战 / 限流页面由 Django 模板渲染（不再在 Python 里拼 HTML 字符串）。"""
+
+    def test_risk_throttled_html_uses_template(self):
+        from accounts import risk_score
+
+        req = RequestFactory().get("/version/", HTTP_ACCEPT="text/html")
+        resp = risk_score.throttled_response(req, "203.0.113.9/32", retry_after=45)
+        self.assertEqual(resp.status_code, 429)
+        self.assertEqual(resp["Retry-After"], "45")
+        body = resp.content.decode()
+        self.assertIn('data-page="throttled"', body)
+        self.assertIn("请求太频繁", body)
+        self.assertIn("203.0.113.9/32", body)
+        self.assertIn('data-countdown-seconds="45"', body)
+        self.assertIn('data-countdown-bar', body)
+
+    def test_banned_html_uses_template(self):
+        from accounts import risk
+
+        ban = {
+            "prefix": "203.0.113.9/32", "ban_id": "ban-123", "rule": "r1_scan",
+            "until": (timezone.now() + timedelta(minutes=20)).isoformat(),
+        }
+        req = RequestFactory().get("/version/", HTTP_ACCEPT="text/html")
+        resp = risk.blocked_response(req, ban)
+        self.assertEqual(resp.status_code, 403)
+        body = resp.content.decode()
+        self.assertIn('data-page="banned"', body)
+        self.assertIn("访问被临时限制", body)
+        self.assertIn("203.0.113.9/32", body)
+        self.assertIn("ban-123", body)
+        self.assertIn("r1_scan", body)
