@@ -4,6 +4,7 @@
 邮件后端选择函数的分支、.env.example 入库且含必要键。具体业务行为由各 app 的测试覆盖。
 """
 import os
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from django.conf import settings
@@ -11,6 +12,16 @@ from django.test import TestCase, override_settings
 
 
 class SettingsHygieneTest(TestCase):
+    def test_schedule_file_uses_configured_media_root(self):
+        with TemporaryDirectory() as media_root, self.settings(MEDIA_ROOT=media_root):
+            folder = Path(media_root) / "file"
+            folder.mkdir()
+            (folder / "schedule.txt").write_text("schedule", encoding="utf-8")
+            response = self.client.get("/file/schedule.txt")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(b"".join(response.streaming_content), b"schedule")
+            response.close()
+
     def test_operational_throttle_rates_not_in_settings(self):
         # Live rates come from get_policy(); settings must not be the source.
         rates = settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]

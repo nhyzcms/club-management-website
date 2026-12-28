@@ -33,6 +33,10 @@ from common.views import (
     healthz,
 )
 
+
+def serve_schedule_file(request, path):
+    return serve(request, path, document_root=os.path.join(settings.MEDIA_ROOT, "file"))
+
 #: 站内一级路由（HashRouter 里 `#` 后的第一段）。
 #:
 #: 服务端的职责只是「把干净链接翻译成 hash 链接」：`/news/123` → `/#/news/123`。
@@ -119,7 +123,7 @@ urlpatterns = [
     path('recruitment/', include('recruitment.urls')),
     path('attachments/', include('attachments.urls')),
     path('uploads/', include('attachments.tus_urls')),
-    re_path(r'^file/(?P<path>.*)$', serve, {'document_root': os.path.join(settings.BASE_DIR, 'media', 'file')}),
+    re_path(r'^file/(?P<path>.*)$', serve_schedule_file),
 
     # 旧浏览器只读版：服务端直出的纯 HTML（无 JS、无 CSS 变量），不经过 SPA。
     # 必须排在下面两条 SPA 入口之前，否则 /legacy/ 会被兜底路由吃掉。

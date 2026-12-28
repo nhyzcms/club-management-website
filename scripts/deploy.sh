@@ -8,6 +8,7 @@
 #   deploy.sh now    <tag>   stage + apply（忽略窗口）
 #   deploy.sh tick           被 systemd timer 调用：有待发布且在窗口内就 apply
 #   deploy.sh rollback       切回上一个 tag（不回滚数据库，见 --restore-db）
+#   deploy.sh backup         独立数据库备份
 #   deploy.sh status         打印当前状态
 #
 # 全局参数：--dry-run 只打印将执行什么；--force 忽略「已经是这个 tag」跳过。
@@ -27,6 +28,7 @@ IMAGE_REPO="${CLUB_IMAGE_REPO:-ghcr.io/nhyzcms/club-management-website}"
 CONTAINER_NAME="club-app"
 APPLIED_FILE="$RUN_DIR/applied-release"
 PENDING_FILE="$RUN_DIR/pending-release"
+FAILED_FILE="$RUN_DIR/failed-release"
 
 KEEP_IMAGES="${CLUB_DEPLOY_KEEP_IMAGES:-3}"
 KEEP_DUMPS="${CLUB_DEPLOY_KEEP_DUMPS:-5}"
@@ -56,9 +58,7 @@ log() {
   local line
   line="$(printf '[%s] %s' "$(date -Is)" "$*")"
   printf '%s\n' "$line" >&2
-  if [ -w "$(dirname "$LOG_FILE")" ] 2>/dev/null; then
-    printf '%s\n' "$line" >>"$LOG_FILE" 2>/dev/null || true
-  fi
+  (printf '%s\n' "$line" >>"$LOG_FILE") 2>/dev/null || true
 }
 
 die() { log "ERROR: $*"; exit 1; }
@@ -139,7 +139,15 @@ write_pending() {
   mv "$PENDING_FILE.tmp" "$PENDING_FILE"
 }
 
-clear_pending() { rm -f "$PENDING_FILE"; }
+clear_pending_for() {
+  read_pending
+  if [ "$DRY_RUN" = "0" ] && [ "$PENDING_TAG" = "$1" ]; then rm -f "$PENDING_FILE"; fi
+}
+
+record_failed_release() {
+  printf 'tag=%s\nupdated_at=%s\nstate=%s\n' "$1" "$(date -Is)" "$2" >"$FAILED_FILE.tmp"
+  mv "$FAILED_FILE.tmp" "$FAILED_FILE"
+}
 
 # ── 窗口判定 ────────────────────────────────────────────────────────────
 in_window() {
@@ -191,7 +199,8 @@ ensure_image() {
 
 # ── 备份 ────────────────────────────────────────────────────────────────
 db_dump() {
-  local stamp file host port user pass name
+  local tag="${1:-}" stamp file host port user pass name pattern retention offsite
+  BACKUP_PIN_CREATED=""
   [ "$(env_get DB_ENGINE sqlite)" = "postgresql" ] || { log "非 PostgreSQL，跳过数据库备份"; return 0; }
 
   host="$(env_get DB_HOST 127.0.0.1)"
@@ -202,26 +211,52 @@ db_dump() {
   name="$(env_get DB_NAME club)"
 
   stamp="$(date +%Y%m%d-%H%M%S)"
-  mkdir -p "$BACKUP_DIR"
-  file="$BACKUP_DIR/club-$stamp.sql.gz"
+  if [ -n "$tag" ]; then
+    pattern=club
+    retention="$KEEP_DUMPS"
+  else
+    pattern=daily
+    retention=14
+  fi
+  file="$BACKUP_DIR/$pattern-$stamp.sql.gz"
 
   if [ "$DRY_RUN" = "1" ]; then
     log "[dry-run] pg_dump $name → $file"
     return 0
   fi
 
+  mkdir -p "$BACKUP_DIR"
   log "备份数据库 → $file"
-  if ! PGPASSWORD="$pass" pg_dump -h "$host" -p "$port" -U "$user" --no-owner --no-privileges "$name" | gzip -9 >"$file"; then
-    rm -f "$file"
+  if ! (umask 077; PGPASSWORD="$pass" pg_dump -h "$host" -p "$port" -U "$user" --no-owner --no-privileges "$name" | gzip -9 >"$file.tmp") \
+      || ! gzip -t "$file.tmp"; then
+    rm -f "$file.tmp"
     die "数据库备份失败，中止部署（不带着无备份的状态迁移）"
   fi
+  mv "$file.tmp" "$file"
   log "备份完成：$(du -h "$file" | cut -f1)"
 
-  # 只留最近 KEEP_DUMPS 份
-  ls -1t "$BACKUP_DIR"/club-*.sql.gz 2>/dev/null | tail -n +"$((KEEP_DUMPS + 1))" | while read -r old; do
+  ls -1t "$BACKUP_DIR"/"$pattern"-*.sql.gz 2>/dev/null | tail -n +"$((retention + 1))" | while read -r old; do
     log "清理旧备份：$old"
     rm -f "$old"
   done
+  if [ -n "$tag" ]; then
+    local pin="$BACKUP_DIR/pre-${tag}.sql.gz"
+    if [ ! -f "$pin" ]; then
+      ln "$file" "$pin"
+      BACKUP_PIN_CREATED="$pin"
+    fi
+  else
+    offsite="$(env_get CLUB_DEPLOY_OFFSITE_DIR)"
+    if [ -n "$offsite" ]; then
+      mountpoint -q -- "$offsite" || die "异机备份目录未挂载：$offsite（本机备份已保留）"
+      local remote="$offsite/${file##*/}"
+      if ! install -m 600 "$file" "$remote.tmp" || ! gzip -t "$remote.tmp" || ! mv "$remote.tmp" "$remote"; then
+        rm -f "$remote.tmp"
+        die "异机备份未完成（本机备份已保留）"
+      fi
+      log "异机备份完成：$remote"
+    fi
+  fi
 }
 
 restore_db() {
@@ -263,14 +298,38 @@ compose_up() {
 }
 
 health_check() {
-  local deadline status
+  local tag="$1" deadline status running_image expected_image commit
   if [ "$DRY_RUN" = "1" ]; then log "[dry-run] 等待健康检查"; return 0; fi
+  expected_image="$(docker image inspect -f '{{.Id}}' "$(image_ref "$tag")")" || return 1
   log "等待容器健康检查（最多 ${HEALTH_TIMEOUT}s）"
   deadline=$((SECONDS + HEALTH_TIMEOUT))
   while [ "$SECONDS" -lt "$deadline" ]; do
     status="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$CONTAINER_NAME" 2>/dev/null || echo missing)"
     case "$status" in
-      healthy|running) log "容器状态：$status"; return 0 ;;
+      healthy)
+        running_image="$(docker inspect -f '{{.Image}}' "$CONTAINER_NAME")" || return 1
+        if [ "$running_image" != "$expected_image" ]; then
+          log "容器运行镜像与目标 $tag 不一致"
+          return 1
+        fi
+        # 前一版镜像可能还没有新版探活脚本。直接探测其 HTTP 响应。
+        docker exec "$CONTAINER_NAME" python -c '
+import http.client, json, os, socket
+hosts = os.environ.get("ALLOWED_HOSTS", "").split(",")
+host = next((h.strip().lstrip(".") for h in hosts if h.strip() not in ("", "*")), "localhost")
+with socket.socket(socket.AF_UNIX) as conn:
+    conn.settimeout(3)
+    conn.connect("/app/run/gunicorn.sock")
+    conn.sendall(f"GET /healthz/ HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n\r\n".encode("ascii"))
+    with http.client.HTTPResponse(conn) as response:
+        response.begin()
+        raise SystemExit(0 if response.status == 200 and json.loads(response.read(4096)) == {"status": "ok"} else 1)
+' || return 1
+        commit="$(docker exec "$CONTAINER_NAME" python -c 'import json; print(json.load(open("/app/build_info.json"))["commit"])')" || return 1
+        [[ "$commit" =~ ^[0-9a-f]{40}$ && "$commit" == "${tag#sha-}"* ]] || return 1
+        log "容器健康且提交匹配：$commit"
+        return 0
+        ;;
       unhealthy|exited|dead|missing) log "容器状态：$status"; return 1 ;;
     esac
     sleep 3
@@ -307,7 +366,7 @@ do_stage() {
   read_applied
   if [ "$tag" = "$APPLIED_TAG" ] && [ "$FORCE" = "0" ]; then
     log "该 tag 已经在运行（$tag），stage 跳过"
-    clear_pending
+    clear_pending_for "$tag"
     return 0
   fi
   ensure_image "$tag"
@@ -326,14 +385,19 @@ do_apply() {
   read_applied
   if [ "$tag" = "$APPLIED_TAG" ] && [ "$FORCE" = "0" ]; then
     log "该 tag 已经在运行（$tag），apply 跳过"
-    clear_pending
+    clear_pending_for "$tag"
     return 0
   fi
 
+  if [ "$DRY_RUN" = "0" ]; then
+    # 先登记尝试并移出待发布队列。中途被杀也需要人工确认后重新 stage。
+    record_failed_release "$tag" applying
+    clear_pending_for "$tag"
+  fi
   ensure_image "$tag"
 
   log "开始切换：${APPLIED_TAG:-无} → $tag"
-  db_dump
+  db_dump "$tag"
 
   log "执行数据库迁移"
   one_shot "$tag" migrate
@@ -342,16 +406,23 @@ do_apply() {
   one_shot "$tag" collectstatic
 
   log "重建应用容器"
-  compose_up "$tag"
-
-  if ! health_check; then
+  if ! compose_up "$tag" || ! health_check "$tag"; then
     log "新版本健康检查失败，回滚到 ${APPLIED_TAG:-上一个镜像}"
-    if [ -n "$APPLIED_TAG" ]; then compose_up "$APPLIED_TAG" || true; fi
-    die "部署失败并已回滚，详见 $LOG_FILE"
+    if [ -n "$APPLIED_TAG" ] && compose_up "$APPLIED_TAG" && health_check "$APPLIED_TAG"; then
+      record_failed_release "$tag" rolled_back
+      die "部署失败，旧版本已通过健康检查"
+    fi
+    record_failed_release "$tag" rollback_failed
+    die "部署失败，旧版本未通过恢复检查，请人工处理"
   fi
 
+  if [ "$DRY_RUN" = "1" ]; then return 0; fi
   write_applied "$tag" "$APPLIED_TAG"
-  clear_pending
+  if [ -n "$BACKUP_PIN_CREATED" ]; then rm -f "$BACKUP_PIN_CREATED"; fi
+  rm -f "$FAILED_FILE"
+  if ! docker exec "$CONTAINER_NAME" python /app/scripts/prune-static.py; then
+    log "静态产物清理未执行或未完成；应用版本已通过健康检查"
+  fi
   prune_images "$tag"
   log "✅ 部署完成：$tag（上一个：${APPLIED_TAG:-无}）"
 }
@@ -386,14 +457,31 @@ do_status() {
   printf '应用时间: %s\n' "${APPLIED_AT:-（无记录）}"
   printf '上一版本: %s\n' "${APPLIED_PREV:-（无记录）}"
   printf '待发布:   %s\n' "${PENDING_TAG:-（无）}"
+  if [ -f "$FAILED_FILE" ]; then printf '未完成:   %s\n' "$(tr '\n' ' ' <"$FAILED_FILE")"; fi
   if in_window; then printf '窗口:     当前在窗口内\n'; else printf '窗口:     当前在窗口外\n'; fi
   printf '容器:     %s\n' "$(docker inspect -f '{{.State.Status}} / {{if .State.Health}}{{.State.Health.Status}}{{else}}no-health{{end}}' "$CONTAINER_NAME" 2>/dev/null || echo '不存在')"
   printf '镜像:     %s\n' "$(docker inspect -f '{{.Config.Image}}' "$CONTAINER_NAME" 2>/dev/null || echo '-')"
 }
 
 # ── 主分派 ──────────────────────────────────────────────────────────────
-command -v docker >/dev/null || die "未安装 docker"
-[ -f "$COMPOSE_FILE" ] || die "缺少 $COMPOSE_FILE（先跑 scripts/install-docker-host.sh）"
+if [ "$CMD" != "backup" ]; then
+  command -v docker >/dev/null || die "未安装 docker"
+  [ -f "$COMPOSE_FILE" ] || die "缺少 $COMPOSE_FILE（先跑 scripts/install-docker-host.sh）"
+fi
+
+case "$CMD" in
+  stage|apply|now|tick|rollback|backup)
+    mkdir -p "$RUN_DIR"
+    exec 9>"$RUN_DIR/deploy.lock"
+    if flock -n -E 75 9; then
+      :
+    else
+      lock_status=$?
+      if [ "$lock_status" = "75" ] && [ "$CMD" = "tick" ]; then exit 0; fi
+      die "无法取得部署锁（退出码 $lock_status）"
+    fi
+    ;;
+esac
 
 case "$CMD" in
   stage)    do_stage "${1:?stage 需要 tag}" ;;
@@ -401,6 +489,7 @@ case "$CMD" in
   now)      do_stage "${1:?now 需要 tag}" && do_apply "${1}" ;;
   tick)     do_tick ;;
   rollback) do_rollback "${1:-}" ;;
+  backup)   db_dump ;;
   status)   do_status ;;
-  *)        die "未知命令：$CMD（stage / apply / now / tick / rollback / status）" ;;
+  *)        die "未知命令：$CMD（stage / apply / now / tick / rollback / backup / status）" ;;
 esac

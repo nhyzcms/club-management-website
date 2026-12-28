@@ -21,8 +21,19 @@ fi
 # 导出 .env 供 gunicorn/Django 读（手动单跑时需要；systemd 调用时也幂等）。
 set -a; . ./.env; set +a
 
+workers="${GUNICORN_WORKERS:-1}"
+if [[ ! "$workers" =~ ^[1-9][0-9]*$ ]]; then
+  echo "GUNICORN_WORKERS 必须是正整数" >&2
+  exit 1
+fi
+if (( workers > 1 )) && [ -z "${REDIS_URL:-}" ]; then
+  echo "多个 Gunicorn worker 要求配置 REDIS_URL" >&2
+  exit 1
+fi
+
 # socket 目录（相对仓库根）；systemd unit 与 nginx 都指向这里。
 mkdir -p "$DIR/run"
+if [ -n "${TMPDIR:-}" ]; then mkdir -p -- "$TMPDIR"; fi
 
 # 更新守护进程已移除（2026-11-21）：生产改为容器化 CD
 # （CI 构建镜像 → 推 ghcr.io → Deploy workflow 登记 → 窗口内 deploy.sh 切换）。
@@ -31,7 +42,10 @@ mkdir -p "$DIR/run"
 
 exec "$DIR/.venv/bin/gunicorn" \
   -k uvicorn.workers.UvicornWorker \
-  --workers "${GUNICORN_WORKERS:-1}" \
+  --workers "$workers" \
+  --graceful-timeout "${GUNICORN_GRACEFUL_TIMEOUT:-20}" \
+  --max-requests "${GUNICORN_MAX_REQUESTS:-1000}" \
+  --max-requests-jitter "${GUNICORN_MAX_REQUESTS_JITTER:-100}" \
   --bind "unix:$DIR/run/gunicorn.sock" \
   --access-logfile - --error-logfile - \
   config.asgi:application
