@@ -290,7 +290,7 @@ def collect_stats(
     days=7, query: str = "", band: str = "", sort: str = "recent", page=1, page_size: int = 100,
 ) -> dict:
     """后台「风控统计」页：策略指标 / 多种图表数据 / 所有历史被打分 IP 查询。"""
-    from collections import Counter
+    from collections import Counter, defaultdict
     from datetime import datetime, time as dt_time, timedelta
 
     from django.db.models import Count, Max, Min, OuterRef, Q, Subquery
