@@ -6,6 +6,7 @@ import {
   type SongAIRereviewStatus,
 } from "../../../api/song";
 import { errMessage } from "./pure";
+import { startVisibleInterval } from "../../../utils/visibleInterval";
 
 const SEARCH_PROVIDERS = [
   { key: "", label: "不启用联网搜索" },
@@ -233,7 +234,7 @@ export default function AITab({
   useEffect(() => {
     if (!seasonId || !rereviewRunning) return;
     let cancelled = false;
-    const timer = window.setInterval(() => {
+    const stopPoll = startVisibleInterval(() => {
       songApi
         .aiRereviewStatus(seasonId)
         .then((data) => {
@@ -245,7 +246,7 @@ export default function AITab({
     }, 1500);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stopPoll();
     };
   }, [seasonId, rereviewRunning]);
 

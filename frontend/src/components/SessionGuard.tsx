@@ -1,6 +1,7 @@
 import { useEffect, useState, ReactNode } from "react";
 
 import { setSupersedeHandler, SupersedeTakeover } from "../api/shared";
+import { startMessagingSocket, stopMessagingSocket } from "../api/messagingSocket";
 import SessionSupersedeModal from "./SessionSupersedeModal";
 import { useLoginModal } from "./LoginModalProvider";
 
@@ -14,7 +15,6 @@ export default function SessionGuard({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let stopped = false;
-    let authenticated = false;
     let timer: number | undefined;
 
     function pause() {
@@ -25,11 +25,14 @@ export default function SessionGuard({ children }: { children: ReactNode }) {
     function stop() {
       stopped = true;
       pause();
+      stopMessagingSocket();
     }
 
     function check() {
       if (stopped || document.hidden) return;
-      loadSession().catch((error) => {
+      loadSession().then((session) => {
+        if (!stopped && session.user?.id) startMessagingSocket();
+      }).catch((error) => {
         if (error?.status === 401) stop();
       });
     }
@@ -42,7 +45,7 @@ export default function SessionGuard({ children }: { children: ReactNode }) {
     function onVisibilityChange() {
       if (document.hidden) {
         pause();
-      } else if (authenticated) {
+      } else {
         check();
         resume();
       }
@@ -55,10 +58,8 @@ export default function SessionGuard({ children }: { children: ReactNode }) {
     });
     document.addEventListener("visibilitychange", onVisibilityChange);
     // loadSession 随登录态变化重建，只合并同一会话版本内的并发请求。
-    loadSession().then(() => {
-      authenticated = true;
-      resume();
-    }).catch(stop);
+    check();
+    resume();
 
     return () => {
       stop();

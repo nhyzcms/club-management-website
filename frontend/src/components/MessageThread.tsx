@@ -4,16 +4,23 @@ import { messagingApi } from "../api/messaging";
 import { emitMessagingEvent, onMessagingEvent, onMessagingOpen } from "../api/messagingSocket";
 import type { DirectMessage } from "../types/messaging";
 import { withinRetractWindow } from "../types/messaging";
+import { startVisibleInterval } from "../utils/visibleInterval";
 import type { TaskUser } from "../types/tasks";
 import Avatar from "./Avatar";
 import { highlightMentions, MentionInput } from "./MentionField";
 import "../styles/messages.css";
 
+type MessageThreadProps = Parameters<typeof ConversationThread>[0];
+
+export default function MessageThread(props: MessageThreadProps) {
+  return <ConversationThread key={`${props.currentUser.id}:${props.conversationId}`} {...props} />;
+}
+
 /**
  * 1:1 私信线程：倒序分页（最新优先，向上加载更早）。
  * 发送 / 撤回走 HTTP；WS 推送时合并最新一页。全站禁言时禁用输入。
  */
-export default function MessageThread({
+function ConversationThread({
   conversationId,
   currentUser,
   autoScroll = true,
@@ -40,6 +47,12 @@ export default function MessageThread({
   const listRef = useRef<HTMLDivElement>(null);
   const countRef = useRef(0);
   const pinToBottom = useRef(true);
+  const mountedRef = useRef(false);
+
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const mergeLatest = (latest: DirectMessage[]) => {
     const chronological = [...latest].reverse();
@@ -91,14 +104,13 @@ export default function MessageThread({
     messagingApi.myMute().then((d) => setSiteMuted(!!d.muted)).catch(() => setSiteMuted(false));
   }, [conversationId]);
 
-  useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), 15000);
-    return () => window.clearInterval(t);
-  }, []);
+  useEffect(() => startVisibleInterval(() => setNow(Date.now()), 15000), []);
 
   useEffect(() => {
+    let active = true;
     const pull = () => {
       messagingApi.getMessages(conversationId, 1).then((d) => {
+        if (!active) return;
         mergeLatest(d.results);
         countRef.current = d.count;
         onCountChange?.(d.count);
@@ -112,7 +124,7 @@ export default function MessageThread({
         markRead();
       }
     });
-    return () => { offOpen(); offEv(); };
+    return () => { active = false; offOpen(); offEv(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationId]);
 
@@ -124,6 +136,7 @@ export default function MessageThread({
     const prevHeight = listRef.current?.scrollHeight ?? 0;
     try {
       const d = await messagingApi.getMessages(conversationId, next);
+      if (!mountedRef.current) return;
       setMessages((prev) => [...d.results].reverse().concat(prev));
       setPage(next);
       setHasMore(d.next != null);
@@ -144,6 +157,7 @@ export default function MessageThread({
     setError("");
     try {
       const m = await messagingApi.sendMessage(conversationId, input.trim());
+      if (!mountedRef.current) return;
       pinToBottom.current = true;
       setMessages((prev) => [...prev, m]);
       setInput("");

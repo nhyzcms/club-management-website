@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startVisibleInterval } from "../utils/visibleInterval";
 import {
   postcardApi,
   purgePhotosBeacon,
@@ -138,11 +139,10 @@ function PostcardContent({ isMobile }: { isMobile: boolean }) {
   useEffect(() => {
     if (!regs || !needsReviewPoll(regs)) return;
     if (pollCountRef.current >= 12) return;
-    const t = window.setInterval(() => {
+    return startVisibleInterval(() => {
       pollCountRef.current += 1;
       void loadHistory();
     }, 5000);
-    return () => window.clearInterval(t);
   }, [regs, loadHistory]);
 
   // 关标签页：终态失败（AI/人工判不通过）的照片 sendBeacon 请求删除
@@ -198,26 +198,29 @@ function PostcardContent({ isMobile }: { isMobile: boolean }) {
     const token = submitState.token;
     let tries = 0;
     let stopped = false;
-    const timer = window.setInterval(async () => {
-      if (stopped) return;
+    let inFlight = false;
+    const stopPoll = startVisibleInterval(async () => {
+      if (stopped || inFlight) return;
       tries += 1;
       if (tries > 20) {
         setReviewTimedOut(true);
         stopped = true;
-        window.clearInterval(timer);
+        stopPoll();
         return;
       }
+      inFlight = true;
       try {
         const reg = await postcardApi.statusByToken(token);
+        if (stopped) return;
         const outcome = reviewOutcomeOf(reg);
         if (outcome.kind === "granted") {
           stopped = true;
-          window.clearInterval(timer);
+          stopPoll();
           setSubmitState({ kind: "granted", regCode: reg.reg_code, via: outcome.via });
           void loadHistory();
         } else if (outcome.kind === "rejected") {
           stopped = true;
-          window.clearInterval(timer);
+          stopPoll();
           setSubmitState({
             kind: "rejected",
             token,
@@ -229,11 +232,13 @@ function PostcardContent({ isMobile }: { isMobile: boolean }) {
         }
       } catch {
         /* 单次轮询失败不打断，下一轮再试 */
+      } finally {
+        inFlight = false;
       }
     }, 2000);
     return () => {
       stopped = true;
-      window.clearInterval(timer);
+      stopPoll();
     };
   }, [submitState, loadHistory]);
 

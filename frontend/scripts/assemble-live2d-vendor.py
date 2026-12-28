@@ -5,6 +5,7 @@ and live2d-widget-model-* demo packs.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -17,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[2]
 VENDOR = ROOT / "frontend" / "vendor" / "live2d"
 WIDGET_TAG = "v0.9.2"
 WIDGET_BASE = f"https://cdn.jsdelivr.net/gh/stevenjoezhang/live2d-widget@{WIDGET_TAG}"
-WIDGET_CHUNK_BASE = "https://cdn.jsdelivr.net/gh/stevenjoezhang/live2d-widget@master/dist"
+WIDGET_CHUNKS = json.loads(Path(__file__).with_name("live2d-chunks.json").read_text(encoding="utf-8"))
+WIDGET_CHUNK_BASE = f"https://cdn.jsdelivr.net/gh/stevenjoezhang/live2d-widget@{WIDGET_CHUNKS['revision']}/dist"
 MODEL_REGISTRY = "https://registry.npmmirror.com"
 MODEL_VERSION = "1.0.5"
 
@@ -52,7 +54,6 @@ WIDGET_FILES = [
     "autoload.js",
     "LICENSE",
 ]
-WIDGET_CHUNK_FILES = ["chunk/index.js", "chunk/index2.js"]
 
 UA = {"User-Agent": "nanhui-backend-live2d-vendor/1.0"}
 
@@ -118,16 +119,16 @@ def patch_autoload(text: str) -> str:
         "https://fastly.jsdelivr.net/npm/live2d-widgets@1.0.1/dist/autoload.js",
         "https://github.com/stevenjoezhang/live2d-widget",
     )
-    if "jsdelivr.net" in text or "live2d.fghrsh.net" in text.replace("//apiPath", ""):
-        # commented apiPath is fine; live loads must not remain
-        live = "\n".join(
-            line
-            for line in text.splitlines()
-            if not line.strip().startswith("//") and not line.strip().startswith("console.error")
-        )
-        if "jsdelivr.net" in live or "live2d.fghrsh.net" in live:
-            raise SystemExit("patched autoload.js still loads from CDN; abort")
-    return text
+    loader = "function loadExternalResource(url, type) {"
+    if text.count(loader) != 1:
+        raise SystemExit("autoload.js resource loader changed; check the same-origin guard")
+    return text.replace(loader, loader + """
+    const target = new URL(url, window.location.origin);
+    if (target.origin !== window.location.origin || !target.pathname.startsWith("/static/live2d/")) {
+        return Promise.reject(new Error("Live2D resource is outside the local static directory"));
+    }
+    url = target.href;
+""")
 
 
 GPL2_NOTICE = """GNU GENERAL PUBLIC LICENSE
@@ -201,12 +202,18 @@ def vendor_widget() -> None:
         upstream = (widget / "autoload.js").read_text(encoding="utf-8")
         upstream_path.write_text(upstream, encoding="utf-8")
 
-    for name in WIDGET_CHUNK_FILES:
+    for name, checksum in WIDGET_CHUNKS["sha256"].items():
         dest = widget / name
-        if dest.is_file() and dest.stat().st_size > 1_000:
+        if dest.is_file() and hashlib.sha256(dest.read_bytes().replace(b"\r\n", b"\n")).hexdigest() == checksum:
             print(f"  {name} already present; skip download")
         else:
-            download(f"{WIDGET_CHUNK_BASE}/{name}", dest)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+                downloaded = Path(tmp) / dest.name
+                download(f"{WIDGET_CHUNK_BASE}/{name}", downloaded)
+                if hashlib.sha256(downloaded.read_bytes()).hexdigest() != checksum:
+                    raise SystemExit(f"widget chunk digest mismatch: {name}")
+                downloaded.replace(dest)
             print(f"  {name} ({dest.stat().st_size} bytes)")
 
     patched = patch_autoload(upstream)

@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { taskApi } from "../api/tasks";
 import { messagingApi } from "../api/messaging";
+import { useLoginModal } from "../components/LoginModalProvider";
 import {
   TaskDetail, TaskPriority, TaskFormData,
   Tag, PRIORITY_LABELS,
@@ -26,6 +27,8 @@ export default function TaskFormPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const isEdit = !!id;
+  const { loadSession } = useLoginModal();
+  const [canAssign, setCanAssign] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -47,6 +50,17 @@ export default function TaskFormPage() {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    setCanAssign(false);
+    if (!isEdit) {
+      loadSession().then((session) => {
+        if (active) setCanAssign(session.user?.permissions?.can_assign_task === true);
+      }).catch(() => {});
+    }
+    return () => { active = false; };
+  }, [isEdit, loadSession]);
+
+  useEffect(() => {
     if (!isEdit) return;
     setLoading(true);
     taskApi.get(Number(id))
@@ -58,7 +72,6 @@ export default function TaskFormPage() {
         setTitle(task.title);
         setDescription(task.description);
         setPriority(task.priority);
-        setAssignee(task.assignee ? [toSelect(task.assignee)] : []);
         setTagIds(task.tags.map((t) => t.id));
         setCollaborators(task.collaborators.map(toSelect));
         messagingApi.getThread({ task: task.id })
@@ -90,7 +103,7 @@ export default function TaskFormPage() {
       priority,
       comment_thread_status: commentThreadStatus,
     };
-    if (assignee.length > 0) data.assignee_id = assignee[0].id;
+    if (!isEdit && canAssign && assignee.length > 0) data.assignee_id = assignee[0].id;
     if (tagIds.length > 0) data.tag_ids = tagIds;
     if (collaborators.length > 0) data.collaborator_ids = collaborators.map((c) => c.id);
 
@@ -150,10 +163,10 @@ export default function TaskFormPage() {
         </div>
       </div>
 
-      <div className="form-field">
+      {!isEdit && canAssign && <div className="form-field">
         <label>负责人</label>
         <UserSearchSelect selected={assignee} onChange={setAssignee} single placeholder="搜索并选择负责人（可选）" />
-      </div>
+      </div>}
 
       <div className="form-field">
         <label>标签</label>
