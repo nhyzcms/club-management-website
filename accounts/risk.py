@@ -622,25 +622,27 @@ def create_ban(prefix: str, rule: str, *, scope: str | None = None, evidence: di
     except Exception:  # pragma: no cover
         pass
     from .models import RiskBan
+    from common.transaction_locks import transaction_key_lock
 
     try:
         rule_def = BAN_RULES[rule]
-        if _recent(prefix, rule):
-            return None
-        strike = _strike(prefix, rule)
-        ladder = rule_def.ladder
-        duration = ladder[min(strike - 1, len(ladder) - 1)]
         live = enforce() and rule_enabled(rule)
-        now = timezone.now()
-        obj = RiskBan.objects.create(
-            prefix=prefix,
-            rule=rule,
-            status=RiskBan.STATUS_ACTIVE if live else RiskBan.STATUS_CANDIDATE,
-            scope=scope or rule_def.scope,
-            strike=strike,
-            evidence=evidence or {},
-            expires_at=now + duration if live else None,
-        )
+        with transaction_key_lock(f"accounts.risk_ban:{prefix}:{rule}"):
+            if _recent(prefix, rule):
+                return None
+            strike = _strike(prefix, rule)
+            ladder = rule_def.ladder
+            duration = ladder[min(strike - 1, len(ladder) - 1)]
+            now = timezone.now()
+            obj = RiskBan.objects.create(
+                prefix=prefix,
+                rule=rule,
+                status=RiskBan.STATUS_ACTIVE if live else RiskBan.STATUS_CANDIDATE,
+                scope=scope or rule_def.scope,
+                strike=strike,
+                evidence=evidence or {},
+                expires_at=now + duration if live else None,
+            )
         if live:
             _cache_ban(prefix, obj)
         note_stat(rule_def.stat)

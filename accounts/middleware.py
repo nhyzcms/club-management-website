@@ -530,7 +530,7 @@ class RiskGuardMiddleware:
         from . import challenge, risk, risk_score
         from .utils import get_client_ip
 
-        if legacy and not risk_score.enabled():
+        if not risk_score.enabled():
             return None
         prefix = risk.ip_prefix(get_client_ip(request) or "")
         if not prefix:

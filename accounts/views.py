@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+from contextlib import ExitStack
 from urllib.parse import quote
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -9,7 +10,7 @@ from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError
 from django.core.validators import EmailValidator
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import FileResponse, Http404, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -29,6 +30,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.request import Request
 
 from common.policy import get_policy
+from common.transaction_locks import transaction_key_lock
 from common.uploads import extension_of, rename_upload, sniff_image_extension
 
 from . import factors, member_lookup, stepup
@@ -50,7 +52,7 @@ from .status import (
     set_needs_password_change,
 )
 from .member_codes import verify_signature
-from .member_roster import ClaimError, claim_candidates, claim_identity
+from .member_roster import ClaimError, claim_candidates, claim_identity, normalize_card_no
 from .models import (
     AccountIdentity,
     MemberEquipment,
@@ -67,7 +69,7 @@ from .password_reset import (
     pending_request_for,
     resolve_account,
 )
-from .registration_guard import duplicate_message, find_duplicate
+from .registration_guard import duplicate_message, find_duplicate, normalize_name
 from .tokens import email_bind_token, email_verification_token
 from .devices import (
     get_or_create_device,
@@ -223,7 +225,13 @@ def login_view(request):
     # 用 check_password 而非 authenticate：密码正确后再区分「停用 / 未认证」，
     # 错误密码统一回 401，不泄露账号存在性与状态（防枚举）。
     candidate = User.objects.filter(username=username).first() if username else None
-    if candidate is None or not candidate.check_password(form.cleaned_data["password"]):
+    password = form.cleaned_data["password"]
+    if candidate is None or not candidate.has_usable_password():
+        User().set_password(password)  # 与 Django ModelBackend 一样保留默认哈希成本。
+        password_valid = False
+    else:
+        password_valid = candidate.check_password(password)
+    if not password_valid:
         user_login_failed.send(
             sender=User,
             request=request,
@@ -1441,6 +1449,14 @@ def password_reset_proof_file_view(request, pk):
     return response
 
 
+def _duplicate_registration_response(duplicate):
+    return JsonResponse({
+        "error": duplicate_message(duplicate),
+        "reason": "account_deleted" if duplicate.deleted else "account_exists",
+        "field": duplicate.field,
+    }, status=409)
+
+
 @require_POST
 def register_view(request):
     """注册（ADR-0006，2026-09 修订）：建登录身份（用户名 + 密码 + Turnstile）+ 真实姓名 / 身份（必填）。
@@ -1466,7 +1482,7 @@ def register_view(request):
     if not RegisterThrottle().allow_request(request, None):
         return JsonResponse({"error": "注册请求过于频繁，请稍后再试。"}, status=429)
 
-    username = (request.POST.get("username") or "").strip()
+    username = User.normalize_username((request.POST.get("username") or "").strip())
     password = request.POST.get("password") or ""
     password2 = request.POST.get("password2") or ""
     real_name = (request.POST.get("real_name") or "").strip()
@@ -1535,14 +1551,7 @@ def register_view(request):
         username=username, real_name=real_name, card_no=card_no, email=email,
     )
     if duplicate is not None:
-        return JsonResponse(
-            {
-                "error": duplicate_message(duplicate),
-                "reason": "account_deleted" if duplicate.deleted else "account_exists",
-                "field": duplicate.field,
-            },
-            status=409,
-        )
+        return _duplicate_registration_response(duplicate)
 
     # Turnstile：两项密钥都空则关闭并放行；启用时校验失败拒注册。
     if not passes_turnstile(request, turnstile_token):
@@ -1550,7 +1559,17 @@ def register_view(request):
 
     started_email = False
     try:
-        with transaction.atomic():
+        with ExitStack() as locks:
+            locks.enter_context(transaction_key_lock(f"accounts.register.username:{username.casefold()}"))
+            if email:
+                locks.enter_context(transaction_key_lock(f"accounts.register.email:{email}"))
+            if card_no:
+                locks.enter_context(transaction_key_lock(
+                    f"accounts.register.card:{normalize_name(real_name)}:{normalize_card_no(card_no)}",
+                ))
+            duplicate = find_duplicate(username=username, real_name=real_name, card_no=card_no, email=email)
+            if duplicate is not None:
+                return _duplicate_registration_response(duplicate)
             # User.email 只装已认证邮箱：注册阶段留空；邮箱认证通过才晋升写入。
             user = User.objects.create_user(
                 username=username, email="", password=password, is_active=True
@@ -1570,6 +1589,12 @@ def register_view(request):
                     status=Verification.STATUS_PENDING, identifier=email,
                 )
                 started_email = True
+    except IntegrityError:
+        duplicate = find_duplicate(username=username, real_name=real_name, card_no=card_no, email=email)
+        if duplicate is not None:
+            return _duplicate_registration_response(duplicate)
+        logger.exception("注册建号约束失败: username=%s", username)
+        return JsonResponse({"error": "注册失败，请稍后重试。"}, status=500)
     except Exception:
         logger.exception("注册建号失败: username=%s", username)
         return JsonResponse({"error": "注册失败，请稍后重试。"}, status=500)

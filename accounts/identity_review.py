@@ -251,7 +251,7 @@ class IdentityReviewViewSet(viewsets.ReadOnlyModelViewSet):
     def get_queryset(self):
         qs = (
             Verification.objects.filter(channel=Verification.CHANNEL_MANUAL)
-            .select_related("user", "user__profile", "verified_by")
+            .select_related("user", "user__identity_record", "verified_by")
             .prefetch_related("user__identity_proofs")
         )
         if getattr(self, "action", None) == "list":

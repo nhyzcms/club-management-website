@@ -32,7 +32,8 @@ class RiskPolicyModelTest(TestCase):
         self.assertFalse(get_policy().risk_score_enabled)  # 先缓存一份
         row = RiskPolicy(pk=99, risk_score_enabled=True, challenge_mode="pow",
                          challenge_difficulty=12)
-        row.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            row.save()
         self.assertEqual(row.pk, 1)
         self.assertEqual(RiskPolicy.objects.count(), 1)
         policy = get_policy()
@@ -115,15 +116,16 @@ class AdminPageTest(TestCase):
         self.assertIn("已关闭", body)
 
     def test_post_toggles_switches(self):
-        resp = self.client.post("/admin/riskboard/riskpolicy/1/change/", {
-            "risk_score_enabled": "on",
-            "risk_challenge_enabled": "on",
-            "challenge_mode": "pow",
-            "challenge_difficulty": "12",
-            "risk_throttle_rpm": "60",
-            "observe_intel_daily_limit": "200",
-            "observe_intel_high_band_probability": "50",
-        })
+        with self.captureOnCommitCallbacks(execute=True):
+            resp = self.client.post("/admin/riskboard/riskpolicy/1/change/", {
+                "risk_score_enabled": "on",
+                "risk_challenge_enabled": "on",
+                "challenge_mode": "pow",
+                "challenge_difficulty": "12",
+                "risk_throttle_rpm": "60",
+                "observe_intel_daily_limit": "200",
+                "observe_intel_high_band_probability": "50",
+            })
         self.assertEqual(resp.status_code, 302)
         row = RiskPolicy.objects.get(pk=1)
         self.assertTrue(row.risk_score_enabled)

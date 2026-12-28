@@ -15,6 +15,7 @@ from django.conf import settings
 from django.contrib.auth import login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User
+from django.db import transaction
 from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
@@ -98,11 +99,14 @@ def challenge_send_view(request):
 
 
 @require_POST
+@transaction.atomic
 def challenge_verify_view(request):
     """校验二次验证 → 建 session 并把设备标记为已知。"""
     body = _body(request)
-    challenge = _get_challenge(str(body.get("token") or ""))
-    if challenge is None:
+    token = str(body.get("token") or "")
+    challenge = LoginChallenge.objects.select_for_update().filter(token=token).first() if token else None
+    if (challenge is None or challenge.consumed_at is not None
+            or challenge.expires_at <= timezone.now() or challenge.attempts >= MAX_ATTEMPTS):
         return JsonResponse({"error": "验证已过期，请重新登录。"}, status=410)
 
     method = str(body.get("method") or "")
