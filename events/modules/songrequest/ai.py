@@ -803,16 +803,8 @@ def start_rereview(season, actor) -> dict:
 
     job_id = uuid.uuid4().hex
     if not cache.add(_REREVIEW_LOCK_KEY, job_id, timeout=_REREVIEW_LOCK_TTL):
-        existing = cache.get(_REREVIEW_STATE_KEY)
-        stale = True
-        if isinstance(existing, dict) and existing.get("status") == "running":
-            updated_ts = float(existing.get("updated_ts") or 0)
-            stale = (time.time() - updated_ts) > _REREVIEW_STALE_SECONDS
-        if not stale:
-            raise RereviewConflict("已有 AI 重审任务正在进行，请等待完成或先停止")
-        cache.delete(_REREVIEW_LOCK_KEY)
-        if not cache.add(_REREVIEW_LOCK_KEY, job_id, timeout=_REREVIEW_LOCK_TTL):
-            raise RereviewConflict("已有 AI 重审任务正在进行，请等待完成或先停止")
+        # 锁已建立而状态尚未发布也是进行中。只允许持有者释放，或等待锁过期。
+        raise RereviewConflict("已有 AI 重审任务正在进行，请等待完成或先停止")
 
     ids = rereview_candidate_ids(season)
     if not ids:

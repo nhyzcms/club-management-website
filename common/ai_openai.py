@@ -45,6 +45,26 @@ class AIModelsError(Exception):
     """拉取服务商模型列表失败；``str(exc)`` 是可直接展示的中文结论。"""
 
 
+HEADER_MASK = "••••"
+
+
+def mask_headers(headers) -> dict:
+    sensitive = ("authorization", "api-key", "api_key", "token", "secret", "cookie")
+    return {
+        str(key): HEADER_MASK if any(hint in str(key).lower() for hint in sensitive) else str(value)
+        for key, value in (headers or {}).items() if str(key or "").strip()
+    }
+
+
+def restore_masked_headers(headers, saved) -> dict:
+    previous = {str(key).strip().lower(): str(value) for key, value in (saved or {}).items()}
+    return {
+        key: previous[key.lower()] if value == HEADER_MASK else value
+        for name, value in headers.items()
+        if (key := str(name).strip()) and (value != HEADER_MASK or key.lower() in previous)
+    }
+
+
 def validate_base_url(raw: str) -> str:
     """校验 AI Base URL，挡住明显的内网 / 本机地址（SSRF 防护）。
 

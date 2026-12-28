@@ -17,6 +17,7 @@ transition」这条纪律兜着。现在时间窗判定全部改走 ``calc_state
 """
 
 from django.utils import timezone
+from common.transaction_locks import transaction_key_lock
 
 from .state import (  # noqa: F401  （常量在此再导出，历史导入点仍有效）
     ARCHIVED,
@@ -397,7 +398,20 @@ def maybe_close_collection_on_cap(activity):
 
 
 # 延迟导入打破 activities 内部循环（lifecycle ↔ models 同 app，无环；保留供未来跨引用）。
-from .models import Activity, QuestionnaireResponse, Submission  # noqa: E402
+from .models import Activity, ExhibitRating, QuestionnaireResponse, Submission  # noqa: E402
+
+
+def toggle_exhibit_rating(exhibit, user, choice):
+    """Serialize the vote toggle for this user and exhibit, including the first vote."""
+    with transaction_key_lock(f"activities.rating:{exhibit.pk}:{user.pk}"):
+        rating = ExhibitRating.objects.filter(exhibit=exhibit, user=user).first()
+        if rating is None:
+            ExhibitRating.objects.create(exhibit=exhibit, user=user, choice=choice)
+        elif rating.choice == choice:
+            rating.delete()
+        else:
+            rating.choice = choice
+            rating.save(update_fields=["choice"])
 
 # 「已结束」的档位：closed（众议/调研截止、手动终结）/ archived（征集归档）。
 # 列表与首页 feed 共用同一条规则：未结束的活动排前面，已结束的沉底；

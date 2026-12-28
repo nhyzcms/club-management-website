@@ -341,6 +341,7 @@ class PanoramaApiTest(_MediaRootMixin, TestCase):
         with mock.patch.object(default_storage, "save", side_effect=fail_thumbnail):
             response = self.client.post(f"/panorama/panoramas/{before.pk}/reprocess/")
         self.assertEqual(response.status_code, 400)
+        self.assertNotContains(response, "thumbnail write failed", status_code=400)
         after = Panorama.objects.get(pk=before.pk)
         self.assertEqual(after.status, Panorama.STATUS_READY)
         self.assertEqual(after.tile_dir, before.tile_dir)

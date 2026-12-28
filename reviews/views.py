@@ -1,9 +1,13 @@
+from django.db.models import Case, CharField, Count, IntegerField, OuterRef, Subquery, Value, When
+from django.db.models.functions import Coalesce
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from accounts.turnstile import passes_turnstile, turnstile_error_response
+from attachments.models import Attachment
+from common.targets import model_for
 
 from .feedback_lifecycle import FeedbackDenied, close as close_feedback, submit as submit_feedback
 from .lifecycle import APPROVE, REJECT, REMOVE, TransitionDenied, apply
@@ -47,9 +51,14 @@ class ReviewViewSet(viewsets.ReadOnlyModelViewSet):
     ordering = ["-created_at"]
 
     def get_queryset(self):
-        return Review.objects.select_related(
-            "target", "moderated_by__profile",
-        )
+        queryset = Review.objects.select_related("target", "moderated_by__profile")
+        if self.action != "list":
+            return queryset
+        return queryset.annotate(host_title=Case(*[
+            When(target__kind=kind, then=Subquery(
+                model_for(kind).objects.filter(pk=OuterRef("target__object_id")).values("title")[:1],
+            )) for kind in ("news", "activity", "tutorial")
+        ], output_field=CharField()))
 
     def get_permissions(self):
         return [IsAuthenticated(), CanModerateReview()]
@@ -84,12 +93,15 @@ class FeedbackViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
     ordering = ["-created_at"]
 
     def get_queryset(self):
-        # B9：Feedback 不是 ContentTarget 的宿主之一（附件从没挂过它），
-        # 所以这里没有可 prefetch 的反向关系——序列化器按需查。
         qs = Feedback.objects.select_related(
             "creator", "creator__profile",
             "moderated_by__profile",
         )
+        if self.action == "list":
+            counts = Attachment.objects.filter(
+                target__kind="feedback", target__object_id=OuterRef("pk"),
+            ).order_by().values("target_id").annotate(total=Count("pk")).values("total")
+            qs = qs.annotate(file_count=Coalesce(Subquery(counts, output_field=IntegerField()), Value(0)))
         user = self.request.user
         if not user.is_authenticated:
             return qs.none()

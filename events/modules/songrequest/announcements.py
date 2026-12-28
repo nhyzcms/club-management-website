@@ -43,7 +43,17 @@ def extract_text(uploaded_file, extension: str) -> tuple[str, str]:
             from pypdf import PdfReader
 
             reader = PdfReader(uploaded_file)
-            text = "\n".join((page.extract_text() or "") for page in reader.pages)
+            parts = []
+            remaining = MAX_TEXT
+            for page in reader.pages:
+                page_text = _clean_text(page.extract_text() or "")
+                if not page_text:
+                    continue
+                parts.append(page_text[:remaining])
+                remaining -= len(parts[-1]) + 1
+                if remaining <= 0:
+                    break
+            text = "\n".join(parts)
         elif extension == ".docx":
             import docx2txt
 

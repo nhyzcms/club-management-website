@@ -44,9 +44,14 @@ def close(feedback, actor, *, note=""):
     note = (note or "").strip()
     feedback.status = Feedback.STATUS_CLOSED
     feedback.moderated_by = actor
-    feedback.moderated_at = timezone.now()
+    feedback.moderated_at = feedback.updated_at = timezone.now()
     feedback.moderation_note = note
-    feedback.save(update_fields=["status", "moderated_by", "moderated_at", "moderation_note", "updated_at"])
+    changed = Feedback.objects.filter(pk=feedback.pk, status=Feedback.STATUS_PENDING).update(
+        status=Feedback.STATUS_CLOSED, moderated_by=actor, moderated_at=feedback.moderated_at,
+        moderation_note=note, updated_at=feedback.updated_at,
+    )
+    if not changed:
+        raise FeedbackDenied("当前状态不可了结")
     if feedback.creator_id is not None:
         payload = {
             "type": "feedback",

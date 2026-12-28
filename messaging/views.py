@@ -1,6 +1,8 @@
 from collections import defaultdict
 
 from django.contrib.auth.models import User
+from django.db.models import Count, Exists, IntegerField, OuterRef, Prefetch, Subquery, Value
+from django.db.models.functions import Coalesce
 from django.http import Http404
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -23,6 +25,7 @@ from .models import (
     CommentThread,
     Conversation,
     Message,
+    MessageReadStatus,
     Notification,
     unread_message_count,
 )
@@ -181,25 +184,22 @@ class CommentViewSet(viewsets.GenericViewSet):
         if not can_see_thread(request.user, thread):
             return Response({"detail": "评论区不存在"}, status=status.HTTP_404_NOT_FOUND)
 
-        children_map = defaultdict(list)
-        for comment in (
-            thread.comments
-            .select_related("author", "author__profile")
-            .order_by("created_at")
-        ):
-            children_map[comment.parent_id].append(comment)
-
-        roots = (
-            thread.comments
-            .filter(parent__isnull=True)
-            .select_related("author", "author__profile")
-            .order_by("created_at")
-        )
+        comments = thread.comments.select_related("author__profile").order_by("created_at", "pk")
+        roots = comments.filter(parent__isnull=True)
         page = self.paginate_queryset(roots)
+        page_roots = list(page if page is not None else roots)
+        children_map = defaultdict(list)
+        parent_ids = [root.pk for root in page_roots]
+        while parent_ids:
+            children = list(comments.filter(parent_id__in=parent_ids))
+            for comment in children:
+                children_map[comment.parent_id].append(comment)
+            parent_ids = [child.pk for child in children]
         ctx = {**self.get_serializer_context(), "children_map": children_map}
+        data = CommentSerializer(page_roots, many=True, context=ctx).data
         if page is not None:
-            return self.get_paginated_response(CommentSerializer(page, many=True, context=ctx).data)
-        return Response(CommentSerializer(roots, many=True, context=ctx).data)
+            return self.get_paginated_response(data)
+        return Response(data)
 
     def create(self, request):
         if not get_policy().comments_enabled:
@@ -274,14 +274,24 @@ class ConversationViewSet(viewsets.ModelViewSet):
         return super().get_throttles()
 
     def get_queryset(self):  # pyright: ignore[reportIncompatibleMethodOverride]
-        return (
-            Conversation.objects
-            .filter(participants=self.request.user)
-            .order_by("-updated_at", "-id")
-            .prefetch_related(
-                "participants", "participants__profile",
-                "messages", "messages__sender", "messages__sender__profile",
-            )
+        user = self.request.user
+        qs = Conversation.objects.filter(participants=user).order_by("-updated_at", "-id")
+        if self.action not in ("list", "retrieve"):
+            return qs
+        unread_count = (
+            Message.objects.filter(conversation_id=OuterRef("pk"), retracted_at__isnull=True)
+            .exclude(sender=user).exclude(read_statuses__user=user)
+            .order_by().values("conversation_id").annotate(count=Count("pk")).values("count")
+        )
+        latest = self._messages_with_read_state(Message.objects.all()).order_by("-created_at", "-pk")[:1]
+        return qs.annotate(
+            viewer_unread_count=Coalesce(Subquery(unread_count, output_field=IntegerField()), Value(0)),
+        ).prefetch_related("participants__profile", Prefetch("messages", queryset=latest, to_attr="latest_for_list"))
+
+    def _messages_with_read_state(self, qs):
+        read_rows = MessageReadStatus.objects.filter(message_id=OuterRef("pk"), user=self.request.user)
+        return qs.select_related("sender__profile").prefetch_related("mentions__profile").annotate(
+            viewer_has_read=Exists(read_rows),
         )
 
     def create(self, request, *args, **kwargs):
@@ -342,12 +352,7 @@ class ConversationViewSet(viewsets.ModelViewSet):
         except Conversation.DoesNotExist:
             return Response({"detail": "会话不存在"}, status=status.HTTP_404_NOT_FOUND)
 
-        messages = (
-            conversation.messages
-            .select_related("sender", "sender__profile")
-            .prefetch_related("mentions", "mentions__profile")
-            .order_by("-created_at")
-        )
+        messages = self._messages_with_read_state(conversation.messages.all()).order_by("-created_at", "-pk")
         page = self.paginate_queryset(messages)
         if page is not None:
             serializer = MessageSerializer(page, many=True, context={"request": request})

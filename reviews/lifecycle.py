@@ -170,6 +170,7 @@ def apply(action, review, user, *, comment="", privileged=False):
         ):
             raise TransitionDenied("不能审核自己创建的内容")
 
+    previous_status = review.status
     review.moderated_by = user
     review.moderated_at = timezone.now()
     if action == APPROVE:
@@ -181,7 +182,14 @@ def apply(action, review, user, *, comment="", privileged=False):
     else:
         review.status = Review.STATUS_REMOVED
         review.moderation_note = (comment or "").strip()
-    review.save(update_fields=["status", "moderation_note", "moderated_by", "moderated_at", "updated_at"])
+    updated_at = timezone.now()
+    changed = Review.objects.filter(pk=review.pk, status=previous_status).update(
+        status=review.status, moderation_note=review.moderation_note, moderated_by=user,
+        moderated_at=review.moderated_at, updated_at=updated_at,
+    )
+    if not changed:
+        raise TransitionDenied("当前状态不可执行该审核动作")
+    review.updated_at = updated_at
     _notify_owner(review, action, user)
     if action == APPROVE:
         _notify_activity_published_if(review, user)

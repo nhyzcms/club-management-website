@@ -200,7 +200,7 @@ def collect_scores(query: str = "", limit: int = 300) -> dict:
 
 def collect_intel(query: str = "", ip_type: str = "", sort: str = "recent", limit: int = 300) -> dict:
     """后台「IP 情报」页：所有曾向 ipchaxun 查过情报的 IP + 按 API 返回字段的分布统计。"""
-    from django.db.models import Count, F, Q, Sum
+    from django.db.models import Count, F, Max, Q, Sum
 
     from riskboard.models import ObservedIP
 
@@ -222,8 +222,6 @@ def collect_intel(query: str = "", ip_type: str = "", sort: str = "recent", limi
     if ip_type:
         qs = qs.filter(ip_type=ip_type)
     sort = sort if sort in ("recent", "risk", "seen", "first") else "recent"
-    matched = qs.count()
-    total = base.count()
     orders = {
         "recent": ("-last_seen",),
         "risk": (F("proxy_score").desc(nulls_last=True), "-last_seen"),
@@ -234,7 +232,13 @@ def collect_intel(query: str = "", ip_type: str = "", sort: str = "recent", limi
     rows = list(qs.order_by(*orders[sort])[:lim])
 
     today = timezone.localdate()
-    hits = int(base.aggregate(v=Sum("seen_count"))["v"] or 0)
+    totals = base.aggregate(
+        total=Count("pk"), today_new=Count("pk", filter=Q(first_seen__date=today)),
+        hits=Sum("seen_count", default=0), hosting=Count("pk", filter=Q(is_hosting=True)),
+        listed=Count("pk", filter=Q(threat_listed=True)), high_proxy=Count("pk", filter=Q(proxy_score__gte=50)),
+        last_seen=Max("last_seen"),
+    )
+    matched = qs.count() if q or ip_type else totals["total"]
     types = list(
         base.exclude(ip_type="").values("ip_type").annotate(c=Count("id")).order_by("-c", "ip_type")[:8]
     )
@@ -266,25 +270,19 @@ def collect_intel(query: str = "", ip_type: str = "", sort: str = "recent", limi
 
     return {
         "rows": rows,
-        "total": total,
+        **totals,
         "matched": matched,
         "query": q,
         "ip_type": ip_type or "",
         "sort": sort,
         "limit": lim,
         "truncated": matched > len(rows),
-        "today_new": base.filter(first_seen__date=today).count(),
-        "hits": hits,
-        "hosting": base.filter(is_hosting=True).count(),
-        "listed": base.filter(threat_listed=True).count(),
-        "high_proxy": base.filter(proxy_score__gte=50).count(),
         "types": types,
         "type_options": type_options,
         "countries": countries,
         "asns": asns,
         "levels": levels,
         "factors": factors,
-        "last_seen": base.order_by("-last_seen").values_list("last_seen", flat=True).first(),
     }
 
 
@@ -292,10 +290,11 @@ def collect_stats(
     days=7, query: str = "", band: str = "", sort: str = "recent", page=1, page_size: int = 100,
 ) -> dict:
     """后台「风控统计」页：策略指标 / 多种图表数据 / 所有历史被打分 IP 查询。"""
-    from collections import Counter, defaultdict
+    from collections import Counter
     from datetime import datetime, time as dt_time, timedelta
 
-    from django.db.models import Count, Max, Min, OuterRef, Subquery
+    from django.db.models import Count, Max, Min, OuterRef, Q, Subquery
+    from django.db.models.functions import TruncDate
 
     from accounts import risk_score
     from accounts.models import RiskBan
@@ -325,29 +324,25 @@ def collect_stats(
     in_range = ScoreSnapshot.objects.filter(bucket_start__gte=start_dt)
 
     # 每日活跃 IP（按本地日期去重）与首次被打分 IP
-    active_by_day: dict = defaultdict(set)
-    for prefix, bucket_start in in_range.values_list("prefix", "bucket_start").iterator():
-        active_by_day[timezone.localtime(bucket_start).date()].add(prefix)
-    first_rows = list(
-        ScoreSnapshot.objects.values("prefix").annotate(first_bucket=Min("bucket_start"))
+    active_by_day = dict(
+        in_range.order_by().annotate(day=TruncDate("bucket_start"))
+        .values("day").annotate(total=Count("prefix", distinct=True)).values_list("day", "total")
     )
-    first_by_prefix = {row["prefix"]: row["first_bucket"] for row in first_rows}
-    new_by_day = Counter(
-        timezone.localtime(dt).date() for dt in first_by_prefix.values() if dt is not None
-    )
-
-    # 历史最高分 / 档位分布（全量 IP）
-    max_rows = list(
-        ScoreSnapshot.objects.values("prefix").annotate(max_score=Max("score"))
-    )
-    max_by_prefix = {row["prefix"]: int(row["max_score"] or 0) for row in max_rows}
-    band_counts = Counter(risk_score.band_of(score) for score in max_by_prefix.values())
-    total_prefixes = len(max_by_prefix)
+    prefix_stats = ScoreSnapshot.objects.order_by().values("prefix").annotate(
+        first_bucket=Min("bucket_start"), max_score=Max("score"),
+    ).values_list("prefix", "first_bucket", "max_score")
+    new_by_day = Counter()
+    band_counts = Counter()
+    total_prefixes = 0
+    top_score, top_prefix = 0, ""
+    for prefix, first_bucket, score in prefix_stats.iterator(chunk_size=2000):
+        new_by_day[timezone.localtime(first_bucket).date()] += 1
+        score = int(score or 0)
+        band_counts[risk_score.band_of(score)] += 1
+        total_prefixes += 1
+        if (score, prefix) > (top_score, top_prefix):
+            top_score, top_prefix = score, prefix
     high_risk = sum(band_counts.get(b, 0) for b in ("challenge", "throttle", "ban"))
-    top_prefix = ""
-    top_score = 0
-    if max_by_prefix:
-        top_prefix, top_score = max(max_by_prefix.items(), key=lambda kv: (kv[1], kv[0]))
 
     # 信号命中（按 前缀×小时桶 的快照计数）
     signal_counter: Counter = Counter()
@@ -377,7 +372,7 @@ def collect_stats(
         "daily": {
             "labels": [f"{d:%m-%d}" for d in day_list],
             "datasets": [
-                {"label": "活跃被打分 IP", "data": [len(active_by_day.get(d, ())) for d in day_list], "color": "#2a6fb8"},
+                {"label": "活跃被打分 IP", "data": [active_by_day.get(d, 0) for d in day_list], "color": "#2a6fb8"},
                 {"label": "首次被打分 IP", "data": [new_by_day.get(d, 0) for d in day_list], "color": "#7c5cbf"},
             ],
         },
@@ -400,19 +395,21 @@ def collect_stats(
         ScoreSnapshot.objects.filter(bucket_start=bucket_start_for(current_bucket_count))
         .values("prefix").distinct().count()
     )
+    intel_counts = ObservedIP.objects.aggregate(
+        intel_total=Count("pk"), intel_today=Count("pk", filter=Q(first_seen__date=today)),
+    )
     cards = {
         "total_prefixes": total_prefixes,
         "active_now": active_now,
         "today_new": new_by_day.get(today, 0),
-        "today_active": len(active_by_day.get(today, ())),
+        "today_active": active_by_day.get(today, 0),
         "high_risk": high_risk,
         "top_prefix": top_prefix,
         "top_score": top_score,
         "active_bans": RiskBan.objects.filter(
             status=RiskBan.STATUS_ACTIVE, expires_at__gt=now,
         ).count(),
-        "intel_total": ObservedIP.objects.count(),
-        "intel_today": ObservedIP.objects.filter(first_seen__date=today).count(),
+        **intel_counts,
         "shown_today": shown_today,
         "passed_today": passed_today,
         "pass_rate_today": round(passed_today * 100 / shown_today) if shown_today else None,

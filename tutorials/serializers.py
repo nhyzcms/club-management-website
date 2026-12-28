@@ -38,6 +38,8 @@ class TutorialListSerializer(serializers.ModelSerializer):
         return request.build_absolute_uri(url) if request else url
 
     def get_favorite_count(self, obj):
+        if hasattr(obj, "feed_favorite_count"):
+            return obj.feed_favorite_count
         return obj.favorites.count()
 
     def get_review_status(self, obj):
@@ -48,9 +50,8 @@ class TutorialListSerializer(serializers.ModelSerializer):
         user = getattr(request, "user", None)
         if not user or not user.is_authenticated:
             return False
-        # 列表已预取收藏；再 filter 会为每个教程重新查询。
-        if "favorites" in getattr(obj, "_prefetched_objects_cache", {}):
-            return any(f.user_id == user.pk for f in obj.favorites.all())
+        if hasattr(obj, "feed_favorited"):
+            return obj.feed_favorited
         return obj.favorites.filter(user=user).exists()
 
 

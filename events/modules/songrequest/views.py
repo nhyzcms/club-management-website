@@ -10,6 +10,7 @@ import mimetypes
 from datetime import timedelta
 from urllib.parse import quote
 
+from django.conf import settings
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Prefetch, Q
@@ -201,21 +202,7 @@ def _season_summary(season) -> dict:
     }
 
 
-_AI_HEADER_MASK = "••••"
-_AI_SECRET_HEADER_HINTS = ("authorization", "api-key", "api_key", "token", "secret", "cookie")
-
-
-def _is_secret_header(name: str) -> bool:
-    low = str(name or "").strip().lower()
-    return any(hint in low for hint in _AI_SECRET_HEADER_HINTS)
-
-
-def _mask_headers(headers) -> dict:
-    return {
-        str(key): (_AI_HEADER_MASK if _is_secret_header(key) else str(value))
-        for key, value in (headers or {}).items()
-        if str(key or "").strip()
-    }
+_AI_HEADER_MASK = ai_openai.HEADER_MASK
 
 
 class _AIDraft:
@@ -348,7 +335,7 @@ def _ai_config_payload(cfg) -> dict:
         "ready": cfg.ready,
         "base_url": cfg.base_url,
         "model": cfg.model,
-        "extra_headers": _mask_headers(cfg.extra_headers),
+        "extra_headers": ai_openai.mask_headers(cfg.extra_headers),
         "timeout_seconds": cfg.timeout_seconds,
         "temperature": float(cfg.temperature or 0),
         "prompt_prefix": cfg.prompt_prefix or "",
@@ -392,7 +379,7 @@ def _announcement_payload(announcement, *, acknowledged: bool = False) -> dict |
     return {
         "id": announcement.pk,
         "file_name": announcement.original_name,
-        "text": announcement.extracted_text,
+        "text": "" if acknowledged else announcement.extracted_text,
         "extract_note": announcement.extract_note,
         "uploaded_at": announcement.uploaded_at.isoformat(),
         "file_url": f"/events/song/announcement/file/?season={announcement.season_id}",
@@ -636,7 +623,7 @@ class PortalView(APIView):
         }
         if season is not None and not suspended:
             # 页面访问顺带把超时卡住的 AI 投稿转人工；10 分钟一次，避免每次 GET 都扫表。
-            if season.status == SongSeason.STATUS_ACTIVE and cache.add(
+            if not settings.DOMAIN_MAINTENANCE_SCHEDULED and season.status == SongSeason.STATUS_ACTIVE and cache.add(
                 "songrequest:ai_sweep", 1, 600,
             ):
                 try:
@@ -646,7 +633,7 @@ class PortalView(APIView):
             try:
                 if season.start_date <= today <= season.end_date:
                     from . import queue as queue_mod
-                    if season.status == SongSeason.STATUS_ACTIVE:
+                    if not settings.DOMAIN_MAINTENANCE_SCHEDULED and season.status == SongSeason.STATUS_ACTIVE:
                         queue_mod.refill(season)
                     payload["queue"] = [
                         _queue_public_payload(item)

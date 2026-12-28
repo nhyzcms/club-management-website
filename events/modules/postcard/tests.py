@@ -1871,7 +1871,7 @@ class AITestEndpointTest(TestCase):
         def __init__(self, body):
             self._body = body
 
-        def read(self):
+        def read(self, size=-1):
             return self._body
 
         def __enter__(self):
@@ -2006,7 +2006,7 @@ class AISampleExplainTest(TestCase):
         def __init__(self, body):
             self._body = body
 
-        def read(self):
+        def read(self, size=-1):
             return self._body
 
         def __enter__(self):
@@ -2387,7 +2387,7 @@ class SchoolsImportTest(TestCase):
         def __init__(self, body):
             self._body = body
 
-        def read(self):
+        def read(self, size=-1):
             return self._body
 
         def __enter__(self):
@@ -2574,7 +2574,7 @@ class AITestTempParamsTest(TestCase):
         def __init__(self, body):
             self._body = body
 
-        def read(self):
+        def read(self, size=-1):
             return self._body
 
         def __enter__(self):
@@ -2771,7 +2771,7 @@ class AICallThrottleTest(TestCase):
         def __init__(self, body):
             self._body = body
 
-        def read(self):
+        def read(self, size=-1):
             return self._body
 
         def __enter__(self):

@@ -43,7 +43,7 @@ from django.core.mail import send_mail
 from django.db.models import Q
 from django.utils import timezone
 
-from common import ai_agent, ai_search
+from common import ai_agent, ai_openai, ai_search
 from common.ai_queue import BoundedWorkerPool
 from common.ai_trace import save_trace
 
@@ -59,6 +59,7 @@ from .models import (
 #: 「5 次重试机会」= 1 次初始调用 + 5 次退避重试（共 6 次尝试，2026-11-08 用户确认）。
 RETRY_ATTEMPTS = 6
 RETRY_BACKOFF = (1, 2, 4, 8, 16)
+REVIEW_RETRY_BUDGET_SECONDS = 120
 
 #: 后台 AI worker 并发上限（每进程；2C2G 服务器保护，登记侧已有双轨限流）。
 REVIEW_CONCURRENCY = 2
@@ -97,6 +98,10 @@ class AIReviewError(Exception):
 
     message 只面向日志与内部判定，**绝不回显给用户**（用户侧只见「转人工复核」）。
     """
+
+    def __init__(self, message: str, *, retryable: bool = True):
+        super().__init__(message)
+        self.retryable = retryable
 
 
 class AIRetryExhausted(Exception):
@@ -308,7 +313,13 @@ def _temperature(cfg: PostcardAIConfig) -> float:
 
 def _post_chat(cfg: PostcardAIConfig, messages: list, max_tokens: int | None = None) -> str:
     """单次对话调用，返回模型回复正文。任何失败 raise AIReviewError。"""
-    url = cfg.base_url.strip().rstrip("/") + "/chat/completions"
+    try:
+        base = ai_openai.validate_base_url(cfg.base_url)
+    except ValueError as exc:
+        raise AIReviewError(str(exc), retryable=False) from exc
+    if not base:
+        raise AIReviewError("请先填写 Base URL", retryable=False)
+    url = base.rstrip("/") + "/chat/completions"
     payload = {
         "model": cfg.model.strip(),
         "messages": _with_prefix(cfg, messages),
@@ -322,7 +333,12 @@ def _post_chat(cfg: PostcardAIConfig, messages: list, max_tokens: int | None = N
     )
     try:
         with urllib.request.urlopen(request, timeout=cfg.timeout_seconds or 20) as resp:
-            body = json.loads(resp.read().decode("utf-8", "replace"))
+            raw = resp.read(MODELS_MAX_BYTES + 1)
+            if len(raw) > MODELS_MAX_BYTES:
+                raise AIReviewError("模型响应过大", retryable=False)
+            body = json.loads(raw.decode("utf-8", "replace"))
+    except urllib.error.HTTPError as exc:
+        raise AIReviewError(_http_error_text(exc.code), retryable=exc.code == 429 or exc.code >= 500) from exc
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
         raise AIReviewError(f"network: {type(exc).__name__}") from exc
     try:
@@ -341,7 +357,10 @@ def list_models(cfg: PostcardAIConfig) -> list[str]:
     各家目录随订阅/版本变化，写死必然过期。只回模型 ID，不落库、不回显 key。
     任何失败 raise AIModelsError（中文结论可直接展示）。
     """
-    base = (cfg.base_url or "").strip().rstrip("/")
+    try:
+        base = ai_openai.validate_base_url(cfg.base_url).rstrip("/")
+    except ValueError as exc:
+        raise AIModelsError(str(exc)) from exc
     if not base:
         raise AIModelsError("请先填写 Base URL")
     headers = _request_headers(cfg)
@@ -389,6 +408,10 @@ def list_models(cfg: PostcardAIConfig) -> list[str]:
 
 def call_once(cfg: PostcardAIConfig, item: PostcardItem, samples: list) -> dict:
     """跑一次明信片审核 agent，返回归一化判定；失败 raise AIReviewError。"""
+    try:
+        ai_openai.validate_base_url(cfg.base_url)
+    except ValueError as exc:
+        raise AIReviewError(str(exc), retryable=False) from exc
     trace: list = []
     tools = ai_agent.make_web_tools(
         cfg, trace, max_results=getattr(cfg, "search_max_results", 5),
@@ -411,7 +434,7 @@ def call_once(cfg: PostcardAIConfig, item: PostcardItem, samples: list) -> dict:
             trace=trace,
         )
     except ai_agent.AgentError as exc:
-        raise AIReviewError(str(exc)) from exc
+        raise AIReviewError(str(exc), retryable=exc.retryable) from exc
     save_trace("postcard", item.pk, result=result)
     return _normalize_verdict(result.verdict)
 
@@ -453,16 +476,24 @@ def explain_sample(cfg: PostcardAIConfig, sample) -> str:
 
 
 
-def review_item_with_retry(cfg: PostcardAIConfig, item: PostcardItem, samples: list) -> dict:
+def review_item_with_retry(cfg: PostcardAIConfig, item: PostcardItem, samples: list, *, deadline=None) -> dict:
     """单张明信片：最多 RETRY_ATTEMPTS 次调用机会（指数退避），全败抛 AIRetryExhausted。"""
     last_error: Exception | None = None
+    if deadline is None:
+        deadline = time.monotonic() + REVIEW_RETRY_BUDGET_SECONDS
     for attempt in range(RETRY_ATTEMPTS):
-        if attempt:
-            _sleep(RETRY_BACKOFF[min(attempt - 1, len(RETRY_BACKOFF) - 1)])
+        delay = RETRY_BACKOFF[attempt - 1] if attempt else 0
+        if time.monotonic() + delay >= deadline:
+            last_error = AIReviewError("明信片审核已达到总重试时限", retryable=False)
+            break
+        if delay:
+            _sleep(delay)
         try:
             return call_once(cfg, item, samples)
         except (AIReviewError, ai_agent.AgentError) as exc:
             last_error = exc
+            if not exc.retryable:
+                break
     save_trace("postcard", item.pk, error=str(last_error or "ai_error"), model=getattr(cfg, "model", ""))
     raise AIRetryExhausted(str(last_error))
 
@@ -562,6 +593,7 @@ def review_registration(reg: PostcardRegistration) -> dict:
     user_key = _user_key(reg)
     stats = {"passed": 0, "failed": 0, "manual": 0}
     any_call_failure = False
+    deadline = time.monotonic() + REVIEW_RETRY_BUDGET_SECONDS
     for item in reg.items.select_related("barcode", "registration").prefetch_related("photos"):
         photos = list(item.photos.all())
         if not photos:
@@ -572,26 +604,29 @@ def review_registration(reg: PostcardRegistration) -> dict:
         ):
             continue
         try:
-            verdict = review_item_with_retry(cfg, item, samples)
+            verdict = review_item_with_retry(cfg, item, samples, deadline=deadline)
         except AIRetryExhausted:
             any_call_failure = True
-            lifecycle.settle_item_photos(
+            changed = lifecycle.settle_item_photos(
                 item, PostcardPhoto.REVIEW_MANUAL_PENDING,
                 verdict={"reason": "ai_retry_exhausted"},
+                expected_states=(PostcardPhoto.REVIEW_PENDING,),
             )
-            stats["manual"] += 1
+            stats["manual"] += changed
             continue
         note_review_success(user_key)
         if verdict["matched"] and not verdict["blacklist_hit"]:
-            lifecycle.settle_item_photos(
+            changed = lifecycle.settle_item_photos(
                 item, PostcardPhoto.REVIEW_AI_PASSED, verdict=verdict, purge_files=True,
+                expected_states=(PostcardPhoto.REVIEW_PENDING,),
             )
-            stats["passed"] += 1
+            stats["passed"] += changed
         else:
-            lifecycle.settle_item_photos(
+            changed = lifecycle.settle_item_photos(
                 item, PostcardPhoto.REVIEW_AI_FAILED, verdict=verdict,
+                expected_states=(PostcardPhoto.REVIEW_PENDING,),
             )
-            stats["failed"] += 1
+            stats["failed"] += changed
     if any_call_failure:
         note_review_failure(user_key)
     if stats["manual"]:

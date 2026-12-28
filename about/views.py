@@ -1,3 +1,5 @@
+import logging
+
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -21,6 +23,7 @@ from .serializers import (
 )
 from .services import PanoramaImportError, import_panorama, process_panorama
 
+logger = logging.getLogger(__name__)
 
 class AboutPageView(RetrieveUpdateAPIView):
     """GET /about/ 公开聚合；PUT /about/overview/ 由 ClubOverviewView 处理。
@@ -190,14 +193,15 @@ class PanoramaViewSet(viewsets.ModelViewSet):
             )
         try:
             process_panorama(panorama)
-        except Exception as exc:  # noqa: BLE001 —— 切片失败如实回报，不 500
+        except Exception:
+            logger.exception("全景图重新切片失败 panorama_id=%s", panorama.pk)
             Panorama.objects.filter(pk=panorama.pk).exclude(status=Panorama.STATUS_READY).update(
                 status=Panorama.STATUS_FAILED,
-                error=f"{exc.__class__.__name__}: {exc}"[:2000],
+                error="processing_failed",
                 updated_at=timezone.now(),
             )
             return Response(
-                {"detail": f"切片失败：{exc}", "reason": "processing_failed"},
+                {"detail": "切片失败，请稍后重试。", "reason": "processing_failed"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
         return Response(PanoramaDetailSerializer(panorama, context={"request": request}).data)

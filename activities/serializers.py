@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
 
@@ -49,7 +50,7 @@ class BallotSerializer(serializers.ModelSerializer):
         fields = ["id", "voter", "option_ids", "created_at"]
 
     def get_option_ids(self, obj):
-        return list(obj.selections.values_list("option_id", flat=True))
+        return [selection.option_id for selection in obj.selections.all()]
 
 
 class SubmissionSerializer(serializers.ModelSerializer):
@@ -333,6 +334,7 @@ class ActivityDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializ
             VoteOption.objects.create(activity=activity, text=text, order=i)
         return self.apply_comment_thread_status(activity)
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         # 视图层 gate：标题/正文/时间须 scheduled；调研 schema 可在开放且零作答时改。
         texts = validated_data.pop("option_texts", None)
@@ -386,7 +388,7 @@ class ActivityDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializ
             ballot = obj.ballots.filter(voter__isnull=True, device_id=device_id).first()
         if ballot is None:
             return None
-        return list(ballot.selections.values_list("option_id", flat=True))
+        return [selection.option_id for selection in ballot.selections.all()]
 
     def get_total_ballots(self, obj):
         if not voting_active(obj):

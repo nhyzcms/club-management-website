@@ -57,9 +57,10 @@ from .lifecycle import (
     transition_due_starts,
     transition_overdue,
     transition_overdue_collections,
+    toggle_exhibit_rating,
 )
 from .models import (
-    Activity, Exhibit, ExhibitRating,
+    Activity, Exhibit,
     QuestionnaireResponse, Submission, SurveyUpload,
 )
 from .permissions import (
@@ -151,9 +152,10 @@ class ActivityViewSet(viewsets.ModelViewSet):
         # 到 start_at 的待开始活动自动开放；到 end_at 的众议/展示/调研自动结算；
         # 到 end_at 的征集自动结束收件（→ 复审 / 归档）。
         # 审核轴只门控可见性，不阻断上述状态机。
-        transition_due_starts()
-        transition_overdue()
-        transition_overdue_collections()
+        if not settings.DOMAIN_MAINTENANCE_SCHEDULED or self.request.method not in ("GET", "HEAD", "OPTIONS"):
+            transition_due_starts()
+            transition_overdue()
+            transition_overdue_collections()
         qs = Activity.objects.select_related("creator", "creator__profile")
         if self.action in ("list", "mine"):
             review = Review.objects.filter(target__kind="activity", target__object_id=OuterRef("pk"))
@@ -697,14 +699,7 @@ class ActivityViewSet(viewsets.ModelViewSet):
             exhibit = activity.exhibits.get(pk=request.data.get("exhibit_id"))
         except (Exhibit.DoesNotExist, ValueError, TypeError):
             return Response({"detail": "展品不存在"}, status=status.HTTP_404_NOT_FOUND)
-        existing = ExhibitRating.objects.filter(exhibit=exhibit, user=request.user).first()
-        if existing and existing.choice == choice:
-            existing.delete()  # 再点当前态 → none
-        elif existing:
-            existing.choice = choice
-            existing.save(update_fields=["choice"])
-        else:
-            ExhibitRating.objects.create(exhibit=exhibit, user=request.user, choice=choice)
+        toggle_exhibit_rating(exhibit, request.user, choice)
         activity = self.get_queryset().get(pk=activity.pk)
         return Response(ActivityDetailSerializer(activity, context={"request": request}).data)
 

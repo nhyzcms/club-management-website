@@ -482,8 +482,10 @@ def update_student_profile(
     return student
 
 
+@transaction.atomic
 def refund_submission_quota(student: SongStudent, actor) -> SongStudent:
     """管理端退还 1 次提交次数（含当日次数）。"""
+    student = SongStudent.objects.select_for_update().get(pk=student.pk)
     before = {
         "submit_count": student.submit_count,
         "day_submit_count": student.day_submit_count,

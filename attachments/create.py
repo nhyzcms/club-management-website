@@ -6,8 +6,6 @@ HTTP 与 tus 是增量父级（task / feedback / news）适配器；活动投稿
 import os
 from dataclasses import dataclass
 
-from django.core.files.base import ContentFile
-
 from activities.models import Exhibit, Submission
 from news.models import News
 from reviews.models import Feedback
@@ -107,5 +105,5 @@ def copy_attachment(*, user, parent, source):
         file_size=source.file_size,
     )
     with source.file.open("rb") as content:
-        new_att.file.save(source.file_name, ContentFile(content.read()))
+        new_att.file.save(source.file_name, content)
     return new_att

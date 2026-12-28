@@ -248,6 +248,7 @@ def withdraw_submission(submission: SongSubmission, user) -> SongSubmission:
     已排期的撤回会立刻在该班重抽一首补位；该班没有候选则本次空缺。
     """
     with transaction.atomic():
+        SongSeason.objects.select_for_update(no_key=True).get(pk=submission.season_id)
         submission = (
             SongSubmission.objects.select_for_update(of=("self",))
             .select_related("student__user", "season")

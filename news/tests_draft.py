@@ -9,6 +9,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from reviews.test_helpers import approve_news
+from reviews.visibility import status_of
 from .models import News, NewsDraft
 
 
@@ -35,6 +36,12 @@ class NewsDraftApiTest(TestCase):
 
     def detail_url(self, news):
         return f"/news/news/{news.pk}/"
+
+    def test_edit_unpublished_approved_news_reopens_review(self):
+        approve_news(self.unpublished)
+        self.client.force_authenticate(self.author)
+        self.assertEqual(self.client.post(self.url(self.unpublished), {"content": "<p>修改稿</p>"}, format="json").status_code, 200)
+        self.assertEqual(status_of(self.unpublished), "pending")
 
     # ---- 权限：草稿区读 / 写 / 弃都须 news.manage_news ----
     def test_anon_denied(self):
