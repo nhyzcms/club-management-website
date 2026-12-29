@@ -209,7 +209,7 @@ export interface SongQueueReportRow {
 export interface SongQueueReport {
   week: { iso_year: number; iso_week: number; label: string; start_date: string; end_date: string };
   rows: SongQueueReportRow[];
-  counts: { played: number; invalid: number; withdrawn: number; replaced: number };
+  counts: { played: number; invalid: number; withdrawn: number; replaced: number; rejected: number };
   corrections?: { item_id: number; title: string; at: string }[];
   reported_at: string | null;
 }
@@ -659,6 +659,11 @@ export const songApi = {
     total: number;
     results: SongSubmission[];
   }> => request(withQuery("/admin/pool/", { season: seasonId })),
+  poolReject: (submissionId: number, note: string): Promise<{ submission: SongSubmission }> =>
+    request(`/admin/pool/${submissionId}/reject/`, {
+      method: "POST",
+      body: JSON.stringify({ note }),
+    }),
   week: (seasonId?: number | null): Promise<{
     season: SongSeasonInfo | null;
     week: { iso_year: number; iso_week: number; grade_order: number[] } | null;
@@ -762,6 +767,11 @@ export const songApi = {
     request(withQuery("/admin/queue/enqueue/", { season: seasonId }), { method: "POST" }),
   queueRedraw: (itemId: number): Promise<SongQueueState> =>
     request(`/admin/queue/${itemId}/redraw/`, { method: "POST" }),
+  queueReject: (itemId: number, note: string): Promise<SongQueueState> =>
+    request(`/admin/queue/${itemId}/reject/`, {
+      method: "POST",
+      body: JSON.stringify({ note }),
+    }),
   queueUndoRedraw: (itemId: number): Promise<SongQueueState> =>
     request(`/admin/queue/${itemId}/undo-redraw/`, { method: "POST" }),
   queueExportUrl: (seasonId?: number | null): string =>

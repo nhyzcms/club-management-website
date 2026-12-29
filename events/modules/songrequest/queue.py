@@ -4,7 +4,7 @@
 
 - 队列条目 ``SongQueueItem``：``position`` 严格递增（队尾追加 = max + 1；
   原位补位继承被替换条目的 position）；``status`` ∈ queued / played /
-  invalid / withdrawn / replaced；
+  invalid / withdrawn / replaced / rejected；
 - **水位 K**（``SongSeason.queue_target_size``，默认 8）：队列里 queued 不足 K
   且池里有 approved 歌 → 自动往队尾补水；
 - **年级轮转游标** ``SongSeason.last_queued_grade``：从「上次入列年级」的
@@ -12,8 +12,8 @@
   不动）。**原位补位绝不推进游标**；
 - **选班**：同年级里「有效次数最少」的班（有效次数 = 该班 queued + played
   的条目数，实时算）；并列时随机；
-- **原位补位**：链接失效 / 学生撤回 / 教师重抽 / 学生改班 → 原条目保留
-  （invalid / withdrawn / replaced），同一个 position 新建一条 queued
+- **原位补位**：链接失效 / 学生撤回 / 教师重抽 / 教师审核不通过 / 学生改班 → 原条目保留
+  （invalid / withdrawn / replaced / rejected），同一个 position 新建一条 queued
   （``replaces`` 指向原条目），历史与补位链完整保留；
 - **撤销**：补位歌未播 → 可撤销（补位条目 → replaced、投稿回待播池，原条目
   恢复 queued）；补位歌已播 → 禁止撤销（防止同一位置出现两条已播/待播）；
@@ -447,6 +447,34 @@ def mark_invalid(item_id: int, actor, note: str = "") -> SongQueueItem:
             detail={"submission": submission.pk},
         )
         replacement = _in_place_refill_locked(season, original=item, reason=Reason.INVALID)
+        if replacement is None:
+            _refill_locked(season)
+    return item
+
+
+def reject_queued(item_id: int, actor, note: str) -> SongQueueItem:
+    """教师兜底驳回待播条目：歌曲不再播放，同位置尽量补位，否则退到队尾补水。"""
+    reason = lifecycle.normalize_rejection_note(note)
+    with transaction.atomic():
+        season, item = _lock_season_for_item(item_id)
+        if item.status == SongQueueItem.STATUS_REJECTED:
+            raise lifecycle.SongStateError("这首歌已经审核不通过")
+        if item.status != QUEUED:
+            raise lifecycle.SongStateError("只有待播队列里的歌曲可以审核不通过")
+        now = timezone.now()
+        submission, _student = _locked_submission(item)
+        if submission.status != SongSubmission.STATUS_SCHEDULED:
+            raise lifecycle.SongStateError("歌曲已不在排期中")
+        lifecycle._late_reject_locked(  # noqa: SLF001
+            submission, actor, reason,
+            source="queue", now=now, item_id=item.pk,
+        )
+        item.status = SongQueueItem.STATUS_REJECTED
+        item.decided_by = actor if getattr(actor, "pk", None) else None
+        item.decided_at = now
+        item.note = reason[:300]
+        item.save(update_fields=["status", "decided_by", "decided_at", "note", "updated_at"])
+        replacement = _in_place_refill_locked(season, original=item, reason=Reason.REJECTED)
         if replacement is None:
             _refill_locked(season)
     return item
