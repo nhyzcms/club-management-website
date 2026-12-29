@@ -147,7 +147,7 @@ class PanoramaListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Panorama
         fields = [
-            "id", "title", "description", "order", "is_published", "status",
+            "id", "title", "description", "order", "is_published", "status", "tiling_queued", "tiling_failed",
             "width", "height", "origin", "device_model", "capture_heading",
             "thumb_url", "preview_url", "created_at", "updated_at",
         ]
@@ -178,7 +178,7 @@ class PanoramaDetailSerializer(serializers.ModelSerializer):
         model = Panorama
         fields = [
             "id", "title", "description", "order", "is_published",
-            "status", "error", "origin", "device_model", "metadata",
+            "status", "error", "tiling_queued", "tiling_failed", "origin", "device_model", "metadata",
             "width", "height", "projection", "source_name", "source_bytes",
             "initial_yaw", "initial_pitch", "initial_fov", "capture_heading",
             "tile_levels", "tile_url_template",
@@ -186,7 +186,7 @@ class PanoramaDetailSerializer(serializers.ModelSerializer):
             "created_by", "created_at", "updated_at",
         ]
         read_only_fields = [
-            "status", "error", "origin", "device_model", "metadata",
+            "status", "error", "tiling_queued", "tiling_failed", "origin", "device_model", "metadata",
             "width", "height", "projection", "source_name", "source_bytes",
             "capture_heading", "tile_levels", "tile_url_template",
             "preview_url", "thumb_url", "source_url",

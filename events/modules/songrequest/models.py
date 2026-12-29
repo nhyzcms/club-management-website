@@ -273,6 +273,7 @@ class SongAnnouncement(models.Model):
     original_name = models.CharField("原始文件名", max_length=255)
     extracted_text = models.TextField("提取正文", blank=True, default="")
     extract_note = models.CharField("提取说明", max_length=300, blank=True, default="")
+    extraction_pending = models.BooleanField("等待提取正文", default=False)
     uploaded_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, verbose_name="上传人", null=True, blank=True,
         on_delete=models.SET_NULL, related_name="song_announcements_uploaded",

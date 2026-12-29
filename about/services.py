@@ -6,7 +6,7 @@
 2. **zip 压缩包**——只作传输外壳：抽出包内最合适的那张图落进 media，**压缩包本身
    从不持久化**（解压完即丢弃），并防 zip-slip / zip bomb。
 
-切片同步执行，每个 worker 同时处理一张全景。首次切片失败时标记失败并保留原图；
+网页提交由后台维护任务切片，命令行导入可同步处理。首次切片失败时保留原图；
 重新切片失败时，已经发布的产物继续可用。
 """
 from __future__ import annotations
@@ -24,11 +24,13 @@ from django.core.files import File
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.db import transaction
+from django.db.models import Case, F, Value, When
 from django.utils import timezone
 from PIL import Image, UnidentifiedImageError
 
 from common.native_image import is_native_enabled
 from common.policy import format_byte_cap, get_policy
+from common.transaction_locks import transaction_key_lock
 
 from .dji import (
     PanoramaMetadata,
@@ -217,8 +219,9 @@ def import_panorama(
     is_published: bool = True,
     user=None,
     origin: str | None = None,
+    defer_tiling: bool = False,
 ) -> Panorama:
-    """导入一张全景图：校验 → 落原图 → 切片 → 就绪。
+    """校验并保存原图，按调用方要求同步切片或登记后台任务。
 
     校验失败（非全景图 / 超限 / 坏包）抛 ``PanoramaImportError``，**不留记录**；
     切片失败保留记录并置 ``status=failed``（可重切片），由调用方按需回报。
@@ -226,7 +229,7 @@ def import_panorama(
     with resolved_source(upload) as (name, handle):
         meta, size = _read_and_validate(handle, name)
         yaw, pitch, fov = adapt_initial_view(meta)
-        panorama = Panorama.objects.create(
+        panorama = Panorama(
             title=title[:200],
             description=description[:2000],
             order=order,
@@ -245,11 +248,21 @@ def import_panorama(
             metadata=_metadata_payload(meta),
             created_by=user,
             status=Panorama.STATUS_PROCESSING,
+            tiling_queued_at=timezone.now() if defer_tiling else None,
         )
         handle.seek(0)
         panorama.source.save(os.path.basename(name) or "panorama.jpg", File(handle), save=False)
-        panorama.save(update_fields=["source"])
+        try:
+            panorama.save(force_insert=True)
+        except Exception:
+            try:
+                panorama.source.delete(save=False)
+            except OSError:
+                logger.exception("无法清理未入库的全景原图")
+            raise
 
+    if defer_tiling:
+        return panorama
     try:
         process_panorama(panorama)
     except Exception:
@@ -258,6 +271,42 @@ def import_panorama(
         panorama.error = "processing_failed"
         panorama.save(update_fields=["status", "error", "updated_at"])
     return panorama
+
+
+def queue_panorama(panorama: Panorama) -> Panorama:
+    """Request a reprocess while retaining existing assets until a replacement is ready."""
+    Panorama.objects.filter(pk=panorama.pk, tiling_queued_at__isnull=True).update(
+        tiling_queued_at=timezone.now(),
+        status=Case(
+            When(status=Panorama.STATUS_READY, then=F("status")),
+            default=Value(Panorama.STATUS_PROCESSING),
+        ),
+        error="",
+    )
+    panorama.refresh_from_db()
+    return panorama
+
+
+def process_next_panorama() -> bool:
+    """Build one job from durable storage so a restart can retry interrupted work."""
+    with transaction_key_lock("panorama-tiling"):
+        panorama = Panorama.objects.filter(tiling_queued_at__isnull=False).order_by("tiling_queued_at", "id").first()
+        if panorama is None:
+            return False
+        try:
+            process_panorama(panorama)
+        except Exception:
+            logger.exception("全景图后台切片失败 panorama_id=%s", panorama.pk)
+            Panorama.objects.filter(pk=panorama.pk, tiling_queued_at=panorama.tiling_queued_at).update(
+                tiling_queued_at=None,
+                status=Case(
+                    When(status=Panorama.STATUS_READY, then=F("status")),
+                    default=Value(Panorama.STATUS_FAILED),
+                ),
+                error="processing_failed",
+                updated_at=timezone.now(),
+            )
+        return True
 
 
 def process_panorama(panorama: Panorama) -> Panorama:
@@ -314,6 +363,7 @@ def _replace_panorama_assets(panorama: Panorama) -> Panorama:
         ).update(
             tile_dir=new_assets.tile_dir, tile_levels=levels, preview_name=new_assets.preview_name,
             thumb_name=new_assets.thumb_name, status=Panorama.STATUS_READY, error="",
+            tiling_queued_at=None,
             updated_at=timezone.now(),
         )
         if not updated:

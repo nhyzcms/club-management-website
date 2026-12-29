@@ -17,6 +17,7 @@ from django.db.models import Count, Prefetch, Q
 from django.db.models.functions import Substr
 from django.http import FileResponse, HttpResponse
 from django.utils import timezone
+from django.utils.cache import patch_cache_control
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
@@ -29,6 +30,7 @@ from rest_framework.views import APIView
 
 from accounts.models import is_verified
 from common import ai_openai, ai_search
+from common.http_cache import revalidate_json
 
 from . import ai as ai_mod
 from . import announcements as announcement_mod
@@ -392,6 +394,7 @@ def _announcement_payload(announcement, *, acknowledged: bool = False, preview_o
         "text": text[:ANNOUNCEMENT_PREVIEW_CHARS] if preview_only else text,
         "has_more_text": preview_only and len(text) > ANNOUNCEMENT_PREVIEW_CHARS,
         "extract_note": announcement.extract_note,
+        "extraction_pending": announcement.extraction_pending,
         "uploaded_at": announcement.uploaded_at.isoformat(),
         "file_url": f"/events/song/announcement/file/?season={announcement.season_id}",
         "acknowledged": bool(acknowledged),
@@ -1248,8 +1251,15 @@ class AdminAnnouncementUploadView(APIView):
                 status=http_status.HTTP_400_BAD_REQUEST,
             )
 
-        text, note = announcement_mod.extract_text(file, extension)
+        pending = extension != ".doc"
+        note = announcement_mod.PENDING_NOTE if pending else announcement_mod.LEGACY_DOC_NOTE
         with transaction.atomic():
+            season = SongSeason.objects.select_for_update().filter(pk=season.pk).first()
+            if season is None:
+                return Response({"detail": "学期不存在"}, status=404)
+            blocked = _archived_guard(season)
+            if blocked:
+                return blocked
             old = (
                 SongAnnouncement.objects.select_for_update()
                 .filter(season=season)
@@ -1261,8 +1271,8 @@ class AdminAnnouncementUploadView(APIView):
                 season=season,
                 file=file,
                 original_name=str(file.name)[:255],
-                extracted_text=text,
                 extract_note=note,
+                extraction_pending=pending,
                 uploaded_by=request.user,
             )
         lifecycle.audit(
@@ -1310,7 +1320,16 @@ class AnnouncementTextView(APIView):
             return Response({"detail": "公告不存在"}, status=404)
         if announcement.season.status != SongSeason.STATUS_ACTIVE and not CanManageSong().has_permission(request, self):
             return Response({"detail": "没有权限查看该学期公告"}, status=403)
-        return Response({"text": announcement.extracted_text})
+        payload = {
+            "text": announcement.extracted_text,
+            "extract_note": announcement.extract_note,
+            "extraction_pending": announcement.extraction_pending,
+        }
+        response = Response(payload)
+        if announcement.extraction_pending:
+            patch_cache_control(response, private=True, no_store=True)
+            return response
+        return revalidate_json(request, response)
 
 
 class AnnouncementFileView(APIView):
