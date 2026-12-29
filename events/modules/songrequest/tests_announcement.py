@@ -133,6 +133,18 @@ class AnnouncementStudentGateTests(AnnouncementFixture):
         self.student_client = APIClient()
         self.student_client.force_authenticate(user=self.student_user)
 
+    def test_portal_uses_preview_and_text_endpoint_applies_season_visibility(self):
+        announcement = SongAnnouncement.objects.get(season=self.season)
+        text = "公告正文" * 1500
+        SongAnnouncement.objects.filter(pk=announcement.pk).update(extracted_text=text)
+        portal = self.student_client.get("/events/song/portal/").data["announcement"]
+        self.assertEqual(portal["text"], text[:1000])
+        self.assertTrue(portal["has_more_text"])
+        url = f"/events/song/announcement/{announcement.pk}/text/"
+        self.assertEqual(self.student_client.get(url).data["text"], text)
+        SongSeason.objects.filter(pk=self.season.pk).update(status=SongSeason.STATUS_ARCHIVED)
+        self.assertEqual(self.student_client.get(url).status_code, 403)
+
     def test_portal_returns_announcement_until_acknowledged(self):
         resp = self.student_client.get("/events/song/portal/")
         self.assertEqual(resp.status_code, 200)

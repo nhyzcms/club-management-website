@@ -731,6 +731,15 @@ function SongAnnouncementGate({
   onAck: () => void;
 }) {
   const [remaining, setRemaining] = useState(10);
+  const [fullText, setFullText] = useState<{ id: number; text: string }>();
+  useEffect(() => {
+    if (!announcement.has_more_text) return;
+    const controller = new AbortController();
+    songApi.announcementText(announcement.id, controller.signal).then(({ text }) => {
+      if (!controller.signal.aborted) setFullText({ id: announcement.id, text });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [announcement.id, announcement.has_more_text]);
   useEffect(() => {
     const startedAt = Date.now();
     const tick = () => {
@@ -752,7 +761,7 @@ function SongAnnouncementGate({
         </p>
       </div>
       {announcement.text ? (
-        <div className="song-announcement-text">{announcement.text}</div>
+        <div className="song-announcement-text">{fullText?.id === announcement.id ? fullText.text : announcement.text}</div>
       ) : (
         <p className="song-alert song-alert-warn">
           {announcement.extract_note || "公告正文未能提取，请打开原文件阅读。"}

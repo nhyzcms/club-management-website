@@ -14,6 +14,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Prefetch, Q
+from django.db.models.functions import Substr
 from django.http import FileResponse, HttpResponse
 from django.utils import timezone
 from openpyxl import Workbook
@@ -373,13 +374,23 @@ def _season_payload(season) -> dict | None:
     }
 
 
-def _announcement_payload(announcement, *, acknowledged: bool = False) -> dict | None:
+ANNOUNCEMENT_PREVIEW_CHARS = 1000
+
+
+def _announcement_payload(announcement, *, acknowledged: bool = False, preview_only: bool = False) -> dict | None:
     if announcement is None:
         return None
+    if acknowledged:
+        text = ""
+    elif preview_only:
+        text = announcement.text_preview
+    else:
+        text = announcement.extracted_text
     return {
         "id": announcement.pk,
         "file_name": announcement.original_name,
-        "text": "" if acknowledged else announcement.extracted_text,
+        "text": text[:ANNOUNCEMENT_PREVIEW_CHARS] if preview_only else text,
+        "has_more_text": preview_only and len(text) > ANNOUNCEMENT_PREVIEW_CHARS,
         "extract_note": announcement.extract_note,
         "uploaded_at": announcement.uploaded_at.isoformat(),
         "file_url": f"/events/song/announcement/file/?season={announcement.season_id}",
@@ -593,7 +604,9 @@ class PortalView(APIView):
         )
         cfg = SongAIConfig.load()
         announcement = (
-            SongAnnouncement.objects.filter(season=season).first()
+            SongAnnouncement.objects.filter(season=season).defer("extracted_text").annotate(
+                text_preview=Substr("extracted_text", 1, ANNOUNCEMENT_PREVIEW_CHARS + 1),
+            ).first()
             if season is not None else None
         )
         acknowledged = bool(
@@ -613,7 +626,7 @@ class PortalView(APIView):
             "season": _season_payload(season),
             "suspended": suspended,
             "suspend_reason": (season.suspend_reason or "") if suspended else "",
-            "announcement": _announcement_payload(announcement, acknowledged=acknowledged),
+            "announcement": _announcement_payload(announcement, acknowledged=acknowledged, preview_only=True),
             "grades": [] if suspended else _grades_payload(season),
             "rule": None if suspended else _rule_payload(season),
             "me": None,
@@ -1284,6 +1297,20 @@ class AnnouncementAckView(APIView):
             announcement=announcement, user=request.user,
         )
         return Response({"acknowledged": True})
+
+
+class AnnouncementTextView(APIView):
+    """公告正文按需加载，权限与原文件一致。"""
+
+    permission_classes = [AllowAny]
+
+    def get(self, request, pk):
+        announcement = SongAnnouncement.objects.select_related("season").filter(pk=pk).first()
+        if announcement is None:
+            return Response({"detail": "公告不存在"}, status=404)
+        if announcement.season.status != SongSeason.STATUS_ACTIVE and not CanManageSong().has_permission(request, self):
+            return Response({"detail": "没有权限查看该学期公告"}, status=403)
+        return Response({"text": announcement.extracted_text})
 
 
 class AnnouncementFileView(APIView):
