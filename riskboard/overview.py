@@ -286,15 +286,57 @@ def collect_intel(query: str = "", ip_type: str = "", sort: str = "recent", limi
     }
 
 
+def _snapshot_rollup(start_dt):
+    from collections import Counter
+
+    from django.db.models import Count, Max, Min
+    from django.db.models.functions import TruncDate
+
+    from accounts import risk_score
+    from .models import ScoreSnapshot
+
+    in_range = ScoreSnapshot.objects.filter(bucket_start__gte=start_dt)
+
+    # 每日活跃 IP（按本地日期去重）与首次被打分 IP
+    active_by_day = dict(
+        in_range.order_by().annotate(day=TruncDate("bucket_start"))
+        .values("day").annotate(total=Count("prefix", distinct=True)).values_list("day", "total")
+    )
+    prefix_stats = ScoreSnapshot.objects.order_by().values("prefix").annotate(
+        first_bucket=Min("bucket_start"), max_score=Max("score"),
+    ).values_list("prefix", "first_bucket", "max_score")
+    new_by_day = Counter()
+    band_counts = Counter()
+    total_prefixes = 0
+    top_score, top_prefix = 0, ""
+    for prefix, first_bucket, score in prefix_stats.iterator(chunk_size=2000):
+        new_by_day[timezone.localtime(first_bucket).date()] += 1
+        score = int(score or 0)
+        band_counts[risk_score.band_of(score)] += 1
+        total_prefixes += 1
+        if (score, prefix) > (top_score, top_prefix):
+            top_score, top_prefix = score, prefix
+
+    # 信号命中（按 前缀×小时桶 的快照计数）
+    signal_counter: Counter = Counter()
+    for sigs in in_range.values_list("signals", flat=True).iterator():
+        if isinstance(sigs, list):
+            for sig in sigs:
+                signal_counter[str(sig)] += 1
+    top_signals = sorted(signal_counter.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+
+    return active_by_day, new_by_day, band_counts, total_prefixes, top_score, top_prefix, top_signals
+
+
 def collect_stats(
     days=7, query: str = "", band: str = "", sort: str = "recent", page=1, page_size: int = 100,
 ) -> dict:
     """后台「风控统计」页：策略指标 / 多种图表数据 / 所有历史被打分 IP 查询。"""
-    from collections import Counter, defaultdict
+    from collections import defaultdict
     from datetime import datetime, time as dt_time, timedelta
 
-    from django.db.models import Count, Max, Min, OuterRef, Q, Subquery
-    from django.db.models.functions import TruncDate
+    from django.db.models import Count, F, Max, Min, OuterRef, Q, Subquery, Window
+    from django.db.models.functions import RowNumber
 
     from accounts import risk_score
     from accounts.models import RiskBan
@@ -321,36 +363,16 @@ def collect_stats(
     start_day = day_list[0]
     start_dt = timezone.make_aware(datetime.combine(start_day, dt_time.min))
 
-    in_range = ScoreSnapshot.objects.filter(bucket_start__gte=start_dt)
-
-    # 每日活跃 IP（按本地日期去重）与首次被打分 IP
-    active_by_day = dict(
-        in_range.order_by().annotate(day=TruncDate("bucket_start"))
-        .values("day").annotate(total=Count("prefix", distinct=True)).values_list("day", "total")
-    )
-    prefix_stats = ScoreSnapshot.objects.order_by().values("prefix").annotate(
-        first_bucket=Min("bucket_start"), max_score=Max("score"),
-    ).values_list("prefix", "first_bucket", "max_score")
-    new_by_day = Counter()
-    band_counts = Counter()
-    total_prefixes = 0
-    top_score, top_prefix = 0, ""
-    for prefix, first_bucket, score in prefix_stats.iterator(chunk_size=2000):
-        new_by_day[timezone.localtime(first_bucket).date()] += 1
-        score = int(score or 0)
-        band_counts[risk_score.band_of(score)] += 1
-        total_prefixes += 1
-        if (score, prefix) > (top_score, top_prefix):
-            top_score, top_prefix = score, prefix
+    # 图表和历史汇总与列表分页/搜索无关，多个管理请求共享一次计算。
+    last_snapshot_at = ScoreSnapshot.objects.order_by("-updated_at").values_list("updated_at", flat=True).first()
+    rollup_key = f"riskboard:rollup:v1:{days}:{start_dt.isoformat()}"
+    rollup = _safe(lambda: cache.get(rollup_key)) if last_snapshot_at else None
+    if rollup is None:
+        rollup = _snapshot_rollup(start_dt)
+        if last_snapshot_at:
+            _safe(lambda: cache.set(rollup_key, rollup, timeout=60))
+    active_by_day, new_by_day, band_counts, total_prefixes, top_score, top_prefix, top_signals = rollup
     high_risk = sum(band_counts.get(b, 0) for b in ("challenge", "throttle", "ban"))
-
-    # 信号命中（按 前缀×小时桶 的快照计数）
-    signal_counter: Counter = Counter()
-    for sigs in in_range.values_list("signals", flat=True).iterator():
-        if isinstance(sigs, list):
-            for sig in sigs:
-                signal_counter[str(sig)] += 1
-    top_signals = sorted(signal_counter.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
 
     # 近 7 天处置操作（来自 rk:stat 日计数，缓存保留约 8 天）
     ops_days = [today - timedelta(days=offset) for offset in range(6, -1, -1)]
@@ -473,12 +495,14 @@ def collect_stats(
             intel_by_ip[obj.ip] = obj
         for snap in (
             ScoreSnapshot.objects.filter(prefix__in=prefixes)
+            .annotate(history_rank=Window(
+                expression=RowNumber(), partition_by=[F("prefix")], order_by=F("bucket_start").desc(),
+            ))
+            .filter(history_rank__lte=8)
             .order_by("prefix", "-bucket_start")
             .values("prefix", "bucket_start", "score", "band", "signals")
         ):
-            bucket_list = history_map[snap["prefix"]]
-            if len(bucket_list) < 8:
-                bucket_list.append(snap)
+            history_map[snap["prefix"]].append(snap)
 
     for row in rows:
         max_score_value = int(row.get("max_score") or 0)
@@ -496,10 +520,6 @@ def collect_stats(
         except Exception:  # pragma: no cover
             row["intel"] = None
         row["recent"] = history_map.get(row["prefix"], [])
-
-    last_snapshot_at = (
-        ScoreSnapshot.objects.order_by("-updated_at").values_list("updated_at", flat=True).first()
-    )
 
     return {
         "days": days,
