@@ -552,7 +552,7 @@ class SongQueueItem(models.Model):
     取代旧「每周每级一个名额（SongDraw / SongWeek）」的周排期模型：
     - ``position`` 队列序号：队尾追加取 ``max(position) + 1``；原位补位的新条目
       继承被替换条目的 ``position``（旧条目状态变为 invalid / withdrawn /
-      replaced 保留为历史，``replaces`` 指向它，补位链完整可查）；
+      replaced / rejected 保留为历史，``replaces`` 指向它，补位链完整可查）；
     - 同一学期同一 ``position`` 至多只能有一条 ``queued``（部分唯一约束兜底）；
     - 班级「有效次数」= 该班 ``status ∈ {queued, played}`` 的条目数（实时算，
       不再有轮次 / 游标 / 待补播这些状态字段）。
@@ -563,12 +563,14 @@ class SongQueueItem(models.Model):
     STATUS_INVALID = "invalid"
     STATUS_WITHDRAWN = "withdrawn"
     STATUS_REPLACED = "replaced"
+    STATUS_REJECTED = "rejected"
     STATUS_CHOICES = [
         (STATUS_QUEUED, "待播"),
         (STATUS_PLAYED, "已播放"),
         (STATUS_INVALID, "链接失效"),
         (STATUS_WITHDRAWN, "学生撤回"),
         (STATUS_REPLACED, "已替换"),
+        (STATUS_REJECTED, "审核不通过"),
     ]
     #: 计入班级「有效次数」的状态。
     EFFECTIVE_STATUSES = (STATUS_QUEUED, STATUS_PLAYED)
@@ -600,6 +602,7 @@ class SongQueueItem(models.Model):
         REDRAW = "redraw", "教师重抽"
         INVALID = "invalid", "链接失效"
         WITHDRAWN = "withdrawn", "学生撤回"
+        REJECTED = "rejected", "审核不通过"
         CLASS_CHANGED = "class_changed", "学生改班"
         STRUCTURE_CHANGED = "structure_changed", "年级或班级停用"
 
