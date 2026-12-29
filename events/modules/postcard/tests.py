@@ -1158,6 +1158,18 @@ class AIConfigAdminTest(TestCase):
         cfg = PostcardAIConfig.load()
         self.assertEqual(cfg.api_key, "sk-first")
 
+    def test_invalid_provider_urls_return_fixed_field_errors(self):
+        for field in ("base_url", "search_base_url"):
+            for value in ("https://[invalid", "https://127.0.0.1/v1"):
+                with self.subTest(field=field, value=value):
+                    resp = self.client.put(
+                        "/events/postcard/admin/ai/config/", {field: value}, format="json",
+                    )
+                    self.assertEqual(resp.status_code, 400)
+                    self.assertEqual(resp.json(), {
+                        field: ["请输入有效的 HTTP(S) 服务地址，且地址不能指向本机或内网。"],
+                    })
+
     def test_default_blacklist_preset(self):
         self.client.put("/events/postcard/admin/ai/config/", {
             "base_url": "https://a.example/v1", "model": "m",

@@ -37,7 +37,8 @@ _SAFARI_RE = re.compile(r"Version/([\d.]+).*Safari/")
 
 _WINDOWS_RE = re.compile(r"Windows NT ([\d.]+)")
 _ANDROID_RE = re.compile(r"Android ([\d.]+)")
-_IOS_RE = re.compile(r"(?:iPhone|iPad|iPod)[^)]*OS ([\d_]+)")
+_IOS_DEVICE_RE = re.compile(r"iPhone|iPad|iPod")
+_IOS_VERSION_RE = re.compile(r"OS ([\d_]+)")
 _MAC_RE = re.compile(r"Mac OS X ([\d_]+)")
 
 # Android UA 的机型段：``Android 14; SM-S918B Build/…`` 或 ``Android 13; 22081212C)``
@@ -78,12 +79,27 @@ def _browser(ua: str) -> str:
     return "浏览器"
 
 
+def _ios_major_version(ua: str) -> str | None:
+    # Look for the device and version separately so repeated device names cannot
+    # make the parser rescan the same suffix. Keep the last OS token in the segment.
+    for segment in ua.split(")"):
+        device = _IOS_DEVICE_RE.search(segment)
+        if device is None:
+            continue
+        version = None
+        for match in _IOS_VERSION_RE.finditer(segment, device.end()):
+            version = match.group(1).split("_", 1)[0]
+        if version is not None:
+            return version
+    return None
+
+
 def _platform(ua: str, sec_ch_platform: str = "") -> tuple[str, str]:
     """返回 (平台名, 版本号)。版本号只保留主版本，够展示用。"""
     if m := _ANDROID_RE.search(ua):
         return "Android", m.group(1).split(".")[0]
-    if m := _IOS_RE.search(ua):
-        return "iOS", m.group(1).replace("_", ".").split(".")[0]
+    if (ios_version := _ios_major_version(ua)) is not None:
+        return "iOS", ios_version
     if _WINDOWS_RE.search(ua):
         # Windows NT 10.0 既可能是 Win10 也可能是 Win11，UA 区分不了 → 不写版本。
         return "Windows", ""

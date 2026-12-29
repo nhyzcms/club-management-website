@@ -180,6 +180,10 @@ class AIConfigInput(serializers.Serializer):
     """AI 审核配置写入（全局单例）。``api_key`` 留空 = 保持原值（写后不可读，
     前端拿不到明文，只能整体换新）。"""
 
+    default_error_messages = {
+        "invalid_base_url": "请输入有效的 HTTP(S) 服务地址，且地址不能指向本机或内网。",
+    }
+
     base_url = serializers.CharField(required=False, allow_blank=True, max_length=256, trim_whitespace=True)
     api_key = serializers.CharField(required=False, allow_blank=True, max_length=512, trim_whitespace=True)
     model = serializers.CharField(required=False, allow_blank=True, max_length=128, trim_whitespace=True)
@@ -217,8 +221,8 @@ class AIConfigInput(serializers.Serializer):
     def validate_base_url(self, value):
         try:
             return ai_openai.validate_base_url(value or "").rstrip("/")
-        except ValueError as exc:
-            raise serializers.ValidationError(str(exc)) from exc
+        except ValueError:
+            self.fail("invalid_base_url")
 
     def validate_extra_headers(self, value):
         for key, val in (value or {}).items():
@@ -237,8 +241,8 @@ class AIConfigInput(serializers.Serializer):
     def validate_search_base_url(self, value):
         try:
             return ai_openai.validate_base_url(value or "")
-        except ValueError as exc:
-            raise serializers.ValidationError(str(exc)) from exc
+        except ValueError:
+            self.fail("invalid_base_url")
 
 
 class ReviewDecisionInput(serializers.Serializer):

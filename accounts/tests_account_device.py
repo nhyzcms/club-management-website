@@ -73,6 +73,15 @@ class ParseDeviceTests(TestCase):
         self.assertEqual(info["model"], "iPhone")
         self.assertEqual(info["brand"], "Apple")
 
+    def test_ipad_uses_the_version_in_its_own_segment(self):
+        info = parse_device("Mozilla/5.0 (iPad; CPU OS 16_4 like Mac OS X) (OS 20_1)")
+        self.assertEqual(info["model"], "iPad")
+        self.assertEqual(info["label"], "浏览器 · iOS 16 · iPad")
+
+    def test_device_markers_without_an_ios_version_use_the_platform_hint(self):
+        info = parse_device("iPad; " * 150 + ") (OS 20_1)", sec_ch_platform='"macOS"')
+        self.assertEqual(info["platform"], "macOS")
+
     def test_wechat_android_model(self):
         info = parse_device(self.WECHAT_ANDROID)
         self.assertEqual(info["browser"], "微信")
