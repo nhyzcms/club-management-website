@@ -75,6 +75,7 @@ def build_report(season, iso_year: int, iso_week: int) -> dict:
         "invalid": decided.filter(status=SongQueueItem.STATUS_INVALID).count(),
         "withdrawn": decided.filter(status=SongQueueItem.STATUS_WITHDRAWN).count(),
         "replaced": decided.filter(status=SongQueueItem.STATUS_REPLACED).count(),
+        "rejected": decided.filter(status=SongQueueItem.STATUS_REJECTED).count(),
     }
     return {
         "week": {

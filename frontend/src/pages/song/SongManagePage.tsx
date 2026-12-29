@@ -16,6 +16,9 @@ import {
   type SongSubmission,
 } from "../../api/song";
 import ConfirmModal from "../../components/ConfirmModal";
+import SongAdminRejectDialog, {
+  type SongAdminRejectTarget,
+} from "../../components/song/SongAdminRejectDialog";
 import AITab from "../../components/song/admin/AITab";
 import SubmissionsTab from "../../components/song/admin/SubmissionsTab";
 import StudentsTab from "../../components/song/admin/StudentsTab";
@@ -332,6 +335,7 @@ export default function SongManagePage() {
   const [activating, setActivating] = useState(false);
   const [rule, setRule] = useState({ ...EMPTY_RULE });
   const [rejectNotes, setRejectNotes] = useState<Record<number, string>>({});
+  const [adminRejectTarget, setAdminRejectTarget] = useState<SongAdminRejectTarget | null>(null);
 
   const showError = useCallback((message: string) => {
     setError(message);
@@ -803,6 +807,29 @@ export default function SongManagePage() {
       setRecentDecisions((prev) => prev.filter((item) => item.id !== id));
       setNotice("已撤销审核，投稿回到待人工审核。");
       await loadTab("review", seasonId);
+    } catch (err) {
+      setError(errMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function confirmAdminReject(reason: string) {
+    const target = adminRejectTarget;
+    if (!target) return;
+    setLoading(true);
+    setError("");
+    setNotice("");
+    try {
+      if (target.source === "queue") {
+        setQueueState(await songApi.queueReject(target.id, reason));
+        setNotice(`已将《${target.title}》移出待播队列并标记为审核不通过。`);
+      } else {
+        await songApi.poolReject(target.id, reason);
+        setPool((prev) => prev.filter((item) => item.id !== target.id));
+        setNotice(`已将《${target.title}》标记为审核不通过。`);
+      }
+      setAdminRejectTarget(null);
     } catch (err) {
       setError(errMessage(err));
     } finally {
@@ -1356,7 +1383,7 @@ export default function SongManagePage() {
               {pool.length === 0 && <p className="muted">还没有通过审核的歌曲。</p>}
               <div className="song-table-wrap">
                 <table className="table">
-                  <thead><tr><th>年级</th><th>班级</th><th>学生</th><th>歌名</th><th>演唱者</th><th>链接</th></tr></thead>
+                  <thead><tr><th>年级</th><th>班级</th><th>学生</th><th>歌名</th><th>演唱者</th><th>链接</th><th>操作</th></tr></thead>
                   <tbody>
                     {pool.map((sub) => (
                       <tr key={sub.id}>
@@ -1366,6 +1393,16 @@ export default function SongManagePage() {
                         <td>{sub.title}</td>
                         <td>{sub.artist}</td>
                         <td><a href={sub.url} target="_blank" rel="noopener noreferrer">打开</a></td>
+                        <td>
+                          {writable ? (
+                            <button className="btn btn-danger btn-sm" type="button" disabled={loading}
+                              onClick={() => setAdminRejectTarget({
+                                source: "pool", id: sub.id, title: sub.title, artist: sub.artist,
+                              })}>
+                              审核不通过
+                            </button>
+                          ) : <span className="muted">—</span>}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -1434,8 +1471,19 @@ export default function SongManagePage() {
                         <span className="muted"> · {row.status_label}</span>
                       </div>
                       {canManage && writable && (
-                        <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
-                          onClick={() => void redrawQueueItem(row.id)}>重抽</button>
+                        <>
+                          <button className="btn btn-danger btn-sm" type="button" disabled={loading}
+                            onClick={() => setAdminRejectTarget({
+                              source: "queue",
+                              id: row.id,
+                              title: row.song?.title || "未知歌曲",
+                              artist: row.song?.artist || "未知演唱者",
+                            })}>
+                            审核不通过
+                          </button>
+                          <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
+                            onClick={() => void redrawQueueItem(row.id)}>重抽</button>
+                        </>
                       )}
                       {canManage && writable && row.can_undo_redraw && (
                         <button className="btn btn-ghost btn-sm" type="button" disabled={loading}
@@ -1519,6 +1567,7 @@ export default function SongManagePage() {
                     {report.counts.invalid > 0 && ` · 失效 ${report.counts.invalid}`}
                     {report.counts.withdrawn > 0 && ` · 撤回 ${report.counts.withdrawn}`}
                     {report.counts.replaced > 0 && ` · 替换 ${report.counts.replaced}`}
+                    {report.counts.rejected > 0 && ` · 审核不通过 ${report.counts.rejected}`}
                     {report.reported_at ? " · 通知已发送" : " · 通知待发送"}
                   </p>
                   {report.corrections?.map((entry) => (
@@ -1603,6 +1652,15 @@ export default function SongManagePage() {
 
   const modals = (
     <>
+      {adminRejectTarget && (
+        <SongAdminRejectDialog
+          key={`${adminRejectTarget.source}-${adminRejectTarget.id}`}
+          target={adminRejectTarget}
+          busy={loading}
+          onCancel={() => { if (!loading) setAdminRejectTarget(null); }}
+          onConfirm={confirmAdminReject}
+        />
+      )}
 
       {activateOpen && canManage && (
         <ConfirmModal

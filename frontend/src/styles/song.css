@@ -649,6 +649,20 @@
   margin-top: 16px;
   flex-wrap: wrap;
 }
+.song-admin-reject-dialog h3 { margin-top: 0; }
+.song-admin-reject-dialog > .muted { margin: 0 0 12px; }
+.song-admin-reject-hint { color: var(--muted); line-height: 1.7; margin: 0 0 16px; }
+.song-admin-reject-dialog label { display: block; font-weight: 600; margin-bottom: 6px; }
+.song-admin-reject-note { width: 100%; min-height: 96px; resize: vertical; box-sizing: border-box; }
+.song-admin-reject-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 6px;
+  font-size: 13px;
+}
+.song-admin-reject-error { color: var(--danger, #c0392b); }
 
 .song-copy-structure {
   display: flex;
