@@ -44,6 +44,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from common import ai_agent, ai_openai, ai_search
+from common.ai_egress import open_provider_request
 from common.ai_queue import BoundedWorkerPool
 from common.ai_trace import save_trace
 
@@ -332,11 +333,10 @@ def _post_chat(cfg: PostcardAIConfig, messages: list, max_tokens: int | None = N
         url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=cfg.timeout_seconds or 20) as resp:
-            raw = resp.read(MODELS_MAX_BYTES + 1)
-            if len(raw) > MODELS_MAX_BYTES:
-                raise AIReviewError("模型响应过大", retryable=False)
-            body = json.loads(raw.decode("utf-8", "replace"))
+        with open_provider_request(request, timeout=cfg.timeout_seconds or 20) as resp:
+            body = ai_openai.read_chat_response(resp)
+    except ai_openai.AIClientError as exc:
+        raise AIReviewError(ai_openai.CHAT_TOO_LARGE, retryable=False) from exc
     except urllib.error.HTTPError as exc:
         raise AIReviewError(_http_error_text(exc.code), retryable=exc.code == 429 or exc.code >= 500) from exc
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
@@ -368,7 +368,7 @@ def list_models(cfg: PostcardAIConfig) -> list[str]:
     timeout = max(5, min(int(cfg.timeout_seconds or 20), 20))
     request = urllib.request.Request(base + "/models", headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
+        with open_provider_request(request, timeout=timeout) as resp:
             raw = resp.read(MODELS_MAX_BYTES + 1)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
@@ -707,6 +707,8 @@ def _http_error_text(code: int) -> str:
         return "接口不存在：请检查 Base URL 是否包含 /v1（如 https://api.example.com/v1）"
     if code == 429:
         return "被上游限流：请稍后重试或检查额度"
+    if 300 <= code < 400:
+        return "AI 服务返回跳转，请填写最终服务地址"
     if 500 <= code < 600:
         return f"上游服务错误（HTTP {code}），请稍后重试"
     return f"请求被拒绝（HTTP {code}）"
@@ -735,8 +737,8 @@ def test_connection(cfg: PostcardAIConfig) -> dict:
     )
     started = time.monotonic()
     try:
-        with urllib.request.urlopen(req, timeout=min(cfg.timeout_seconds or 20, 20)) as resp:
-            body = json.loads(resp.read().decode("utf-8", "replace"))
+        with open_provider_request(req, timeout=min(cfg.timeout_seconds or 20, 20)) as resp:
+            body = ai_openai.read_chat_response(resp)
         text = body["choices"][0]["message"]["content"]
         latency = int((time.monotonic() - started) * 1000)
         return {
@@ -745,6 +747,8 @@ def test_connection(cfg: PostcardAIConfig) -> dict:
             "model": cfg.model,
             "reply": str(text or "").strip()[:120],
         }
+    except ai_openai.AIClientError:
+        return {"ok": False, "error": ai_openai.CHAT_TOO_LARGE}
     except urllib.error.HTTPError as exc:
         return {"ok": False, "error": _http_error_text(exc.code)}
     except (urllib.error.URLError, TimeoutError, OSError):

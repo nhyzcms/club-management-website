@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import threading
 import time
 import urllib.error
@@ -15,7 +16,7 @@ from unittest import mock
 from asgiref.sync import async_to_sync
 from django.test import SimpleTestCase, TestCase
 
-from common import ai_agent, ai_queue, ai_search, ai_web
+from common import ai_agent, ai_egress, ai_openai, ai_queue, ai_search, ai_web
 
 
 class _FakeResp:
@@ -295,6 +296,60 @@ def _tool_call(name: str, args: dict, call_id: str = "call_1") -> dict:
     }
 
 
+class AIProviderEgressTests(SimpleTestCase):
+    def test_dns_must_only_return_public_addresses(self):
+        addresses = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443)),
+        ]
+        with mock.patch.object(socket, "getaddrinfo", return_value=addresses), \
+                mock.patch.object(socket, "create_connection") as connect:
+            req = urllib.request.Request("https://provider.example/v1")
+            with self.assertRaises(urllib.error.URLError):
+                ai_egress.open_provider_request(req, timeout=1)
+            connect.assert_not_called()
+
+    def test_provider_redirect_is_returned_without_following_it(self):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", "https://other.example/v1")
+                self.end_headers()
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                req = urllib.request.Request(f"http://provider.example:{server.server_port}/v1")
+                with mock.patch.object(ai_egress, "public_addresses", return_value=("127.0.0.1",)) as resolve:
+                    with self.assertRaises(urllib.error.HTTPError) as error:
+                        ai_egress.open_provider_request(req, timeout=1)
+                    resolve.assert_called_once_with("provider.example", server.server_port)
+                self.assertEqual(error.exception.code, 302)
+                error.exception.close()
+            finally:
+                server.shutdown()
+
+    def test_agent_connection_uses_resolved_ip_with_original_tls_identity(self):
+        import httpx
+
+        req = httpx.Request("POST", "https://provider.example:8443/v1")
+        with mock.patch.object(ai_egress, "public_addresses", return_value=("2606:4700:4700::1111",)) as resolve:
+            ai_egress.pin_provider_request(req)
+        resolve.assert_called_once_with("provider.example", 8443)
+        self.assertEqual(req.url.host, "2606:4700:4700::1111")
+        self.assertEqual(req.headers["Host"], "provider.example:8443")
+        self.assertEqual(req.extensions["sni_hostname"], "provider.example")
+
+    def test_provider_response_size_is_bounded(self):
+        with self.assertRaises(ai_openai.AIClientError) as error:
+            ai_openai.read_chat_response(_FakeResp(b"x" * (ai_openai.CHAT_MAX_BYTES + 1)))
+        self.assertFalse(error.exception.retryable)
+
+
 class _MockLLMServer:
     """按脚本回复的 OpenAI 兼容 /chat/completions 假服务（记录每次请求）。"""
 
@@ -338,7 +393,7 @@ class _MockLLMServer:
 
     def cfg(self, **overrides):
         values = dict(
-            base_url=f"http://127.0.0.1:{self.port}/v1",
+            base_url=f"http://provider.example:{self.port}/v1",
             api_key="test-key", model="mock-model", timeout_seconds=10,
             temperature=0, prompt_prefix="", extra_headers={"x-test-header": "1"},
             search_provider="", search_api_key="", search_base_url="",
@@ -349,6 +404,9 @@ class _MockLLMServer:
 
 
 class AIAgentRuntimeTests(SimpleTestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.object(ai_egress, "public_addresses", return_value=("127.0.0.1",)))
+
     def test_deadline_cancels_in_flight_agent(self):
         agent = mock.Mock()
         pending = threading.Event()
@@ -430,7 +488,7 @@ class AIAgentRuntimeTests(SimpleTestCase):
                     {"type": "text", "text": "看图"},
                     {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
                 ],
-                tools=[], verdict_schema=DemoVerdict,
+                tools=[], verdict_schema=DemoVerdict, deadline=time.monotonic() + 15,
             )
         finally:
             llm.close()
@@ -478,7 +536,7 @@ class AIAgentRuntimeTests(SimpleTestCase):
                 x: str
 
             cfg = SimpleNamespace(
-                base_url=f"http://127.0.0.1:{server.server_address[1]}/v1",
+                base_url=f"http://provider.example:{server.server_address[1]}/v1",
                 api_key="sk-secret", model="m", timeout_seconds=5, temperature=0,
                 prompt_prefix="", extra_headers={},
             )

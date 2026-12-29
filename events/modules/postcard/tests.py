@@ -1917,7 +1917,7 @@ class AITestEndpointTest(TestCase):
     def test_success(self):
         body = json.dumps({"choices": [{"message": {"content": "正常"}}]}).encode()
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             return_value=self._Resp(body),
         ):
             resp = self.client.post("/events/postcard/admin/ai/test/")
@@ -1937,7 +1937,7 @@ class AITestEndpointTest(TestCase):
         err = urllib.error.HTTPError(
             "https://ai.example.com/v1/chat/completions", 401, "Unauthorized", {}, None,
         )
-        with mock.patch("events.modules.postcard.ai.urllib.request.urlopen", side_effect=err):
+        with mock.patch("events.modules.postcard.ai.open_provider_request", side_effect=err):
             resp = self.client.post("/events/postcard/admin/ai/test/")
         data = resp.json()
         self.assertFalse(data["ok"])
@@ -2052,7 +2052,7 @@ class AISampleExplainTest(TestCase):
     def test_success_returns_understanding(self):
         body = json.dumps({"choices": [{"message": {"content": "要求：姓名正楷写在左上角。"}}]}).encode()
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             return_value=self._Resp(body),
         ):
             resp = self.client.post(self.url)
@@ -2065,7 +2065,7 @@ class AISampleExplainTest(TestCase):
 
     def test_network_error_is_friendly_and_hides_key(self):
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             side_effect=TimeoutError("boom"),
         ):
             resp = self.client.post(self.url)
@@ -2084,7 +2084,7 @@ class AISampleExplainTest(TestCase):
         PostcardAIConfig.objects.update(enabled=False, base_url="", model="")
         body = json.dumps({"choices": [{"message": {"content": "姓名正楷写在左上角"}}]}).encode()
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             return_value=self._Resp(body),
         ) as urlopen:
             resp = self.client.post(self.url, {
@@ -2462,7 +2462,7 @@ class SchoolsImportTest(TestCase):
             {"schools": [{"region": "浦东新区", "no": 5, "name": "建平中学"}]}, ensure_ascii=False,
         )
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             return_value=self._Resp(self._body(content)),
         ) as urlopen:
             resp = self.client.post(
@@ -2493,7 +2493,7 @@ class SchoolsImportTest(TestCase):
             {"region": "黄浦区", "no": 2, "name": "光明中学"},
         ]}, ensure_ascii=False)
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             return_value=self._Resp(self._body(content)),
         ):
             resp = self._post()
@@ -2519,7 +2519,7 @@ class SchoolsImportTest(TestCase):
             {"region": "浦东新区", "name": "无编号中学"},
         ]}, ensure_ascii=False)
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             return_value=self._Resp(self._body(content)),
         ):
             data = self._post().json()
@@ -2531,7 +2531,7 @@ class SchoolsImportTest(TestCase):
 
         _ai_config()
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             side_effect=urllib.error.URLError("boom"),
         ) as patched:
             resp = self._post()
@@ -2542,7 +2542,7 @@ class SchoolsImportTest(TestCase):
 
     def test_rejects_non_image_payload(self):
         _ai_config()
-        with mock.patch("events.modules.postcard.ai.urllib.request.urlopen") as patched:
+        with mock.patch("events.modules.postcard.ai.open_provider_request") as patched:
             resp = self._post(payload=b"<html>not an image</html>")
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("JPEG", resp.json()["detail"])
@@ -2621,7 +2621,7 @@ class AITestTempParamsTest(TestCase):
         _ai_config(base_url="https://saved.example.com/v1", model="saved-model")
         body = json.dumps({"choices": [{"message": {"content": "正常"}}]}).encode()
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             return_value=self._Resp(body),
         ) as urlopen:
             resp = self.client.post(
@@ -2648,7 +2648,7 @@ class AITestTempParamsTest(TestCase):
         PostcardAIConfig.objects.all().delete()
         body = json.dumps({"choices": [{"message": {"content": "正常"}}]}).encode()
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             return_value=self._Resp(body),
         ):
             resp = self.client.post(
@@ -2717,7 +2717,7 @@ class AdminAIModelsTest(TestCase):
             {"id": "bad id!"}, {"id": "deepseek-flash"}, {"id": 123},
         ]}).encode()
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             return_value=self._Resp(body),
         ):
             resp = self._post()
@@ -2728,7 +2728,7 @@ class AdminAIModelsTest(TestCase):
     def test_accepts_bare_list_of_ids(self):
         body = json.dumps(["kimi-k3", "glm-5.3"]).encode()
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             return_value=self._Resp(body),
         ):
             resp = self._post()
@@ -2738,7 +2738,7 @@ class AdminAIModelsTest(TestCase):
         from urllib.error import HTTPError
 
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             side_effect=HTTPError("https://x/v1/models", 404, "Not Found", {}, None),
         ):
             resp = self._post()
@@ -2748,7 +2748,7 @@ class AdminAIModelsTest(TestCase):
 
     def test_non_json_is_reported(self):
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             return_value=self._Resp(b"<html>404</html>"),
         ):
             resp = self._post()
@@ -2758,7 +2758,7 @@ class AdminAIModelsTest(TestCase):
     def test_temp_params_and_custom_headers_are_used_but_not_saved(self):
         body = json.dumps({"data": [{"id": "deepseek-v4.1-flash"}]}).encode()
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             return_value=self._Resp(body),
         ) as urlopen:
             resp = self._post({
@@ -2817,7 +2817,7 @@ class AICallThrottleTest(TestCase):
     def test_ai_test_throttled_at_60_per_hour(self):
         body = json.dumps({"choices": [{"message": {"content": "正常"}}]}).encode()
         with mock.patch(
-            "events.modules.postcard.ai.urllib.request.urlopen",
+            "events.modules.postcard.ai.open_provider_request",
             return_value=self._Resp(body),
         ):
             for _ in range(60):
