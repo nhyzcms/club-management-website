@@ -21,6 +21,7 @@ from django.core.cache import cache
 from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core import mail
+from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
 from PIL import Image
@@ -593,6 +594,20 @@ class MyRecordsAndIDORTest(TestCase):
         )
         self.assertTrue(all(p["id"] for p in first["photos"]))
 
+    def test_my_list_returns_one_page_at_a_time(self):
+        newer = PostcardRegistration.objects.create(
+            event=self.event, reg_code="123456", device_id=DEVICE_A, sender_name="第二条登记",
+            grade="g7", class_no=1, dest_region="浦东新区", dest_school="示例学校",
+        )
+        with mock.patch("events.modules.postcard.views.PageNumberPagination.page_size", 1):
+            first = self.client.get("/events/postcard/my/").json()
+            second = self.client.get("/events/postcard/my/?page=2").json()
+        self.assertEqual(first["count"], 2)
+        self.assertIsNotNone(first["next"])
+        self.assertEqual(first["results"][0]["sender_name"], newer.sender_name)
+        self.assertEqual(second["results"][0]["reg_code"], self.reg_code)
+        self.assertIsNone(second["next"])
+
     def test_my_list_fingerprint_alone_is_not_enough(self):
         """2026-11-08 收紧：指纹可被复制，单轨不再能列出他人登记。"""
         client = APIClient()  # 无 device / 未登录
@@ -1099,6 +1114,13 @@ class AISampleGateTest(TestCase):
 
 
 class AIConfigAdminTest(TestCase):
+    def test_database_rejects_a_second_config_identity(self):
+        config = PostcardAIConfig.objects.create(model="effective")
+        self.assertEqual(config.pk, 1)
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            PostcardAIConfig.objects.create(id=2, model="extra")
+        self.assertEqual(PostcardAIConfig.load().model, "effective")
+
     """AI 配置管理端：api_key 写后不可读（掩码）、默认黑名单、权限。"""
 
     def setUp(self):

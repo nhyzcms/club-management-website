@@ -1,6 +1,7 @@
 """通用 AI agent 组件测试：搜索预设 / 网页抓取 / 队列 / LangGraph 运行器。"""
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
@@ -11,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest import mock
 
+from asgiref.sync import async_to_sync
 from django.test import SimpleTestCase, TestCase
 
 from common import ai_agent, ai_queue, ai_search, ai_web
@@ -347,6 +349,19 @@ class _MockLLMServer:
 
 
 class AIAgentRuntimeTests(SimpleTestCase):
+    def test_deadline_cancels_in_flight_agent(self):
+        agent = mock.Mock()
+        pending = threading.Event()
+
+        async def invoke(*args, **kwargs):
+            pending.set()
+            await asyncio.sleep(30)
+
+        agent.ainvoke.side_effect = invoke
+        with self.assertRaises(TimeoutError):
+            async_to_sync(ai_agent._invoke_with_deadline)(agent, {}, {}, time.monotonic() + 0.25)
+        self.assertTrue(pending.is_set())
+
     def test_tool_loop_then_structured_verdict(self):
         from pydantic import BaseModel
 

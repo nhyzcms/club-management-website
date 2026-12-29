@@ -3,6 +3,8 @@ from common.targets import target_of
 from datetime import timedelta
 from django.test import TestCase, Client, RequestFactory, override_settings
 from django.contrib.auth.models import Group, User
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from . import stepup
 from .models import UserSession
@@ -507,6 +509,21 @@ class MultiDeviceSessionMiddlewareTest(TestCase):
     def test_first_device_can_access(self):
         a = self._login()
         self.assertEqual(a.get("/auth/me/").status_code, 200)
+
+    def test_guard_loads_device_state_with_session_and_observes_next_request_revocation(self):
+        client = self._login()
+        with CaptureQueriesContext(connection) as queries:
+            self.assertEqual(client.get("/auth/me/").status_code, 200)
+        selects = [entry["sql"] for entry in queries if entry["sql"].lstrip().upper().startswith("SELECT")]
+        state_reads = [sql for sql in selects if "accounts_usersession" in sql]
+        self.assertEqual(len(state_reads), 1)
+        self.assertIn("django_session", state_reads[0])
+        UserSession.objects.filter(pk=self._row(client).pk).update(
+            revoked_at=timezone.now(), revoked_reason=UserSession.REVOKE_MANUAL,
+        )
+        response = client.get("/auth/me/")
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["reason"], "session_superseded")
 
     def test_three_devices_online_at_once(self):
         a = self._login(self.DESKTOP_UA)

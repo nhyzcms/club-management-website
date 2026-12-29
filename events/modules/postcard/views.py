@@ -420,15 +420,17 @@ class MyRegistrationsView(APIView):
             PostcardRegistration.objects.filter(event=event)
             .filter(_identity_filters(request, fp_hash))
             .prefetch_related("items__barcode", "items__photos")
-            .order_by("-created_at")
+            .order_by("-created_at", "-pk")
         )
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(qs, request, view=self)
         results = []
-        for reg in qs:
+        for reg in page:
             data = registration_summary(reg)
             # 轮询凭证只回给归属三轨命中的本人：审核未过时用它拉状态/清照片。
             data["access_token"] = reg.access_token
             results.append(data)
-        return Response({"results": results})
+        return paginator.get_paginated_response(results)
 
 
 def _get_own_registration(request, reg_code: str) -> PostcardRegistration:

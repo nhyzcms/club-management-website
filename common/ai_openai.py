@@ -78,7 +78,15 @@ def validate_base_url(raw: str) -> str:
     parts = urllib.parse.urlsplit(value)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError("Base URL 必须是 http(s) 地址")
-    host = parts.hostname.lower()
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+        raise ValueError("Base URL 不能包含凭证、查询参数或片段")
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError("Base URL 端口无效") from exc
+    if port == 0:
+        raise ValueError("Base URL 端口无效")
+    host = parts.hostname.lower().rstrip(".")
     if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
         raise ValueError("Base URL 不能指向本机或内网地址")
     try:

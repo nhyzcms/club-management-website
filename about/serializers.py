@@ -172,6 +172,7 @@ class PanoramaDetailSerializer(serializers.ModelSerializer):
     source_url = serializers.SerializerMethodField()
     tile_url_template = serializers.SerializerMethodField()
     metadata = serializers.SerializerMethodField()
+    error = serializers.SerializerMethodField()
 
     class Meta:
         model = Panorama
@@ -210,6 +211,9 @@ class PanoramaDetailSerializer(serializers.ModelSerializer):
         if user and user.is_authenticated and user.has_perm("about.manage_panoramas"):
             return meta
         return _redact_metadata(meta)
+
+    def get_error(self, obj):
+        return "切片失败，请重新处理。" if obj.error else ""
 
     def get_tile_url_template(self, obj):
         return _absolute_raw(self.context, obj.tile_url_template)

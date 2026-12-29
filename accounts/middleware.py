@@ -269,7 +269,11 @@ class MultiDeviceSessionMiddleware:
         session_key = request.session.session_key
         if not session_key:
             return None
-        row = UserSession.objects.filter(session_key=session_key).first()
+        snapshot = getattr(request.session, "device_session_snapshot", None)
+        if snapshot is not None and snapshot[0] == session_key:
+            row = snapshot[1]
+        else:
+            row = UserSession.objects.filter(session_key=session_key).first()
         if row is None or row.user_id != user.id:
             # 老会话 / 会话与设备记录不一致 → 按未登记处理，补一条在线记录。
             record_user_session(request, user, session_key)
@@ -279,8 +283,7 @@ class MultiDeviceSessionMiddleware:
         if not row.device_id:
             cookie = device_id_from_request(request)
             if cookie:
-                row.device_id = cookie
-                row.save(update_fields=["device_id"])
+                UserSession.objects.filter(pk=row.pk, device_id="").update(device_id=cookie)
         touch_user_session(request, row)
         return None
 

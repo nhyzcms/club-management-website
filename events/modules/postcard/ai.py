@@ -406,7 +406,7 @@ def list_models(cfg: PostcardAIConfig) -> list[str]:
     return models
 
 
-def call_once(cfg: PostcardAIConfig, item: PostcardItem, samples: list) -> dict:
+def call_once(cfg: PostcardAIConfig, item: PostcardItem, samples: list, *, deadline=None) -> dict:
     """跑一次明信片审核 agent，返回归一化判定；失败 raise AIReviewError。"""
     try:
         ai_openai.validate_base_url(cfg.base_url)
@@ -432,6 +432,7 @@ def call_once(cfg: PostcardAIConfig, item: PostcardItem, samples: list) -> dict:
             verdict_schema=PostcardVerdict,
             max_steps=getattr(cfg, "agent_max_steps", 6) or 6,
             trace=trace,
+            deadline=deadline,
         )
     except ai_agent.AgentError as exc:
         raise AIReviewError(str(exc), retryable=exc.retryable) from exc
@@ -489,7 +490,7 @@ def review_item_with_retry(cfg: PostcardAIConfig, item: PostcardItem, samples: l
         if delay:
             _sleep(delay)
         try:
-            return call_once(cfg, item, samples)
+            return call_once(cfg, item, samples, deadline=deadline)
         except (AIReviewError, ai_agent.AgentError) as exc:
             last_error = exc
             if not exc.retryable:

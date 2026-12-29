@@ -85,6 +85,10 @@ function PostcardContent({ isMobile }: { isMobile: boolean }) {
   const [portal, setPortal] = useState<PostcardPortal | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [regs, setRegs] = useState<PostcardRegistrationSummary[] | null>(null);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyHasNext, setHistoryHasNext] = useState(false);
+  const [historyError, setHistoryError] = useState(false);
+  const historyRequest = useRef(0);
   /** 提交后的审核状态机：审核中 → 发码（AI 通过 / 转人工）或 不发码（判不匹配）。 */
   const [submitState, setSubmitState] = useState<
     // 审核中 / 未通过时服务端不发登记码，前端用 access_token 轮询与申请复核。
@@ -116,19 +120,33 @@ function PostcardContent({ isMobile }: { isMobile: boolean }) {
   }, []);
 
   const loadHistory = useCallback(async () => {
+    const generation = ++historyRequest.current;
     try {
-      const d = await postcardApi.my(fingerprint);
+      const d = await postcardApi.my(fingerprint, historyPage);
+      if (generation !== historyRequest.current) return;
       setRegs(d.results);
+      setHistoryHasNext(Boolean(d.next));
+      setHistoryError(false);
     } catch {
-      /* 历史加载失败不阻塞页面（可手动刷新重试） */
+      if (generation === historyRequest.current) setHistoryError(true);
     }
-  }, [fingerprint]);
+  }, [fingerprint, historyPage]);
+
+  function changeHistoryPage(page: number) {
+    historyRequest.current++;
+    pollCountRef.current = 0;
+    setRegs(null);
+    setHistoryHasNext(false);
+    setHistoryError(false);
+    setHistoryPage(page);
+  }
 
   useEffect(() => {
     void loadPortal();
   }, [loadPortal]);
   useEffect(() => {
     void loadHistory();
+    return () => { historyRequest.current++; };
   }, [loadHistory]);
   useEffect(() => {
     regsRef.current = regs;
@@ -402,7 +420,8 @@ function PostcardContent({ isMobile }: { isMobile: boolean }) {
             刷新
           </button>
         </div>
-        {regs === null ? (
+        {historyError && <p className="muted" role="status">历史登记加载失败，请刷新重试。</p>}
+        {regs === null ? !historyError && (
           <p className="muted">加载中…</p>
         ) : (
           <HistorySection
@@ -412,6 +431,13 @@ function PostcardContent({ isMobile }: { isMobile: boolean }) {
             isMobile={isMobile}
             onChanged={() => void loadHistory()}
           />
+        )}
+        {(historyPage > 1 || historyHasNext) && (
+          <nav className="pc-history-head" aria-label="历史登记分页">
+            <button type="button" className="btn btn-ghost btn-sm" disabled={historyPage === 1} onClick={() => changeHistoryPage(historyPage - 1)}>上一页</button>
+            <span>第 {historyPage} 页</span>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={!historyHasNext} onClick={() => changeHistoryPage(historyPage + 1)}>下一页</button>
+          </nav>
         )}
       </section>
 

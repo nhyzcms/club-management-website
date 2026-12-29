@@ -380,6 +380,7 @@ SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 _https = _https_security(DEBUG)
 SECURE_HSTS_SECONDS = _https["SECURE_HSTS_SECONDS"]
 SESSION_COOKIE_SECURE = _https["SESSION_COOKIE_SECURE"]
+SESSION_ENGINE = "accounts.session_store"
 CSRF_COOKIE_SECURE = _https["CSRF_COOKIE_SECURE"]
 
 # test 环境与生产同主机名 → Cookie 名隔离（issue #415）；生产保持原生名。
@@ -501,6 +502,7 @@ UPDATE_GITHUB_REPO = (
 
 # Django REST Framework
 REST_FRAMEWORK = {
+    'EXCEPTION_HANDLER': 'common.api_errors.handle_api_exception',
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'rest_framework.authentication.SessionAuthentication',
     ],

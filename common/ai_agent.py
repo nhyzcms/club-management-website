@@ -17,9 +17,12 @@
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass, field
 from typing import Any
+
+from asgiref.sync import async_to_sync
 
 from common import ai_search, ai_web
 
@@ -114,8 +117,7 @@ def _friendly_error(exc: Exception) -> AgentError:
     if isinstance(exc, openai.NotFoundError):
         return AgentError("接口不存在：请检查 Base URL 是否包含 /v1 以及模型 ID", retryable=False)
     if isinstance(exc, (openai.BadRequestError, openai.UnprocessableEntityError)):
-        detail = str(getattr(exc, "message", "") or "")[:120]
-        return AgentError(f"请求被拒绝：{detail or '参数或模型不兼容'}", retryable=False)
+        return AgentError("请求被拒绝：参数或模型不兼容", retryable=False)
     if isinstance(exc, openai.RateLimitError):
         return AgentError("被上游限流：请稍后重试或检查额度", retryable=True)
     if isinstance(exc, (openai.APITimeoutError, TimeoutError)):
@@ -278,6 +280,7 @@ def run_agent(
     verdict_schema: type,
     max_steps: int = DEFAULT_MAX_STEPS,
     trace: list | None = None,
+    deadline: float | None = None,
 ) -> AgentResult:
     """跑一次审核 agent，返回结构化判定 + 轨迹。失败 raise AgentError。
 
@@ -302,10 +305,12 @@ def run_agent(
         response_format=ToolStrategy(verdict_schema),
     )
     try:
-        result = agent.invoke(
-            {"messages": [{"role": "user", "content": user_content}]},
-            config={"recursion_limit": max(6, steps_limit * 2 + 2)},
-        )
+        inputs = {"messages": [{"role": "user", "content": user_content}]}
+        config = {"recursion_limit": max(6, steps_limit * 2 + 2)}
+        if deadline is None:
+            result = agent.invoke(inputs, config=config)
+        else:
+            result = async_to_sync(_invoke_with_deadline)(agent, inputs, config, deadline)
     except Exception as exc:  # noqa: BLE001 —— 统一收敛成 AgentError
         raise _friendly_error(exc) from exc
 
@@ -331,4 +336,12 @@ def run_agent(
         duration_ms=int((time.monotonic() - started) * 1000),
         model=str(getattr(cfg, "model", "") or ""),
     )
+
+
+async def _invoke_with_deadline(agent, inputs, config, deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
+    async with asyncio.timeout(remaining):
+        return await agent.ainvoke(inputs, config=config)
 

@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import contextlib
-import io
 import logging
 import os
 import shutil
@@ -28,6 +27,7 @@ from django.db import transaction
 from django.utils import timezone
 from PIL import Image, UnidentifiedImageError
 
+from common.native_image import is_native_enabled
 from common.policy import format_byte_cap, get_policy
 
 from .dji import (
@@ -54,6 +54,7 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 ARCHIVE_EXTENSIONS = {".zip"}
 # 解压产物上限 = 同步上传上限 × 该倍数（防 zip bomb；上限本身由站点策略配置）。
 ARCHIVE_EXPANSION_FACTOR = 4
+NATIVE_INPUT_BUFFER_LIMIT = 16 * 1024 * 1024
 
 
 class PanoramaImportError(Exception):
@@ -174,6 +175,8 @@ def _read_and_validate(handle, name: str) -> tuple[PanoramaMetadata, int]:
 
     try:
         meta = read_metadata(handle)
+    except Image.DecompressionBombError:
+        raise PanoramaImportError("图片像素过大，无法处理。", reason="too_many_pixels") from None
     except UnidentifiedImageError:
         raise PanoramaImportError(
             "无法识别的图片格式（仅支持 JPEG / PNG / WebP）。", reason="unsupported_image",
@@ -249,9 +252,10 @@ def import_panorama(
 
     try:
         process_panorama(panorama)
-    except Exception as exc:  # noqa: BLE001 —— 失败如实落库，记录不丢
+    except Exception:
+        logger.exception("全景图首次切片失败 panorama_id=%s", panorama.pk)
         panorama.status = Panorama.STATUS_FAILED
-        panorama.error = f"{exc.__class__.__name__}: {exc}"[:2000]
+        panorama.error = "processing_failed"
         panorama.save(update_fields=["status", "error", "updated_at"])
     return panorama
 
@@ -276,15 +280,27 @@ def _replace_panorama_assets(panorama: Panorama) -> Panorama:
     new_assets = Panorama(tile_dir=new_tile_dir())
     try:
         with default_storage.open(panorama.source.name, "rb") as handle:
-            raw_bytes = handle.read()
-        native = build_native_tiles(raw_bytes, new_assets.tile_dir)
-        if native is not None:
-            levels, preview_bytes, thumb_bytes = native
-        else:
-            with Image.open(io.BytesIO(raw_bytes)) as img:
-                rgb = img.convert("RGB")
-                levels = build_level_images(rgb, new_assets.tile_dir)
-                preview_bytes, thumb_bytes = build_preview_and_thumb(rgb)
+            native = None
+            if is_native_enabled():
+                handle.seek(0, os.SEEK_END)
+                size = handle.tell()
+                handle.seek(0)
+                if size <= NATIVE_INPUT_BUFFER_LIMIT:
+                    native = build_native_tiles(handle.read(NATIVE_INPUT_BUFFER_LIMIT + 1), new_assets.tile_dir)
+            if native is not None:
+                levels, preview_bytes, thumb_bytes = native
+            else:
+                handle.seek(0)
+                with Image.open(handle) as img:
+                    if img.width * img.height > MAX_SOURCE_PIXELS:
+                        raise PanoramaImportError("图片像素过大，无法处理。", reason="too_many_pixels")
+                    if img.mode == "RGB":
+                        levels = build_level_images(img, new_assets.tile_dir)
+                        preview_bytes, thumb_bytes = build_preview_and_thumb(img)
+                    else:
+                        with img.convert("RGB") as rgb:
+                            levels = build_level_images(rgb, new_assets.tile_dir)
+                            preview_bytes, thumb_bytes = build_preview_and_thumb(rgb)
 
         new_assets.preview_name = default_storage.save(
             f"panorama/assets/preview-{uuid.uuid4().hex}.jpg", ContentFile(preview_bytes),
