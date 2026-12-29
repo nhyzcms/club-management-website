@@ -169,7 +169,7 @@ class PanoramaViewSet(viewsets.ModelViewSet):
             )
         except PanoramaImportError as exc:
             return Response(
-                {"detail": str(exc), "reason": exc.reason},
+                exc.payload(reason=exc.reason),
                 status=status.HTTP_400_BAD_REQUEST,
             )
 

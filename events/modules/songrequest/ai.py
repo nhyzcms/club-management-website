@@ -30,6 +30,7 @@ from django.utils import timezone
 from pydantic import BaseModel, Field
 
 from common import ai_agent, ai_search
+from common.api_errors import PublicValueError
 from common.ai_openai import AIClientError
 from common.ai_queue import BoundedWorkerPool
 from common.ai_trace import save_trace
@@ -526,8 +527,10 @@ _REREVIEW_LOCK_TTL = 6 * 3600
 _REREVIEW_STALE_SECONDS = 30 * 60
 
 
-class RereviewUnavailable(ValueError):
+class RereviewUnavailable(PublicValueError):
     """当前不能重审（AI 未就绪 / 无候选 / 没有正在进行的任务）。"""
+
+    code = "rereview_unavailable"
 
 
 class RereviewConflict(RereviewUnavailable):

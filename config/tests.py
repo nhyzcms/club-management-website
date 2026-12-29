@@ -11,6 +11,8 @@ from pathlib import Path
 from django.conf import settings
 from django.test import TestCase, override_settings
 
+from common.api_errors import PublicError
+
 
 class SettingsHygieneTest(TestCase):
     @override_settings(DEBUG=False)
@@ -21,6 +23,12 @@ class SettingsHygieneTest(TestCase):
         self.assertEqual(response.json()["code"], "internal_error")
         self.assertNotContains(response, "private diagnostic", status_code=500)
         self.assertIn(response.json()["request_id"], "\n".join(captured.output))
+
+    def test_known_business_error_keeps_its_public_message_and_code(self):
+        with patch("common.views.get_policy", side_effect=PublicError("操作条件不满足。")):
+            response = self.client.get("/site-policy/")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"detail": "操作条件不满足。", "code": "invalid_request"})
 
     def test_schedule_file_uses_configured_media_root(self):
         with TemporaryDirectory() as media_root, self.settings(MEDIA_ROOT=media_root):

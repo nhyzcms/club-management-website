@@ -514,5 +514,5 @@ class NotificationPreferencesView(APIView):
         try:
             apply_updates(request.user, request.data.get("updates"))
         except PreferencesError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(exc.payload(), status=status.HTTP_400_BAD_REQUEST)
         return Response(build_preferences(request.user))

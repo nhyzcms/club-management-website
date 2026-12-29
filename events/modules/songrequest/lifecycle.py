@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from messaging.services import notify, notify_perm
 
+from common.api_errors import PublicValueError
 from .models import (
     SongAuditLog,
     SongDayStop,
@@ -22,8 +23,10 @@ from .models import (
 from .timeutils import song_today
 
 
-class SongStateError(ValueError):
-    """状态迁移不允许；``str(exc)`` 可直接展示给用户。"""
+class SongStateError(PublicValueError):
+    """状态迁移不允许；公开文案可直接展示给用户。"""
+
+    code = "song_state_rejected"
 
 
 def _success_limit() -> int:

@@ -26,6 +26,8 @@ from __future__ import annotations
 import json
 import logging
 
+from common.api_errors import PublicValueError
+
 logger = logging.getLogger(__name__)
 
 MAX_ANSWERS_BYTES = 64 * 1024
@@ -50,8 +52,10 @@ _SINGLE_VALUE_TYPES = frozenset({
 })
 
 
-class InvalidSurveyAnswers(ValueError):
-    """作答不符合 Schema；``str(self)`` 给视图当 400 文案。"""
+class InvalidSurveyAnswers(PublicValueError):
+    """作答不符合 Schema。"""
+
+    code = "invalid_survey_answers"
 
 
 def _choice_values(choices) -> set[str]:

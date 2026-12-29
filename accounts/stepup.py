@@ -32,6 +32,7 @@ from django.db.models import F
 from django.core.mail import send_mail
 from django.http import JsonResponse
 from django.utils import timezone
+from common.api_errors import PublicError
 from common.transaction_locks import transaction_key_lock
 
 from .models import SecurityQuestion, StepUpEmailCode, StepUpEvent
@@ -73,8 +74,10 @@ STEPUP_QUESTION_BANK = [
 ]
 
 
-class StepUpError(Exception):
+class StepUpError(PublicError):
     """安全验证失败（文案直接回给用户）。"""
+
+    code = "step_up_rejected"
 
 
 def normalize_answer(raw: str) -> str:

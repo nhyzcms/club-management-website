@@ -30,6 +30,7 @@ from rest_framework.views import APIView
 
 from accounts.models import is_verified
 from common import ai_openai, ai_search
+from common.api_errors import PublicValueError
 from common.http_cache import revalidate_json
 
 from . import ai as ai_mod
@@ -703,7 +704,7 @@ class ProfileView(APIView):
                 class_name=serializer.validated_data["class_name"],
             )
         except services.SubmissionError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({
             "student": {
                 "real_name": services.student_real_name(student),
@@ -762,11 +763,11 @@ class SubmissionListCreateView(APIView):
         except services.MetadataMismatch as exc:
             # 交叉验证不通过：把平台元数据回传，前端可一键填回表单再提交。
             return Response(
-                {"detail": str(exc), "code": "metadata_mismatch", "fetched": exc.fetched},
+                exc.payload(fetched=exc.fetched),
                 status=http_status.HTTP_400_BAD_REQUEST,
             )
         except services.SubmissionError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response(
             {
                 "submission": _submission_payload(submission),
@@ -800,7 +801,7 @@ class SubmissionActionView(APIView):
             else:
                 return Response({"detail": "未知操作"}, status=400)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({"submission": _submission_payload(submission)})
 
 
@@ -851,7 +852,7 @@ class MetadataPreviewView(APIView):
         try:
             parsed = parse_song_url(serializer.validated_data["url"])
         except LinkError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         result = metadata_mod.fetch_metadata(parsed)
         meta = result.metadata
         return Response({
@@ -1031,7 +1032,7 @@ class AdminConfigView(APIView):
                     if SongGrade.objects.filter(
                         season=season, key=data["key"],
                     ).exclude(pk=grade.pk).exists():
-                        raise ValueError(f"年级键「{data['key']}」已被占用")
+                        raise PublicValueError(f"年级键「{data['key']}」已被占用")
                     by_key.pop(grade.key, None)
                     grade.key = data["key"]
                     by_key[grade.key] = grade
@@ -1064,7 +1065,7 @@ class AdminConfigView(APIView):
                         if SongClass.objects.filter(
                             grade=grade, name=name,
                         ).exclude(pk=klass.pk).exists():
-                            raise ValueError(f"{grade.label} 的班级名称「{name}」已被占用")
+                            raise PublicValueError(f"{grade.label} 的班级名称「{name}」已被占用")
                         by_class_name.pop(old_name, None)
                         klass.name = name
                         by_class_name[name] = klass
@@ -1177,9 +1178,9 @@ class AdminConfigView(APIView):
                     deactivated_grade_ids,
                     deactivated_class_ids,
                 ) = self._sync_grades(season, data["grades"])
-            except ValueError as exc:
+            except PublicValueError as exc:
                 transaction.set_rollback(True)
-                return Response({"detail": str(exc)}, status=400)
+                return Response(exc.payload(), status=400)
 
             # 新队列模型：停用年级 / 班级后，队列里指向停用对象的条目也要换掉。
             from . import queue as queue_mod
@@ -1596,7 +1597,7 @@ class AdminReviewDecisionView(APIView):
         except SongSubmission.DoesNotExist:
             return Response({"detail": "投稿不存在"}, status=404)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({"submission": _submission_payload(submission, teacher=True)})
 
 
@@ -1619,7 +1620,7 @@ class AdminReviewUndoView(APIView):
         except SongSubmission.DoesNotExist:
             return Response({"detail": "投稿不存在"}, status=404)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({"submission": _submission_payload(submission, teacher=True)})
 
 
@@ -1878,8 +1879,8 @@ class AdminConfigUndoView(APIView):
             return Response({"detail": "没有可撤销的配置保存"}, status=400)
         try:
             season = snapshots.restore_season(snapshot, request.user)
-        except (ValueError, lifecycle.SongStateError) as exc:
-            return Response({"detail": str(exc)}, status=400)
+        except PublicValueError as exc:
+            return Response(exc.payload(), status=400)
         return Response({"season": _season_payload(season), "restored": True})
 
 
@@ -1934,7 +1935,7 @@ class AdminAIModelsView(APIView):
         try:
             models = ai_openai.list_models(cfg)
         except ai_openai.AIModelsError as exc:
-            return Response({"ok": False, "error": str(exc)})
+            return Response(exc.payload(message_key="error", ok=False))
         return Response({"ok": True, "models": models})
 
 
@@ -2036,9 +2037,9 @@ class AdminAIRereviewView(APIView):
         try:
             payload = ai_mod.start_rereview(season, request.user)
         except ai_mod.RereviewConflict as exc:
-            return Response({"detail": str(exc)}, status=http_status.HTTP_409_CONFLICT)
+            return Response(exc.payload(), status=http_status.HTTP_409_CONFLICT)
         except ai_mod.RereviewUnavailable as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response(payload)
 
 
@@ -2054,7 +2055,7 @@ class AdminAIRereviewStopView(APIView):
         try:
             payload = ai_mod.stop_rereview(season, request.user)
         except ai_mod.RereviewUnavailable as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response(payload)
 
 
@@ -2259,7 +2260,7 @@ class AdminSubmissionRestoreView(APIView):
         except SongSubmission.DoesNotExist:
             return Response({"detail": "投稿不存在"}, status=404)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({"submission": _submission_payload(submission, teacher=True)})
 
 

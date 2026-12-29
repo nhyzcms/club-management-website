@@ -1,6 +1,7 @@
 """通知订阅偏好：读取矩阵 / 应用更新（供设置页使用）。"""
 from __future__ import annotations
 
+from common.api_errors import PublicValueError
 from ..models import NotificationSubscription
 from .registry import all_channels, all_sources
 
@@ -44,8 +45,10 @@ def build_preferences(user) -> dict:
     return {"sources": sources, "channels": channels}
 
 
-class PreferencesError(ValueError):
+class PreferencesError(PublicValueError):
     """无效的订阅更新。"""
+
+    code = "invalid_preferences"
 
 
 def apply_updates(user, updates) -> None:

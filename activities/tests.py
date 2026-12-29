@@ -469,6 +469,15 @@ class SurveyUploadHardeningTest(_TempMediaMixin, TestCase):
         self.assertEqual(self._post(client).status_code, 200)
         self.assertEqual(SurveyUpload.objects.get().user_id, user.pk)
 
+    def test_failed_ledger_write_removes_the_saved_file(self):
+        from .survey_uploads import store_survey_upload
+
+        with patch.object(SurveyUpload.objects, "create", side_effect=RuntimeError("ledger write failed")):
+            with self.assertRaisesMessage(RuntimeError, "ledger write failed"):
+                store_survey_upload(self._file(), device_id=None, owner_ip=None, user=None)
+        self.assertFalse(SurveyUpload.objects.exists())
+        self.assertFalse(list((Path(self.tmp_media) / "survey_uploads").glob("*")))
+
     # ---- 节流 ----
 
     def test_ip_throttle_blocks_after_quota(self):

@@ -16,7 +16,10 @@ transition」这条纪律兜着。现在时间窗判定全部改走 ``calc_state
 这类既有写法可用。
 """
 
+from django.db import transaction
 from django.utils import timezone
+
+from common.api_errors import PublicError
 from common.transaction_locks import transaction_key_lock
 
 from .state import (  # noqa: F401  （常量在此再导出，历史导入点仍有效）
@@ -399,6 +402,29 @@ def maybe_close_collection_on_cap(activity):
 
 # 延迟导入打破 activities 内部循环（lifecycle ↔ models 同 app，无环；保留供未来跨引用）。
 from .models import Activity, ExhibitRating, QuestionnaireResponse, Submission  # noqa: E402
+
+
+class SubmissionReviewError(PublicError):
+    code = "submission_review_rejected"
+
+
+@transaction.atomic
+def review_submission(activity, submission_id, actor, decision, comment):
+    activity = Activity.objects.select_for_update().get(pk=activity.pk)
+    if activity.type != "collection":
+        raise SubmissionReviewError("仅征集作品可复审")
+    if not activity.review_enabled:
+        raise SubmissionReviewError("本征集未启用复审")
+    if calc_state(activity) not in (COLLECTING, REVIEWING):
+        raise SubmissionReviewError("当前不可复审")
+    if decision not in ("accepted", "rejected"):
+        raise SubmissionReviewError("decision 须为 accepted 或 rejected")
+    submission = activity.submissions.select_for_update().get(pk=submission_id)
+    submission.review_status = decision
+    submission.moderation_note = comment
+    submission.moderated_by = actor
+    submission.moderated_at = timezone.now()
+    submission.save(update_fields=["review_status", "moderation_note", "moderated_by", "moderated_at"])
 
 
 def toggle_exhibit_rating(exhibit, user, choice):

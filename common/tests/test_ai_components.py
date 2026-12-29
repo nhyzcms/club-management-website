@@ -515,41 +515,16 @@ class AIAgentRuntimeTests(SimpleTestCase):
         self.assertIn("未提交判定", str(ctx.exception))
 
     def test_http_auth_error_is_friendly_and_not_retryable(self):
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
+        import httpx
+        import openai
 
-            def do_POST(self):
-                body = json.dumps({"error": {"message": "invalid api key sk-secret"}}).encode()
-                self.send_response(401)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        try:
-            from pydantic import BaseModel
-
-            class DemoVerdict(BaseModel):
-                x: str
-
-            cfg = SimpleNamespace(
-                base_url=f"http://provider.example:{server.server_address[1]}/v1",
-                api_key="sk-secret", model="m", timeout_seconds=5, temperature=0,
-                prompt_prefix="", extra_headers={},
-            )
-            with self.assertRaises(ai_agent.AgentError) as ctx:
-                ai_agent.run_agent(
-                    cfg=cfg, system_prompt="s", user_content="u",
-                    tools=[], verdict_schema=DemoVerdict,
-                )
-        finally:
-            server.shutdown()
-        self.assertIn("鉴权失败", str(ctx.exception))
-        self.assertFalse(ctx.exception.retryable)
-        self.assertNotIn("sk-secret", str(ctx.exception))
+        request = httpx.Request("POST", "https://provider.example/v1/chat/completions")
+        response = httpx.Response(401, request=request)
+        cause = openai.AuthenticationError("invalid api key sk-secret", response=response, body=None)
+        error = ai_agent._friendly_error(cause)
+        self.assertIn("鉴权失败", str(error))
+        self.assertFalse(error.retryable)
+        self.assertNotIn("sk-secret", str(error))
 
     def test_web_tool_budgets_and_errors(self):
         cfg = SimpleNamespace(

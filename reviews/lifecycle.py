@@ -1,6 +1,7 @@
 """审核状态机（ADR-0003：状态转移不是访问控制，与 permission_classes 分离）。"""
 from django.utils import timezone
 
+from common.api_errors import PublicError
 from common.policy import get_policy
 from common.targets import content_host, kind_of, target_of
 from messaging.services import notify, notify_all, notify_perm
@@ -30,8 +31,10 @@ _HOST_URL = {
 }
 
 
-class TransitionDenied(Exception):
+class TransitionDenied(PublicError):
     """当前状态不允许该审核动作。"""
+
+    code = "review_transition_denied"
 
 
 def _review_of(*, news=None, activity=None, tutorial=None):

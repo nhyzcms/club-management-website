@@ -3,14 +3,35 @@
 import logging
 import uuid
 
-from django.conf import settings
-from rest_framework.response import Response
-from rest_framework.views import exception_handler, set_rollback
-
 logger = logging.getLogger(__name__)
 
 
+class PublicError(Exception):
+    """An intentional business refusal with a caller-facing message."""
+
+    code = "invalid_request"
+
+    def __init__(self, public_message: str):
+        super().__init__(public_message)
+        self.public_message = public_message
+
+    def payload(self, *, message_key="detail", **fields):
+        return {**fields, message_key: self.public_message, "code": self.code}
+
+
+class PublicValueError(PublicError, ValueError):
+    """A public input error for callers that also use ValueError."""
+
+
 def handle_api_exception(exc, context):
+    from django.conf import settings
+    from rest_framework.response import Response
+    from rest_framework.views import exception_handler, set_rollback
+
+    if isinstance(exc, PublicError):
+        set_rollback()
+        return Response(exc.payload(), status=400)
+
     handled = exception_handler(exc, context)
     if handled is not None or settings.DEBUG:
         return handled

@@ -3,11 +3,14 @@ from django.utils import timezone
 
 from messaging.services import notify, notify_perm
 
+from common.api_errors import PublicError
 from .models import Feedback
 
 
-class FeedbackDenied(Exception):
+class FeedbackDenied(PublicError):
     """当前状态不允许该反馈动作。"""
+
+    code = "feedback_transition_denied"
 
 
 def submit(*, title, description="", category, contact="", creator=None):

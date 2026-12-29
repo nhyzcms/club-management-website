@@ -19,6 +19,7 @@ from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from common.api_errors import PublicError
 from common.policy import get_policy
 from messaging.services import notify
 
@@ -30,8 +31,10 @@ class VerificationClosed(Exception):
     """认证通道已关闭，无法通过或驳回身份审核。"""
 
 
-class IdentityReviewDenied(Exception):
+class IdentityReviewDenied(PublicError):
     """审核动作被权限边界拒绝（自审 / 停用超管）。"""
+
+    code = "identity_review_denied"
 
 
 def _require_not_self(user, reviewer):
@@ -235,7 +238,7 @@ def _verification_closed_payload():
 
 def _identity_denied_payload(exc):
     return Response(
-        {"detail": str(exc), "reason": "identity_review_denied"},
+        exc.payload(reason="identity_review_denied"),
         status=status.HTTP_403_FORBIDDEN,
     )
 

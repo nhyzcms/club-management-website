@@ -14,6 +14,7 @@ from datetime import timedelta
 from django.db import transaction
 from django.utils import timezone
 
+from common.api_errors import PublicError
 from .models import AuthCode, AuthCodeRedemption, Verification, verification_valid_days
 
 AUTHCODE_LENGTH = 12
@@ -23,8 +24,10 @@ AUTHCODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 _NORMALIZE_RE = re.compile(r"[\s\-]")
 
 
-class AuthCodeError(Exception):
+class AuthCodeError(PublicError):
     """兑换失败（文案直接面向用户）。"""
+
+    code = "invalid_auth_code"
 
 
 def generate_authcode_value() -> str:

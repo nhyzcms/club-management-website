@@ -7,6 +7,7 @@ from datetime import timedelta
 from django.db import IntegrityError, connection, transaction
 from django.utils import timezone
 
+from common.api_errors import PublicValueError
 from . import ai, lifecycle, metadata as metadata_module
 from .defaults import default_rule_values
 from .links import LinkError, normalize_artist, normalize_title, parse_song_url
@@ -23,8 +24,10 @@ from .timeutils import SONG_TZ, song_today
 
 
 
-class SubmissionError(ValueError):
-    """业务拒绝；``str(exc)`` 可直接展示给学生。"""
+class SubmissionError(PublicValueError):
+    """业务拒绝；公开文案可直接展示给学生。"""
+
+    code = "song_submission_rejected"
 
 
 class StudentProfileError(SubmissionError):
@@ -40,6 +43,8 @@ class MetadataMismatch(SubmissionError):
 
     ``fetched`` 供视图回传前端：学生可一键把平台信息填回表单再提交。
     """
+
+    code = "metadata_mismatch"
 
     def __init__(self, fetched_title: str, fetched_artist: str):
         self.fetched = {"title": fetched_title, "artist": fetched_artist}
@@ -270,7 +275,7 @@ def create_submission(
     try:
         parsed = parse_song_url(url, platform=platform or None)
     except LinkError as exc:
-        raise SubmissionError(str(exc)) from exc
+        raise SubmissionError(exc.public_message) from exc
 
     title_norm = normalize_title(title)
     artist_norm = normalize_artist(artist)

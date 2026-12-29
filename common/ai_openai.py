@@ -22,6 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from common.api_errors import PublicError, PublicValueError
 from common.ai_egress import is_public_address, open_provider_request
 
 #: `/models` 响应读取上限（防异常大响应吃内存）。
@@ -45,8 +46,14 @@ class AIClientError(Exception):
         self.retryable = retryable
 
 
-class AIModelsError(Exception):
-    """拉取服务商模型列表失败；``str(exc)`` 是可直接展示的中文结论。"""
+class AIModelsError(PublicError):
+    """拉取服务商模型列表失败；公开文案是可直接展示的中文结论。"""
+
+    code = "ai_models_unavailable"
+
+
+class InvalidProviderURL(PublicValueError):
+    code = "invalid_base_url"
 
 
 HEADER_MASK = "••••"
@@ -79,26 +86,29 @@ def validate_base_url(raw: str) -> str:
     value = str(raw or "").strip()
     if not value:
         return ""
-    parts = urllib.parse.urlsplit(value)
+    try:
+        parts = urllib.parse.urlsplit(value)
+    except ValueError as exc:
+        raise InvalidProviderURL("Base URL 格式不正确") from exc
     if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ValueError("Base URL 必须是 http(s) 地址")
+        raise InvalidProviderURL("Base URL 必须是 http(s) 地址")
     if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
-        raise ValueError("Base URL 不能包含凭证、查询参数或片段")
+        raise InvalidProviderURL("Base URL 不能包含凭证、查询参数或片段")
     try:
         port = parts.port
     except ValueError as exc:
-        raise ValueError("Base URL 端口无效") from exc
+        raise InvalidProviderURL("Base URL 端口无效") from exc
     if port == 0:
-        raise ValueError("Base URL 端口无效")
+        raise InvalidProviderURL("Base URL 端口无效")
     host = parts.hostname.lower().rstrip(".")
     if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
-        raise ValueError("Base URL 不能指向本机或内网地址")
+        raise InvalidProviderURL("Base URL 不能指向本机或内网地址")
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return value
     if not is_public_address(ip):
-        raise ValueError("Base URL 不能指向内网 / 本机地址")
+        raise InvalidProviderURL("Base URL 不能指向内网 / 本机地址")
     return value
 
 
@@ -141,8 +151,8 @@ def chat(cfg, messages: list, max_tokens: int | None = None) -> str:
     """单次对话调用，返回模型回复正文。任何失败 raise AIClientError。"""
     try:
         base = validate_base_url(str(getattr(cfg, "base_url", "") or "")).rstrip("/")
-    except ValueError as exc:
-        raise AIClientError(f"config: {exc}") from exc
+    except InvalidProviderURL as exc:
+        raise AIClientError(f"config: {exc.public_message}", retryable=False) from exc
     if not base:
         raise AIClientError("config: base_url empty")
     model = str(getattr(cfg, "model", "") or "").strip()
@@ -202,8 +212,8 @@ def list_models(cfg) -> list[str]:
     """拉取服务商模型列表（``GET {base_url}/models``）。失败 raise AIModelsError。"""
     try:
         base = validate_base_url(str(getattr(cfg, "base_url", "") or "")).rstrip("/")
-    except ValueError as exc:
-        raise AIModelsError(str(exc)) from exc
+    except InvalidProviderURL as exc:
+        raise AIModelsError(exc.public_message) from exc
     if not base:
         raise AIModelsError("请先填写 Base URL")
     headers = request_headers(cfg)
@@ -273,8 +283,8 @@ def test_connection(cfg) -> dict:
 
     try:
         base = validate_base_url(str(getattr(cfg, "base_url", "") or "")).rstrip("/")
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
+    except InvalidProviderURL as exc:
+        return exc.payload(message_key="error", ok=False)
     model = str(getattr(cfg, "model", "") or "").strip()
     payload = {
         "model": model,

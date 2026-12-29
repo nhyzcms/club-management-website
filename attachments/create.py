@@ -3,6 +3,7 @@
 HTTP 与 tus 是增量父级（task / feedback / news）适配器；活动投稿 / 布展是批量
 适配器。作品与展品不走 ``POST /attachments/``（提交 / 布展是原子批量）。见 ADR 0012。
 """
+import logging
 import os
 from dataclasses import dataclass
 
@@ -14,6 +15,8 @@ from tasks.models import Task
 from common.targets import content_host, target_of
 from .models import Attachment
 from .validation import classify_file_type
+
+logger = logging.getLogger(__name__)
 
 
 class AttachmentCreateError(Exception):
@@ -105,5 +108,13 @@ def copy_attachment(*, user, parent, source):
         file_size=source.file_size,
     )
     with source.file.open("rb") as content:
-        new_att.file.save(source.file_name, content)
+        new_att.file.save(source.file_name, content, save=False)
+    try:
+        new_att.save(force_insert=True)
+    except Exception:
+        try:
+            new_att.file.delete(save=False)
+        except OSError:
+            logger.exception("无法清理未入库的展品附件")
+        raise
     return new_att

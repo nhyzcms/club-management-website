@@ -44,6 +44,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from common import ai_agent, ai_openai, ai_search
+from common.api_errors import PublicError
 from common.ai_egress import open_provider_request
 from common.ai_queue import BoundedWorkerPool
 from common.ai_trace import save_trace
@@ -109,11 +110,13 @@ class AIRetryExhausted(Exception):
     """5 次调用机会全部失败——转人工复核。"""
 
 
-class AIModelsError(Exception):
+class AIModelsError(PublicError):
     """拉取服务商模型列表失败。
 
     ``str(exc)`` 是**可直接展示给管理员**的中文结论（不含 api_key、不含响应体）。
     """
+
+    code = "ai_models_unavailable"
 
 
 # ---------------------------------------------------------------------------
@@ -316,8 +319,8 @@ def _post_chat(cfg: PostcardAIConfig, messages: list, max_tokens: int | None = N
     """单次对话调用，返回模型回复正文。任何失败 raise AIReviewError。"""
     try:
         base = ai_openai.validate_base_url(cfg.base_url)
-    except ValueError as exc:
-        raise AIReviewError(str(exc), retryable=False) from exc
+    except ai_openai.InvalidProviderURL as exc:
+        raise AIReviewError(exc.public_message, retryable=False) from exc
     if not base:
         raise AIReviewError("请先填写 Base URL", retryable=False)
     url = base.rstrip("/") + "/chat/completions"
@@ -359,8 +362,8 @@ def list_models(cfg: PostcardAIConfig) -> list[str]:
     """
     try:
         base = ai_openai.validate_base_url(cfg.base_url).rstrip("/")
-    except ValueError as exc:
-        raise AIModelsError(str(exc)) from exc
+    except ai_openai.InvalidProviderURL as exc:
+        raise AIModelsError(exc.public_message) from exc
     if not base:
         raise AIModelsError("请先填写 Base URL")
     headers = _request_headers(cfg)
@@ -410,8 +413,8 @@ def call_once(cfg: PostcardAIConfig, item: PostcardItem, samples: list, *, deadl
     """跑一次明信片审核 agent，返回归一化判定；失败 raise AIReviewError。"""
     try:
         ai_openai.validate_base_url(cfg.base_url)
-    except ValueError as exc:
-        raise AIReviewError(str(exc), retryable=False) from exc
+    except ai_openai.InvalidProviderURL as exc:
+        raise AIReviewError(exc.public_message, retryable=False) from exc
     trace: list = []
     tools = ai_agent.make_web_tools(
         cfg, trace, max_results=getattr(cfg, "search_max_results", 5),

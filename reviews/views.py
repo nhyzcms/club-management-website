@@ -9,6 +9,8 @@ from accounts.turnstile import passes_turnstile, turnstile_error_response
 from attachments.models import Attachment
 from common.targets import model_for
 
+from common.api_errors import PublicValueError
+
 from .feedback_lifecycle import FeedbackDenied, close as close_feedback, submit as submit_feedback
 from .lifecycle import APPROVE, REJECT, REMOVE, TransitionDenied, apply
 from .models import Feedback, Review
@@ -39,7 +41,7 @@ def _parse_bool(raw, *, field="disclose_identity"):
             return True
         if value in _FALSE_STRINGS:
             return False
-    raise ValueError(f"{field} 须为布尔值")
+    raise PublicValueError(f"{field} 须为布尔值")
 
 
 class ReviewViewSet(viewsets.ReadOnlyModelViewSet):
@@ -68,7 +70,7 @@ class ReviewViewSet(viewsets.ReadOnlyModelViewSet):
         try:
             apply(action, review, request.user, comment=comment)
         except TransitionDenied as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(exc.payload(), status=status.HTTP_400_BAD_REQUEST)
         return Response(ReviewSerializer(review, context={"request": request}).data)
 
     @action(detail=True, methods=["post"])
@@ -131,8 +133,8 @@ class FeedbackViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
             if isinstance(raw_disclose, (list, tuple)):  # QueryDict.pop 返回列表
                 raw_disclose = raw_disclose[-1] if raw_disclose else False
             disclose_identity = _parse_bool(raw_disclose)
-        except ValueError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except PublicValueError as exc:
+            return Response(exc.payload(), status=status.HTTP_400_BAD_REQUEST)
         token = data.pop("turnstile_token", "") or ""
         if not request.user.is_authenticated and not passes_turnstile(request, token):
             return turnstile_error_response(drf=True)
@@ -164,5 +166,5 @@ class FeedbackViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
         try:
             close_feedback(feedback, request.user, note=request.data.get("note", ""))
         except FeedbackDenied as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(exc.payload(), status=status.HTTP_400_BAD_REQUEST)
         return Response(FeedbackDetailSerializer(feedback, context={"request": request}).data)

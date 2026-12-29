@@ -240,7 +240,7 @@ class ActivityDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializ
         try:
             return validate_schema_dict(value)
         except InvalidSurveySchema as e:
-            raise serializers.ValidationError(str(e))
+            raise serializers.ValidationError(e.public_message, code=e.code) from e
 
     def validate(self, attrs):
         # 受众创建后不可改（与展示 voting_enabled 同思路）
@@ -339,14 +339,16 @@ class ActivityDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializ
         # 视图层 gate：标题/正文/时间须 scheduled；调研 schema 可在开放且零作答时改。
         texts = validated_data.pop("option_texts", None)
         schema = validated_data.pop("schema", None)
+        instance = Activity.objects.select_for_update().get(pk=instance.pk)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
+        update_options = texts is not None and instance.type == "deliberation"
+        if update_options and options_locked(instance):
+            raise serializers.ValidationError({"option_texts": "投票开放后选项已锁定"})
         instance.save()
         if schema is not None and instance.type == "survey":
             instance.schema = schema
-        if texts is not None and instance.type == "deliberation":
-            if options_locked(instance):
-                raise serializers.ValidationError({"option_texts": "投票开放后选项已锁定"})
+        if update_options:
             instance.options.all().delete()
             for i, text in enumerate(texts):
                 VoteOption.objects.create(activity=instance, text=text, order=i)

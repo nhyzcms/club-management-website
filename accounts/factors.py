@@ -20,12 +20,15 @@ from typing import Callable
 
 from django.utils import timezone
 
+from common.api_errors import PublicError
 from . import stepup, totp
 from .models import RecoveryCode, SecurityQuestion, TotpDevice
 
 
-class FactorError(Exception):
+class FactorError(PublicError):
     """验证失败；错误文案直接展示给用户。"""
+
+    code = "factor_rejected"
 
 
 @dataclass(frozen=True)

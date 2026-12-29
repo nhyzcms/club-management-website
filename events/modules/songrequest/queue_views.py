@@ -194,7 +194,7 @@ class AdminQueueRedrawView(APIView):
         try:
             queue.redraw(item_id, request.user)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         item.season.refresh_from_db(fields=["last_queued_grade_id"])
         return Response(_queue_state(item.season))
 
@@ -212,7 +212,7 @@ class AdminQueueRedrawUndoView(APIView):
         try:
             queue.undo_redraw(item_id, request.user)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         item.season.refresh_from_db(fields=["last_queued_grade_id"])
         return Response(_queue_state(item.season))
 
@@ -374,7 +374,7 @@ class BroadcastQueueActionView(APIView):
             else:
                 return Response({"detail": "未知操作"}, status=400)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         item.season.refresh_from_db(fields=["last_queued_grade_id"])
         return Response(_queue_state(item.season))
 
@@ -397,6 +397,6 @@ class BroadcastQueueUndoView(APIView):
             else:
                 return Response({"detail": "未知的撤销动作"}, status=400)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         item.season.refresh_from_db(fields=["last_queued_grade_id"])
         return Response(_queue_state(item.season))

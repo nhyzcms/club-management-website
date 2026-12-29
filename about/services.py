@@ -28,6 +28,7 @@ from django.db.models import Case, F, Value, When
 from django.utils import timezone
 from PIL import Image, UnidentifiedImageError
 
+from common.api_errors import PublicError
 from common.native_image import is_native_enabled
 from common.policy import format_byte_cap, get_policy
 from common.transaction_locks import transaction_key_lock
@@ -59,8 +60,10 @@ ARCHIVE_EXPANSION_FACTOR = 4
 NATIVE_INPUT_BUFFER_LIMIT = 16 * 1024 * 1024
 
 
-class PanoramaImportError(Exception):
+class PanoramaImportError(PublicError):
     """导入被拒（校验失败）。``reason`` 供前端分支，``message`` 面向使用者。"""
+
+    code = "invalid_panorama"
 
     def __init__(self, message: str, reason: str = "invalid") -> None:
         super().__init__(message)

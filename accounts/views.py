@@ -742,7 +742,7 @@ def verification_authcode_redeem_view(request):
         redeem_authcode(request.user, code)
     except AuthCodeError as exc:
         throttle.allow_request(request, None)  # 只计失败：成功不占额度
-        return JsonResponse({"error": str(exc)}, status=400)
+        return JsonResponse(exc.payload(message_key="error"), status=400)
 
     return JsonResponse({"message": "认证码认证通过，账号已完成认证。"})
 
@@ -815,7 +815,7 @@ def member_claim_view(request):
     except ClaimError as exc:
         user_throttle.allow_request(request, None)  # 只计失败：成功不占额度
         ip_throttle.allow_request(request, None)
-        return JsonResponse({"error": str(exc)}, status=400)
+        return JsonResponse(exc.payload(message_key="error"), status=400)
 
     return JsonResponse({
         "message": "认领成功。",
@@ -1062,7 +1062,7 @@ def stepup_email_send_view(request):
     try:
         stepup.send_email_code(user)
     except stepup.StepUpError as exc:
-        return JsonResponse({"error": str(exc)}, status=400)
+        return JsonResponse(exc.payload(message_key="error"), status=400)
     except Exception:
         logger.exception("发送安全验证码失败：user_pk=%s", user.pk)
         return JsonResponse({"error": "邮件发送失败，请稍后重试。"}, status=500)
@@ -1096,7 +1096,7 @@ def stepup_verify_view(request):
         factor.verify(user, body)
     except (stepup.StepUpError, factors.FactorError) as exc:
         stepup.record_event(user, scope, factor.key, "fail", request)
-        return JsonResponse({"error": str(exc)}, status=400)
+        return JsonResponse(exc.payload(message_key="error"), status=400)
 
     stepup.record_event(user, scope, factor.key, "ok", request)
     return JsonResponse({
@@ -1142,7 +1142,7 @@ def stepup_questions_view(request):
     try:
         stepup.set_security_questions(user, items)
     except stepup.StepUpError as exc:
-        return JsonResponse({"error": str(exc)}, status=400)
+        return JsonResponse(exc.payload(message_key="error"), status=400)
     return JsonResponse({"message": "安全问题已更新。", "count": user.security_questions.count()})
 
 

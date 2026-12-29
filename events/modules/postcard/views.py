@@ -1060,8 +1060,8 @@ class AdminBarcodesView(APIView):
         replace = bool(request.data.get("replace"))
         try:
             rows = barcode_mod.generate_barcodes(event, request.data.get("count"), replace=replace)
-        except ValueError as exc:
-            return Response({"detail": str(exc)}, status=400)
+        except barcode_mod.BarcodeError as exc:
+            return Response(exc.payload(), status=400)
         _audit(
             event, request,
             "barcode_regenerate" if replace else "barcode_generate",
@@ -1766,7 +1766,7 @@ class AdminAIModelsView(APIView):
         try:
             models = ai.list_models(cfg)
         except ai.AIModelsError as exc:
-            return Response({"ok": False, "error": str(exc)})
+            return Response(exc.payload(message_key="error", ok=False))
         return Response({"ok": True, "models": models})
 
 
