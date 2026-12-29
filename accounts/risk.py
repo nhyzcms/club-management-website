@@ -236,6 +236,11 @@ def _should_score(request) -> bool:
     return not (user is not None and getattr(user, "is_authenticated", False))
 
 
+def should_apply_score(request) -> bool:
+    """Score-band enforcement applies to anonymous traffic outside exempt paths."""
+    return _scope_all(request.path) and _should_score(request)
+
+
 def _run_handlers(handlers, ctx: Any, event: str) -> None:
     """逐个执行 handler；**单条规则抛异常只记日志**，不影响同一请求内其它规则。"""
     for handler in handlers:

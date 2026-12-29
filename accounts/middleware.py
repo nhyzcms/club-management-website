@@ -533,7 +533,8 @@ class RiskGuardMiddleware:
         from . import challenge, risk, risk_score
         from .utils import get_client_ip
 
-        if not risk_score.enabled():
+        challenge_enabled, throttle_enabled, ban_enabled = risk_score.request_actions()
+        if not any((challenge_enabled, throttle_enabled, ban_enabled)) or not risk.should_apply_score(request):
             return None
         prefix = risk.ip_prefix(get_client_ip(request) or "")
         if not prefix:
@@ -541,7 +542,7 @@ class RiskGuardMiddleware:
         score = risk_score.score_of(prefix)
         band = risk_score.band_of(score)
         if band == "ban":
-            if risk_score.score_ban_enabled() and risk._should_score(request):
+            if ban_enabled:
                 risk.create_ban(prefix, "r9_score", evidence={"score": score})
                 ban = risk.active_ban(request)
                 if ban and risk.should_block(request, ban):
@@ -550,7 +551,7 @@ class RiskGuardMiddleware:
             return None
 
         if band == "challenge":
-            if not risk_score.challenge_enabled():
+            if not challenge_enabled:
                 return None
             if not legacy:
                 if challenge.wants_challenge_html(request) and not challenge.has_pass(request):
@@ -558,11 +559,9 @@ class RiskGuardMiddleware:
                     return challenge.challenge_response(request)
                 return None
             # 只读版不运行 PoW、不读通行 Cookie。挑战开关独立控制此替代限流。
-        elif band != "throttle" or not risk_score.throttle_enabled():
+        elif band != "throttle" or not throttle_enabled:
             return None
 
-        if request.path.startswith(risk.EXEMPT_PREFIXES) or not risk._should_score(request):
-            return None
         if risk_score.throttle_allowed(prefix):
             return None
         risk.note_stat("throttled")
