@@ -44,6 +44,7 @@ from .rules import LANGUAGE_LABELS, hard_rule_hit, language_blocked
 logger = logging.getLogger(__name__)
 
 RETRY_ATTEMPTS = 3
+REVIEW_UNAVAILABLE = "AI 初审暂不可用，已转人工审核"
 RETRY_BACKOFF = (1, 2)
 #: 每进程并发 worker 数（2C2G 服务器保护；投稿量本来就小）。
 REVIEW_CONCURRENCY = 2
@@ -425,9 +426,7 @@ def review_submission(submission_id: int, *, queued_at: datetime | None = None) 
         return {"ok": True, "status": status, "source": "ai"}
 
     save_trace("songrequest", submission.pk, error=last_error or "ai_error", model=getattr(cfg, "model", ""))
-    if not _to_manual(
-        submission.pk, f"AI 初审暂不可用（{last_error[:80]}），已转人工审核", queued_at=queued_at,
-    ):
+    if not _to_manual(submission.pk, REVIEW_UNAVAILABLE, queued_at=queued_at):
         return {"ok": False, "reason": "not_pending"}
     return {"ok": False, "status": "manual_pending", "source": "ai_error"}
 
@@ -697,7 +696,7 @@ def rereview_submission(submission_id: int, actor=None) -> dict:
         "songrequest", submission.pk,
         error=last_error or "ai_error", model=getattr(cfg, "model", ""),
     )
-    return {"ok": False, "reason": last_error or "ai_error"}
+    return {"ok": False, "reason": "AI 重审暂不可用，请稍后重试。"}
 
 
 def _update_state(job_id: str, state: dict) -> None:
