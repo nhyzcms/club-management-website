@@ -68,6 +68,14 @@ def enabled() -> bool:
     return bool(getattr(policy, "risk_score_enabled", False)) if policy else False
 
 
+def request_actions() -> tuple[bool, bool, bool]:
+    """Read the challenge, throttle and ban switches from one policy snapshot."""
+    policy = _policy()
+    if not policy or not policy.risk_score_enabled:
+        return False, False, False
+    return policy.risk_challenge_enabled, policy.risk_throttle_enabled, policy.risk_score_ban_enabled
+
+
 def challenge_enabled() -> bool:
     """真要出挑战页。必须先开评分总开关。"""
     return enabled() and bool(getattr(_policy(), "risk_challenge_enabled", False))
@@ -213,15 +221,15 @@ def score_of(prefix: str, *, bucket: int | None = None) -> int:
     if not prefix:
         return 0
     b = _bucket() if bucket is None else bucket
+    keys = [(_max_key(b, prefix, category), _sum_key(b, prefix, category)) for category in CATEGORIES]
+    try:
+        values = cache.get_many([key for pair in keys for key in pair])
+    except Exception:  # pragma: no cover
+        return 0
     total = 0.0
-    for cat in CATEGORIES:
-        try:
-            mx = cache.get(_max_key(b, prefix, cat)) or 0
-            sm = cache.get(_sum_key(b, prefix, cat)) or 0
-        except Exception:  # pragma: no cover
-            return 0
-        mx = int(mx)
-        sm = int(sm)
+    for max_key, sum_key in keys:
+        mx = int(values.get(max_key) or 0)
+        sm = int(values.get(sum_key) or 0)
         if mx <= 0:
             continue
         total += mx + 0.5 * max(0, sm - mx)

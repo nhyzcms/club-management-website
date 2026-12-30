@@ -5,12 +5,15 @@
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
+from common.api_errors import PublicError
 from .lifecycle import CLOSED, OPEN, calc_state, can_vote, has_started
 from .models import Activity, Ballot, BallotSelection
 
 
-class BallotError(Exception):
+class BallotError(PublicError):
     """cast_ballot 拒绝写入；``detail`` 给适配器当 400 文案。"""
+
+    code = "ballot_rejected"
 
     def __init__(self, detail):
         super().__init__(detail)

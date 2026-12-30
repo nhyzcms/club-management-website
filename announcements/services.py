@@ -148,9 +148,14 @@ def publish(announcement: Announcement, actor=None, now=None) -> dict:
         return {"already_published": True, "recipients": 0, "notified": 0, "emails": 0}
 
     with transaction.atomic():
+        updated = Announcement.objects.filter(pk=announcement.pk, published_at__isnull=True).update(
+            status=Announcement.STATUS_PUBLISHED, published_at=now, updated_at=now,
+        )
+        if not updated:
+            return {"already_published": True, "recipients": 0, "notified": 0, "emails": 0}
         announcement.status = Announcement.STATUS_PUBLISHED
         announcement.published_at = now
-        announcement.save(update_fields=["status", "published_at", "updated_at"])
+        announcement.updated_at = now
 
         users = list(recipient_queryset(announcement.audience))
         payload = {

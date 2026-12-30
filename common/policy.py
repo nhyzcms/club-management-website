@@ -10,8 +10,10 @@ from dataclasses import dataclass, fields
 
 from django.core.cache import cache
 from django.db.utils import OperationalError, ProgrammingError
+from redis.exceptions import RedisError
 
 CACHE_KEY = "common.site_policy"
+CACHE_TTL_SECONDS = 30
 
 # Defaults equal today's previously hardcoded values (behavior-neutral deploy).
 DEFAULT_VERIFICATION_ENABLED = True
@@ -356,7 +358,10 @@ def get_policy() -> SitePolicy:
     五张表各读一行（都按 pk=1）。表里没行时该领域回落默认值，不是整份回落——
     「只配了频控、没配上传」是合法状态。
     """
-    cached = cache.get(CACHE_KEY)
+    try:
+        cached = cache.get(CACHE_KEY)
+    except RedisError:
+        cached = None
     if isinstance(cached, SitePolicy) and set(vars(cached)) == _POLICY_FIELDS:
         return cached
     from .models import (
@@ -379,9 +384,15 @@ def get_policy() -> SitePolicy:
     except (OperationalError, ProgrammingError):
         return SitePolicy.defaults()
     policy = _snapshot(rows)
-    cache.set(CACHE_KEY, policy, timeout=None)
+    try:
+        cache.set(CACHE_KEY, policy, timeout=CACHE_TTL_SECONDS)
+    except RedisError:
+        pass
     return policy
 
 
 def invalidate_policy_cache() -> None:
-    cache.delete(CACHE_KEY)
+    try:
+        cache.delete(CACHE_KEY)
+    except RedisError:
+        pass

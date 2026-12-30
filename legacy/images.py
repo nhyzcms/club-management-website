@@ -473,17 +473,25 @@ def _prune():
     if last_sweep is not None and mono_now - last_sweep < PRUNE_SWEEP_INTERVAL_SECONDS:
         return
     _PRUNE_LAST_SWEEP[cache_key] = mono_now
+    if len(_PRUNE_LAST_SWEEP) > 64:
+        _PRUNE_LAST_SWEEP.pop(next(iter(_PRUNE_LAST_SWEEP)))
     cutoff = now - (CACHE_TTL_SECONDS + PRUNE_GRACE_SECONDS)
     try:
-        files = list(cache_dir().glob("*.jpg"))
+        with os.scandir(cache_dir()) as entries:
+            for entry in entries:
+                if entry.name.endswith(".jpg"):
+                    expires_before = cutoff
+                elif entry.name.endswith(".tmp"):
+                    expires_before = now - PRUNE_GRACE_SECONDS
+                else:
+                    continue
+                try:
+                    if entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < expires_before:
+                        _discard(entry.path)
+                except OSError:
+                    pass
     except OSError:
         return
-    for old in files:
-        try:
-            if old.stat().st_mtime < cutoff:
-                old.unlink()
-        except OSError:
-            pass
 
 
 def _convert(source, target, size=None, fit_width=0):
@@ -668,8 +676,11 @@ def _prepare(url_path, width=0, height=0):
         if not _source_token_matches(token, rel, source, width, height):
             _discard(target)
             return ""
-        with _PRUNE_LOCK:
+    if _PRUNE_LOCK.acquire(blocking=False):
+        try:
             _prune()
+        finally:
+            _PRUNE_LOCK.release()
     return variant_url(token, rel, width, height)
 
 
@@ -721,8 +732,11 @@ def regenerate_variant(token, rel, width=0, height=0):
         if not _source_token_matches(token, rel, source, width, height):
             _discard(target)
             return None
-        with _PRUNE_LOCK:
+    if _PRUNE_LOCK.acquire(blocking=False):
+        try:
             _prune()
+        finally:
+            _PRUNE_LOCK.release()
     return target
 
 

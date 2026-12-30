@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 import uuid
@@ -29,9 +30,11 @@ from django.utils import timezone
 from pydantic import BaseModel, Field
 
 from common import ai_agent, ai_search
+from common.api_errors import PublicValueError
 from common.ai_openai import AIClientError
 from common.ai_queue import BoundedWorkerPool
 from common.ai_trace import save_trace
+from common.transaction_locks import transaction_key_lock
 
 from . import lifecycle
 from .defaults import default_rule_values
@@ -39,7 +42,10 @@ from .models import SongAIConfig, SongRule, SongSeason, SongSubmission
 from .links import normalize_title
 from .rules import LANGUAGE_LABELS, hard_rule_hit, language_blocked
 
+logger = logging.getLogger(__name__)
+
 RETRY_ATTEMPTS = 3
+REVIEW_UNAVAILABLE = "AI 初审暂不可用，已转人工审核"
 RETRY_BACKOFF = (1, 2)
 #: 每进程并发 worker 数（2C2G 服务器保护；投稿量本来就小）。
 REVIEW_CONCURRENCY = 2
@@ -421,9 +427,7 @@ def review_submission(submission_id: int, *, queued_at: datetime | None = None) 
         return {"ok": True, "status": status, "source": "ai"}
 
     save_trace("songrequest", submission.pk, error=last_error or "ai_error", model=getattr(cfg, "model", ""))
-    if not _to_manual(
-        submission.pk, f"AI 初审暂不可用（{last_error[:80]}），已转人工审核", queued_at=queued_at,
-    ):
+    if not _to_manual(submission.pk, REVIEW_UNAVAILABLE, queued_at=queued_at):
         return {"ok": False, "reason": "not_pending"}
     return {"ok": False, "status": "manual_pending", "source": "ai_error"}
 
@@ -523,8 +527,10 @@ _REREVIEW_LOCK_TTL = 6 * 3600
 _REREVIEW_STALE_SECONDS = 30 * 60
 
 
-class RereviewUnavailable(ValueError):
+class RereviewUnavailable(PublicValueError):
     """当前不能重审（AI 未就绪 / 无候选 / 没有正在进行的任务）。"""
+
+    code = "rereview_unavailable"
 
 
 class RereviewConflict(RereviewUnavailable):
@@ -693,19 +699,26 @@ def rereview_submission(submission_id: int, actor=None) -> dict:
         "songrequest", submission.pk,
         error=last_error or "ai_error", model=getattr(cfg, "model", ""),
     )
-    return {"ok": False, "reason": last_error or "ai_error"}
+    return {"ok": False, "reason": "AI 重审暂不可用，请稍后重试。"}
 
 
 def _update_state(job_id: str, state: dict) -> None:
     """只在仍是同一个任务时写回状态，防止旧线程覆盖新任务。"""
-    current = cache.get(_REREVIEW_STATE_KEY)
-    if not isinstance(current, dict) or current.get("job_id") != job_id:
-        return
-    state["updated_at"] = _iso_now()
-    state["updated_ts"] = time.time()
-    cache.set(_REREVIEW_STATE_KEY, state, _REREVIEW_STATE_TTL)
-    if cache.get(_REREVIEW_LOCK_KEY) == job_id:
+    with transaction_key_lock(_REREVIEW_LOCK_KEY):
+        current = cache.get(_REREVIEW_STATE_KEY)
+        if (not isinstance(current, dict) or current.get("job_id") != job_id
+                or cache.get(_REREVIEW_LOCK_KEY) != job_id):
+            return
+        state["updated_at"] = _iso_now()
+        state["updated_ts"] = time.time()
+        cache.set(_REREVIEW_STATE_KEY, state, _REREVIEW_STATE_TTL)
         cache.set(_REREVIEW_LOCK_KEY, job_id, _REREVIEW_LOCK_TTL)
+
+
+def _release_rereview(job_id: str) -> None:
+    with transaction_key_lock(_REREVIEW_LOCK_KEY):
+        if cache.get(_REREVIEW_LOCK_KEY) == job_id:
+            cache.delete_many([_REREVIEW_LOCK_KEY, _REREVIEW_STOP_KEY])
 
 
 def run_rereview_batch(job_id: str, season_id: int, ids: list[int], actor_id: int | None) -> None:
@@ -719,14 +732,17 @@ def run_rereview_batch(job_id: str, season_id: int, ids: list[int], actor_id: in
         if not isinstance(state, dict) or state.get("job_id") != job_id:
             return
         for pk in ids:
+            if cache.get(_REREVIEW_LOCK_KEY) != job_id:
+                return
             if cache.get(_REREVIEW_STOP_KEY):
                 break
             if not isinstance(cache.get(_REREVIEW_STATE_KEY), dict):
                 break
             try:
                 outcome = rereview_submission(pk, actor=actor)
-            except Exception as exc:  # noqa: BLE001 —— 单首异常不中断整批
-                outcome = {"ok": False, "reason": str(exc)}
+            except Exception:
+                logger.exception("点歌重审失败 submission_id=%s job_id=%s", pk, job_id)
+                outcome = {"ok": False, "reason": "该歌曲暂时无法重审，请稍后重试。"}
             current = cache.get(_REREVIEW_STATE_KEY)
             if not isinstance(current, dict) or current.get("job_id") != job_id:
                 return
@@ -765,24 +781,22 @@ def run_rereview_batch(job_id: str, season_id: int, ids: list[int], actor_id: in
                     "rejected": state.get("rejected", 0),
                 },
             )
-    except Exception as exc:  # noqa: BLE001 —— 整批异常落 failed，释放锁
+    except Exception:
+        logger.exception("点歌批量重审失败 job_id=%s", job_id)
         try:
             current = cache.get(_REREVIEW_STATE_KEY)
             if isinstance(current, dict) and current.get("job_id") == job_id:
                 current["status"] = "failed"
-                current["last_error"] = str(exc)[:200]
+                current["last_error"] = "批量重审失败，请稍后重试。"
                 current["finished_at"] = _iso_now()
                 _update_state(job_id, current)
         except Exception:  # noqa: BLE001
             pass
     finally:
-        if cache.get(_REREVIEW_LOCK_KEY) == job_id:
-            cache.delete(_REREVIEW_LOCK_KEY)
-            cache.delete(_REREVIEW_STOP_KEY)
         try:
+            _release_rereview(job_id)
+        finally:
             connection.close()
-        except Exception:  # noqa: BLE001
-            pass
 
 
 def spawn_rereview(job_id: str, season_id: int, ids: list[int], actor_id: int | None) -> None:
@@ -802,22 +816,13 @@ def start_rereview(season, actor) -> dict:
         raise RereviewUnavailable("AI 尚未启用或配置不完整，请先保存并启用 AI 配置")
 
     job_id = uuid.uuid4().hex
-    if not cache.add(_REREVIEW_LOCK_KEY, job_id, timeout=_REREVIEW_LOCK_TTL):
-        existing = cache.get(_REREVIEW_STATE_KEY)
-        stale = True
-        if isinstance(existing, dict) and existing.get("status") == "running":
-            updated_ts = float(existing.get("updated_ts") or 0)
-            stale = (time.time() - updated_ts) > _REREVIEW_STALE_SECONDS
-        if not stale:
-            raise RereviewConflict("已有 AI 重审任务正在进行，请等待完成或先停止")
-        cache.delete(_REREVIEW_LOCK_KEY)
+    with transaction_key_lock(_REREVIEW_LOCK_KEY):
         if not cache.add(_REREVIEW_LOCK_KEY, job_id, timeout=_REREVIEW_LOCK_TTL):
             raise RereviewConflict("已有 AI 重审任务正在进行，请等待完成或先停止")
 
     ids = rereview_candidate_ids(season)
     if not ids:
-        if cache.get(_REREVIEW_LOCK_KEY) == job_id:
-            cache.delete(_REREVIEW_LOCK_KEY)
+        _release_rereview(job_id)
         raise RereviewUnavailable("当前学期没有可重审的歌曲（初审未通过 / 审核未通过的已排除）")
 
     cache.delete(_REREVIEW_STOP_KEY)
@@ -851,13 +856,14 @@ def start_rereview(season, actor) -> dict:
     return rereview_status_payload(season)
 
 
+@transaction_key_lock(_REREVIEW_LOCK_KEY)
 def stop_rereview(season, actor) -> dict:
     state = cache.get(_REREVIEW_STATE_KEY)
     if (
         not isinstance(state, dict)
         or state.get("status") != "running"
         or state.get("season_id") != season.pk
-        or not cache.get(_REREVIEW_LOCK_KEY)
+        or cache.get(_REREVIEW_LOCK_KEY) != state.get("job_id")
     ):
         raise RereviewUnavailable("当前没有正在进行的 AI 重审任务")
     already = bool(cache.get(_REREVIEW_STOP_KEY))

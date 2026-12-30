@@ -10,11 +10,14 @@ import mimetypes
 from datetime import timedelta
 from urllib.parse import quote
 
+from django.conf import settings
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Prefetch, Q
+from django.db.models.functions import Substr
 from django.http import FileResponse, HttpResponse
 from django.utils import timezone
+from django.utils.cache import patch_cache_control
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
@@ -27,6 +30,8 @@ from rest_framework.views import APIView
 
 from accounts.models import is_verified
 from common import ai_openai, ai_search
+from common.api_errors import PublicValueError
+from common.http_cache import revalidate_json
 
 from . import ai as ai_mod
 from . import announcements as announcement_mod
@@ -202,21 +207,7 @@ def _season_summary(season) -> dict:
     }
 
 
-_AI_HEADER_MASK = "••••"
-_AI_SECRET_HEADER_HINTS = ("authorization", "api-key", "api_key", "token", "secret", "cookie")
-
-
-def _is_secret_header(name: str) -> bool:
-    low = str(name or "").strip().lower()
-    return any(hint in low for hint in _AI_SECRET_HEADER_HINTS)
-
-
-def _mask_headers(headers) -> dict:
-    return {
-        str(key): (_AI_HEADER_MASK if _is_secret_header(key) else str(value))
-        for key, value in (headers or {}).items()
-        if str(key or "").strip()
-    }
+_AI_HEADER_MASK = ai_openai.HEADER_MASK
 
 
 class _AIDraft:
@@ -349,7 +340,7 @@ def _ai_config_payload(cfg) -> dict:
         "ready": cfg.ready,
         "base_url": cfg.base_url,
         "model": cfg.model,
-        "extra_headers": _mask_headers(cfg.extra_headers),
+        "extra_headers": ai_openai.mask_headers(cfg.extra_headers),
         "timeout_seconds": cfg.timeout_seconds,
         "temperature": float(cfg.temperature or 0),
         "prompt_prefix": cfg.prompt_prefix or "",
@@ -387,14 +378,25 @@ def _season_payload(season) -> dict | None:
     }
 
 
-def _announcement_payload(announcement, *, acknowledged: bool = False) -> dict | None:
+ANNOUNCEMENT_PREVIEW_CHARS = 1000
+
+
+def _announcement_payload(announcement, *, acknowledged: bool = False, preview_only: bool = False) -> dict | None:
     if announcement is None:
         return None
+    if acknowledged:
+        text = ""
+    elif preview_only:
+        text = announcement.text_preview
+    else:
+        text = announcement.extracted_text
     return {
         "id": announcement.pk,
         "file_name": announcement.original_name,
-        "text": announcement.extracted_text,
+        "text": text[:ANNOUNCEMENT_PREVIEW_CHARS] if preview_only else text,
+        "has_more_text": preview_only and len(text) > ANNOUNCEMENT_PREVIEW_CHARS,
         "extract_note": announcement.extract_note,
+        "extraction_pending": announcement.extraction_pending,
         "uploaded_at": announcement.uploaded_at.isoformat(),
         "file_url": f"/events/song/announcement/file/?season={announcement.season_id}",
         "acknowledged": bool(acknowledged),
@@ -607,7 +609,9 @@ class PortalView(APIView):
         )
         cfg = SongAIConfig.load()
         announcement = (
-            SongAnnouncement.objects.filter(season=season).first()
+            SongAnnouncement.objects.filter(season=season).defer("extracted_text").annotate(
+                text_preview=Substr("extracted_text", 1, ANNOUNCEMENT_PREVIEW_CHARS + 1),
+            ).first()
             if season is not None else None
         )
         acknowledged = bool(
@@ -627,7 +631,7 @@ class PortalView(APIView):
             "season": _season_payload(season),
             "suspended": suspended,
             "suspend_reason": (season.suspend_reason or "") if suspended else "",
-            "announcement": _announcement_payload(announcement, acknowledged=acknowledged),
+            "announcement": _announcement_payload(announcement, acknowledged=acknowledged, preview_only=True),
             "grades": [] if suspended else _grades_payload(season),
             "rule": None if suspended else _rule_payload(season),
             "me": None,
@@ -637,7 +641,7 @@ class PortalView(APIView):
         }
         if season is not None and not suspended:
             # 页面访问顺带把超时卡住的 AI 投稿转人工；10 分钟一次，避免每次 GET 都扫表。
-            if season.status == SongSeason.STATUS_ACTIVE and cache.add(
+            if not settings.DOMAIN_MAINTENANCE_SCHEDULED and season.status == SongSeason.STATUS_ACTIVE and cache.add(
                 "songrequest:ai_sweep", 1, 600,
             ):
                 try:
@@ -647,7 +651,7 @@ class PortalView(APIView):
             try:
                 if season.start_date <= today <= season.end_date:
                     from . import queue as queue_mod
-                    if season.status == SongSeason.STATUS_ACTIVE:
+                    if not settings.DOMAIN_MAINTENANCE_SCHEDULED and season.status == SongSeason.STATUS_ACTIVE:
                         queue_mod.refill(season)
                     payload["queue"] = [
                         _queue_public_payload(item)
@@ -701,7 +705,7 @@ class ProfileView(APIView):
                 class_name=serializer.validated_data["class_name"],
             )
         except services.SubmissionError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({
             "student": {
                 "real_name": services.student_real_name(student),
@@ -760,11 +764,11 @@ class SubmissionListCreateView(APIView):
         except services.MetadataMismatch as exc:
             # 交叉验证不通过：把平台元数据回传，前端可一键填回表单再提交。
             return Response(
-                {"detail": str(exc), "code": "metadata_mismatch", "fetched": exc.fetched},
+                exc.payload(fetched=exc.fetched),
                 status=http_status.HTTP_400_BAD_REQUEST,
             )
         except services.SubmissionError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response(
             {
                 "submission": _submission_payload(submission),
@@ -798,7 +802,7 @@ class SubmissionActionView(APIView):
             else:
                 return Response({"detail": "未知操作"}, status=400)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({"submission": _submission_payload(submission)})
 
 
@@ -849,7 +853,7 @@ class MetadataPreviewView(APIView):
         try:
             parsed = parse_song_url(serializer.validated_data["url"])
         except LinkError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         result = metadata_mod.fetch_metadata(parsed)
         meta = result.metadata
         return Response({
@@ -1029,7 +1033,7 @@ class AdminConfigView(APIView):
                     if SongGrade.objects.filter(
                         season=season, key=data["key"],
                     ).exclude(pk=grade.pk).exists():
-                        raise ValueError(f"年级键「{data['key']}」已被占用")
+                        raise PublicValueError(f"年级键「{data['key']}」已被占用")
                     by_key.pop(grade.key, None)
                     grade.key = data["key"]
                     by_key[grade.key] = grade
@@ -1062,7 +1066,7 @@ class AdminConfigView(APIView):
                         if SongClass.objects.filter(
                             grade=grade, name=name,
                         ).exclude(pk=klass.pk).exists():
-                            raise ValueError(f"{grade.label} 的班级名称「{name}」已被占用")
+                            raise PublicValueError(f"{grade.label} 的班级名称「{name}」已被占用")
                         by_class_name.pop(old_name, None)
                         klass.name = name
                         by_class_name[name] = klass
@@ -1175,9 +1179,9 @@ class AdminConfigView(APIView):
                     deactivated_grade_ids,
                     deactivated_class_ids,
                 ) = self._sync_grades(season, data["grades"])
-            except ValueError as exc:
+            except PublicValueError as exc:
                 transaction.set_rollback(True)
-                return Response({"detail": str(exc)}, status=400)
+                return Response(exc.payload(), status=400)
 
             # 新队列模型：停用年级 / 班级后，队列里指向停用对象的条目也要换掉。
             from . import queue as queue_mod
@@ -1249,8 +1253,15 @@ class AdminAnnouncementUploadView(APIView):
                 status=http_status.HTTP_400_BAD_REQUEST,
             )
 
-        text, note = announcement_mod.extract_text(file, extension)
+        pending = extension != ".doc"
+        note = announcement_mod.PENDING_NOTE if pending else announcement_mod.LEGACY_DOC_NOTE
         with transaction.atomic():
+            season = SongSeason.objects.select_for_update().filter(pk=season.pk).first()
+            if season is None:
+                return Response({"detail": "学期不存在"}, status=404)
+            blocked = _archived_guard(season)
+            if blocked:
+                return blocked
             old = (
                 SongAnnouncement.objects.select_for_update()
                 .filter(season=season)
@@ -1262,8 +1273,8 @@ class AdminAnnouncementUploadView(APIView):
                 season=season,
                 file=file,
                 original_name=str(file.name)[:255],
-                extracted_text=text,
                 extract_note=note,
+                extraction_pending=pending,
                 uploaded_by=request.user,
             )
         lifecycle.audit(
@@ -1298,6 +1309,29 @@ class AnnouncementAckView(APIView):
             announcement=announcement, user=request.user,
         )
         return Response({"acknowledged": True})
+
+
+class AnnouncementTextView(APIView):
+    """公告正文按需加载，权限与原文件一致。"""
+
+    permission_classes = [AllowAny]
+
+    def get(self, request, pk):
+        announcement = SongAnnouncement.objects.select_related("season").filter(pk=pk).first()
+        if announcement is None:
+            return Response({"detail": "公告不存在"}, status=404)
+        if announcement.season.status != SongSeason.STATUS_ACTIVE and not CanManageSong().has_permission(request, self):
+            return Response({"detail": "没有权限查看该学期公告"}, status=403)
+        payload = {
+            "text": announcement.extracted_text,
+            "extract_note": announcement.extract_note,
+            "extraction_pending": announcement.extraction_pending,
+        }
+        response = Response(payload)
+        if announcement.extraction_pending:
+            patch_cache_control(response, private=True, no_store=True)
+            return response
+        return revalidate_json(request, response)
 
 
 class AnnouncementFileView(APIView):
@@ -1564,7 +1598,7 @@ class AdminReviewDecisionView(APIView):
         except SongSubmission.DoesNotExist:
             return Response({"detail": "投稿不存在"}, status=404)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({"submission": _submission_payload(submission, teacher=True)})
 
 
@@ -1587,7 +1621,7 @@ class AdminReviewUndoView(APIView):
         except SongSubmission.DoesNotExist:
             return Response({"detail": "投稿不存在"}, status=404)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({"submission": _submission_payload(submission, teacher=True)})
 
 
@@ -1629,7 +1663,7 @@ class AdminPoolRejectView(APIView):
         except SongSubmission.DoesNotExist:
             return Response({"detail": "投稿不存在"}, status=404)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({"submission": _submission_payload(submission, teacher=True)})
 
 
@@ -1865,8 +1899,8 @@ class AdminConfigUndoView(APIView):
             return Response({"detail": "没有可撤销的配置保存"}, status=400)
         try:
             season = snapshots.restore_season(snapshot, request.user)
-        except (ValueError, lifecycle.SongStateError) as exc:
-            return Response({"detail": str(exc)}, status=400)
+        except PublicValueError as exc:
+            return Response(exc.payload(), status=400)
         return Response({"season": _season_payload(season), "restored": True})
 
 
@@ -1921,7 +1955,7 @@ class AdminAIModelsView(APIView):
         try:
             models = ai_openai.list_models(cfg)
         except ai_openai.AIModelsError as exc:
-            return Response({"ok": False, "error": str(exc)})
+            return Response(exc.payload(message_key="error", ok=False))
         return Response({"ok": True, "models": models})
 
 
@@ -2023,9 +2057,9 @@ class AdminAIRereviewView(APIView):
         try:
             payload = ai_mod.start_rereview(season, request.user)
         except ai_mod.RereviewConflict as exc:
-            return Response({"detail": str(exc)}, status=http_status.HTTP_409_CONFLICT)
+            return Response(exc.payload(), status=http_status.HTTP_409_CONFLICT)
         except ai_mod.RereviewUnavailable as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response(payload)
 
 
@@ -2041,7 +2075,7 @@ class AdminAIRereviewStopView(APIView):
         try:
             payload = ai_mod.stop_rereview(season, request.user)
         except ai_mod.RereviewUnavailable as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response(payload)
 
 
@@ -2246,7 +2280,7 @@ class AdminSubmissionRestoreView(APIView):
         except SongSubmission.DoesNotExist:
             return Response({"detail": "投稿不存在"}, status=404)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({"submission": _submission_payload(submission, teacher=True)})
 
 

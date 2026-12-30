@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+from common.api_errors import PublicValueError
+
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -39,8 +41,10 @@ _KUGOU_HASH_RE = re.compile(r"^[0-9A-Fa-f]{16,64}$")
 _KUGOU_MIX_RE = re.compile(r"^\d{1,20}$")
 
 
-class LinkError(ValueError):
-    """链接不合格；``str(exc)`` 可直接展示给学生。"""
+class LinkError(PublicValueError):
+    """链接不合格；公开文案可直接展示给学生。"""
+
+    code = "invalid_song_url"
 
 
 @dataclass(frozen=True)

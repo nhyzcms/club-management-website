@@ -74,18 +74,22 @@ class ThrottleGateTest(TestCase):
 
     def test_off_by_default(self):
         set_policy(risk_throttle_enabled=False)
-        for _ in range(3):
-            resp = self.client.get(
-                "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
-            )
-            self.assertEqual(resp.status_code, 200)
+        with patch.object(risk_score, "score_of") as score_of:
+            for _ in range(3):
+                resp = self.client.get(
+                    "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
+                )
+                self.assertEqual(resp.status_code, 200)
+            score_of.assert_not_called()
 
     def test_auth_entry_exempt(self):
-        for _ in range(3):
-            resp = self.client.get(
-                "/auth/csrf/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
-            )
-            self.assertNotEqual(resp.status_code, 429)
+        with patch.object(risk_score, "score_of") as score_of:
+            for _ in range(3):
+                resp = self.client.get(
+                    "/auth/csrf/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
+                )
+                self.assertNotEqual(resp.status_code, 429)
+            score_of.assert_not_called()
 
     def test_logged_in_user_exempt(self):
         user = User.objects.create_user(username="throttle-user", password="pw-test-123")

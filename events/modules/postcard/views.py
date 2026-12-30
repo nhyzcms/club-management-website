@@ -42,8 +42,9 @@ from rest_framework.pagination import PageNumberPagination
 
 from accounts.turnstile import passes_turnstile, turnstile_error_response
 from accounts.utils import device_id_from_request, get_client_ip
-from common import ai_search
+from common import ai_openai, ai_search
 from common.rich_text import sanitize_html
+from common.transaction_locks import transaction_key_lock
 from events import lifecycle
 from events.models import Event
 
@@ -329,6 +330,8 @@ class RegisterView(APIView):
         reg_code = reused.reg_code if reused is not None else _new_reg_code(event)
         access_token = secrets.token_hex(16)
 
+        stored_photos = []
+        committed = False
         try:
             with transaction.atomic():
                 reg = PostcardRegistration.objects.create(
@@ -344,17 +347,28 @@ class RegisterView(APIView):
                     fingerprint_hash=fp_hash,
                     user=request.user if request.user.is_authenticated else None,
                 )
-                for i, code in enumerate(barcode_codes):
-                    item = PostcardItem.objects.create(registration=reg, barcode=barcodes[code])
+                list(PostcardBarcode.objects.select_for_update(no_key=True).filter(
+                    pk__in=[barcode.pk for barcode in barcodes.values()],
+                ).order_by("pk").values_list("pk", flat=True))
+                items = [PostcardItem.objects.create(registration=reg, barcode=barcodes[code])
+                         for code in barcode_codes]
+                for i, item in enumerate(items):
                     for side, content in photo_files[i].items():
                         photo = PostcardPhoto(item=item, side=side)
-                        photo.file.save(f"{item.pk}-{side}.jpg", content, save=True)
+                        photo.file.save(f"{item.pk}-{side}.jpg", content, save=False)
+                        stored_photos.append(photo)
+                        photo.save()
+            committed = True
         except IntegrityError:
             # 并发抢占同一条码：预检通过后被另一请求先写入，唯一约束兜底。
             return Response(
                 {"detail": "条码刚被其他提交占用，请刷新后重试（一条码对应一份明信片）"},
                 status=400,
             )
+        finally:
+            if not committed:
+                for photo in stored_photos:
+                    photo.delete_file()
 
         # 同一姓名/年级/班级但设备/账号都不同：码被复用给另一条轨道，留痕供追查。
         if reused is not None and not (
@@ -406,15 +420,17 @@ class MyRegistrationsView(APIView):
             PostcardRegistration.objects.filter(event=event)
             .filter(_identity_filters(request, fp_hash))
             .prefetch_related("items__barcode", "items__photos")
-            .order_by("-created_at")
+            .order_by("-created_at", "-pk")
         )
+        paginator = PageNumberPagination()
+        page = paginator.paginate_queryset(qs, request, view=self)
         results = []
-        for reg in qs:
+        for reg in page:
             data = registration_summary(reg)
             # 轮询凭证只回给归属三轨命中的本人：审核未过时用它拉状态/清照片。
             data["access_token"] = reg.access_token
             results.append(data)
-        return Response({"results": results})
+        return paginator.get_paginated_response(results)
 
 
 def _get_own_registration(request, reg_code: str) -> PostcardRegistration:
@@ -599,11 +615,12 @@ def _request_manual_review(event, reg_code: str):
                 old_verdict = next(
                     (p.ai_verdict for p in item.photos.all() if p.ai_verdict), None,
                 )
-                photo_lifecycle.settle_item_photos(
+                changed = photo_lifecycle.settle_item_photos(
                     item, PostcardPhoto.REVIEW_MANUAL_PENDING, verdict=old_verdict,
+                    expected_states=(PostcardPhoto.REVIEW_AI_FAILED,),
                 )
-                moved += 1
-                hit = True
+                moved += changed
+                hit = hit or changed
         if hit:
             touched.append(reg)
     if moved == 0:
@@ -1043,8 +1060,8 @@ class AdminBarcodesView(APIView):
         replace = bool(request.data.get("replace"))
         try:
             rows = barcode_mod.generate_barcodes(event, request.data.get("count"), replace=replace)
-        except ValueError as exc:
-            return Response({"detail": str(exc)}, status=400)
+        except barcode_mod.BarcodeError as exc:
+            return Response(exc.payload(), status=400)
         _audit(
             event, request,
             "barcode_regenerate" if replace else "barcode_generate",
@@ -1332,21 +1349,37 @@ class AdminLookupView(APIView):
         })
 
 
+def _locked_receipt_item(event, barcode):
+    if event is None:
+        return None
+    registration_id = PostcardItem.objects.filter(
+        registration__event=event, barcode__code=barcode,
+    ).values_list("registration_id", flat=True).first()
+    if registration_id is None:
+        return None
+    registration = PostcardRegistration.objects.select_for_update().filter(pk=registration_id).first()
+    if registration is None:
+        return None
+    item = PostcardItem.objects.select_for_update(of=("self",)).filter(
+        registration=registration, barcode__code=barcode,
+    ).first()
+    if item is not None:
+        item.registration = registration
+    return item
+
+
 class AdminConfirmView(APIView):
     """签收确认：{barcode} → 该张置「已报寄」并联动登记单。幂等。"""
 
     permission_classes = [CanReviewPostcard]
 
+    @transaction.atomic
     def post(self, request):
         event, _, _ = _phase_guard(admin=True)
         barcode = (request.data.get("barcode") or "").strip()
         if not barcode.isdigit() or len(barcode) != 7:
             return Response({"detail": "请输入 7 位条码号"}, status=400)
-        item = (
-            PostcardItem.objects.select_related("registration", "barcode")
-            .filter(registration__event=event, barcode__code=barcode)
-            .first()
-        ) if event else None
+        item = _locked_receipt_item(event, barcode)
         if item is None:
             return Response({"detail": "明信片未登记，请先登记！"}, status=404)
         if item.status == PostcardItem.STATUS_CANCELLED:
@@ -1375,14 +1408,11 @@ class AdminUnreportView(APIView):
 
     permission_classes = [CanReviewPostcard]
 
+    @transaction.atomic
     def post(self, request):
         event, _, _ = _phase_guard(admin=True)
         barcode = (request.data.get("barcode") or "").strip()
-        item = (
-            PostcardItem.objects.select_related("registration", "barcode")
-            .filter(registration__event=event, barcode__code=barcode)
-            .first()
-        ) if event else None
+        item = _locked_receipt_item(event, barcode)
         if item is None or item.status != PostcardItem.STATUS_REPORTED:
             return Response({"detail": "该条码不是已报寄状态"}, status=400)
         now = timezone.now()
@@ -1468,7 +1498,7 @@ class AdminAIConfigView(APIView):
             "ready": cfg.ready,
             "base_url": cfg.base_url,
             "model": cfg.model,
-            "extra_headers": cfg.extra_headers or {},
+            "extra_headers": ai_openai.mask_headers(cfg.extra_headers),
             "timeout_seconds": cfg.timeout_seconds,
             "temperature": float(cfg.temperature or 0),
             "ip_blacklist": cfg.ip_blacklist or [],
@@ -1485,6 +1515,7 @@ class AdminAIConfigView(APIView):
             ),
         })
 
+    @transaction_key_lock("postcard.ai_config")
     def put(self, request):
         serializer = AIConfigInput(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -1492,7 +1523,8 @@ class AdminAIConfigView(APIView):
         cfg = PostcardAIConfig.load() or PostcardAIConfig()
         cfg.base_url = data.get("base_url", cfg.base_url)
         cfg.model = data.get("model", cfg.model)
-        cfg.extra_headers = data.get("extra_headers", cfg.extra_headers)
+        if "extra_headers" in data:
+            cfg.extra_headers = ai_openai.restore_masked_headers(data["extra_headers"], cfg.extra_headers)
         cfg.timeout_seconds = data.get("timeout_seconds", cfg.timeout_seconds)
         cfg.temperature = data.get("temperature", cfg.temperature)
         cfg.ip_blacklist = data.get("ip_blacklist", cfg.ip_blacklist)
@@ -1570,11 +1602,7 @@ class _AIConfigView:
         self.base_url = text("base_url", getattr(base, "base_url", ""))
         self.model = text("model", getattr(base, "model", ""))
         self.api_key = text("api_key", getattr(base, "api_key", ""))
-        self.extra_headers = {
-            str(k).strip(): str(v)
-            for k, v in headers.items()
-            if str(k).strip()
-        }
+        self.extra_headers = ai_openai.restore_masked_headers(headers, getattr(base, "extra_headers", None))
         self.timeout_seconds = number(
             "timeout_seconds", int, int(getattr(base, "timeout_seconds", 20) or 20), 5, 120,
         )
@@ -1738,7 +1766,7 @@ class AdminAIModelsView(APIView):
         try:
             models = ai.list_models(cfg)
         except ai.AIModelsError as exc:
-            return Response({"ok": False, "error": str(exc)})
+            return Response(exc.payload(message_key="error", ok=False))
         return Response({"ok": True, "models": models})
 
 
@@ -2022,9 +2050,12 @@ class AdminReviewDecisionView(APIView):
             },
             "ai_verdict": old_verdict,
         }
-        photo_lifecycle.settle_item_photos(
+        changed = photo_lifecycle.settle_item_photos(
             item, new_state, verdict=verdict, purge_files=(decision == "pass"),
+            expected_states=(PostcardPhoto.REVIEW_MANUAL_PENDING, PostcardPhoto.REVIEW_AI_FAILED),
         )
+        if not changed:
+            return Response({"detail": "该明信片的复核状态已变化，请刷新后重试"}, status=409)
         _audit(event, request, "review_decision", f"item#{item.pk}", {
             "decision": decision,
             "note": note,

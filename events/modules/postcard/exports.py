@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import io
 from datetime import datetime
+from xml.sax.saxutils import escape
 
 from django.http import HttpResponse
 from openpyxl import Workbook
+from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from reportlab.lib import colors
@@ -22,6 +24,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from rest_framework.exceptions import ValidationError
 
 from .barcode import noto_font
 from .models import PostcardItem, PostcardRegistration
@@ -30,6 +33,8 @@ from .models import PostcardItem, PostcardRegistration
 COLUMNS = ["登记码", "寄出人", "年级", "班级", "寄达区", "寄达校", "条码号", "条目状态", "登记单状态", "登记时间"]
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+MAX_XLSX_ROWS = 20_000
+MAX_PDF_ROWS = 1_000
 
 
 def _cell(value) -> str:
@@ -40,13 +45,12 @@ def _cell(value) -> str:
     return text
 
 
-def _rows(qs) -> list[list[str]]:
+def _rows(qs):
     """条目 queryset → 导出行（select_related 由调用方保证）。"""
     status_labels = dict(PostcardRegistration.STATUS_CHOICES)
-    rows = []
-    for item in qs:
+    for item in qs.iterator(chunk_size=500):
         reg = item.registration
-        rows.append([
+        yield [
             reg.reg_code,
             reg.sender_name,
             reg.grade_label,
@@ -57,8 +61,7 @@ def _rows(qs) -> list[list[str]]:
             status_labels.get(item.status, item.status),
             status_labels.get(reg.status, reg.status),
             reg.created_at.strftime("%Y-%m-%d %H:%M") if reg.created_at else "",
-        ])
-    return rows
+        ]
 
 
 def _filtered_items(event, params):
@@ -70,24 +73,28 @@ def _filtered_items(event, params):
 
 def export_xlsx(event, params, title: str = "") -> HttpResponse:
     qs = _filtered_items(event, params)
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "明信片登记"
-
-    header_font = Font(bold=True, color="FFFFFF")
-    header_fill = PatternFill("solid", fgColor="4472C4")
-    ws.append(COLUMNS)
-    for cell in ws[1]:
-        cell.font = header_font
-        cell.fill = header_fill
-        cell.alignment = Alignment(horizontal="center")
-    for row in _rows(qs):
-        ws.append([_cell(v) for v in row])
+    if qs.count() > MAX_XLSX_ROWS:
+        raise ValidationError({"detail": f"Excel 导出最多 {MAX_XLSX_ROWS} 条，请缩小筛选范围。"})
+    wb = Workbook(write_only=True)
+    ws = wb.create_sheet("明信片登记")
 
     widths = [10, 12, 8, 8, 14, 24, 10, 10, 12, 17]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = "A2"
+
+    header_font = Font(bold=True, color="FFFFFF")
+    header_fill = PatternFill("solid", fgColor="4472C4")
+    header = []
+    for label in COLUMNS:
+        cell = WriteOnlyCell(ws, value=label)
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal="center")
+        header.append(cell)
+    ws.append(header)
+    for row in _rows(qs[:MAX_XLSX_ROWS]):
+        ws.append([_cell(v) for v in row])
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -102,6 +109,8 @@ def export_xlsx(event, params, title: str = "") -> HttpResponse:
 
 def export_pdf(event, params, title: str = "") -> HttpResponse:
     qs = _filtered_items(event, params)
+    if qs.count() > MAX_PDF_ROWS:
+        raise ValidationError({"detail": f"PDF 导出最多 {MAX_PDF_ROWS} 条，请缩小筛选范围或选择 Excel。"})
     font = noto_font()
     base = font or "Helvetica"
     style = ParagraphStyle(
@@ -118,13 +127,13 @@ def export_pdf(event, params, title: str = "") -> HttpResponse:
         leftMargin=10 * mm, rightMargin=10 * mm, topMargin=12 * mm, bottomMargin=12 * mm,
         title=f"明信片登记导出 · {title or event.title}",
     )
-    story = [Paragraph(f"明信片登记导出 · {title or event.title}", ParagraphStyle(
+    story = [Paragraph(f"明信片登记导出 · {escape(title or event.title)}", ParagraphStyle(
         "title", fontName=base, fontSize=13, leading=18,
     )), Spacer(1, 4 * mm)]
 
     data = [[Paragraph(c, head_style) for c in COLUMNS]]
-    for row in _rows(qs):
-        data.append([Paragraph(_cell(v), style) for v in row])
+    for row in _rows(qs[:MAX_PDF_ROWS]):
+        data.append([Paragraph(escape(_cell(v)), style) for v in row])
 
     table = Table(
         data, repeatRows=1,

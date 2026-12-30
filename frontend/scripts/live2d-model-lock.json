@@ -1,0 +1,26 @@
+{
+  "version": "1.0.5",
+  "integrity": {
+    "live2d-widget-model-chitose": "sha512-gUyTulOh9+e9JU/8oxV7GpFLrI/nRiKIl9k2Nu3gLCsPoUk/pvL5GURj5A0tel5vhiY3hjgBSNKOvyisXfUEww==",
+    "live2d-widget-model-epsilon2_1": "sha512-OeRK1FoEqzz6gvFpEKmmq1HBrwG6oAJghWf12n6uKoUprN/HclWDGpKFpwKwosRJYrEHkuXsrbmqtvC8R11hOg==",
+    "live2d-widget-model-gf": "sha512-VOSFePEOLqg1Hilzdq/Fvv1Hrukrn5c7JR99t+2FFlZ0P59jSvmzTpdXwGIEcGTg/obB3Iw8vME/etrZoqpCdg==",
+    "live2d-widget-model-haru": "sha512-n895K0BAnN0FJymwADn60WBacWQaqeoFJa5ux6ImEeIE/k+tLRI751B8RiY+zCk/WjdA8oTyuBt5QEhwWghMYw==",
+    "live2d-widget-model-haruto": "sha512-zoD6F1c/ryPBV9zQiOj+zRZTYbELNivrK8lM2Sr4DKp/kCzDB+RjJuHjqXEVEMtRc8Q23zKkfrlGyC1OQOFP7g==",
+    "live2d-widget-model-hibiki": "sha512-MPtmSb0WFRz+gaOAhOyz5xbrpX9wO5utuhqEQwx7rRXIYo/YmQcjLSnMVXWC6tQ7tBQPkAKeQ55RunlnNM3b2A==",
+    "live2d-widget-model-hijiki": "sha512-1htA3VPgqw5mvs94qHVqy56MjmF1huBXst1SsgphNyeWuZT3aH87I0sF1Ene7WDkyEPnMeR+pX1bJxWa524snA==",
+    "live2d-widget-model-izumi": "sha512-BlLnfYPXgo/D5XSszADKGcs2C6MyiNKFY26/kZMZ/OrTNGY85yCBguOcDfKv7ZQFGI1KsEkzzq3Kzqa1fYoUaA==",
+    "live2d-widget-model-koharu": "sha512-tziYYbBvkLFbYmizb6Sij4rF1Vmne9ZJwwD8dljt3QPeWxYBjxuQspzLrFOjMtvCSeE5dncNG7qdnTUb5nD2DQ==",
+    "live2d-widget-model-miku": "sha512-uwthpWUAeqiA/tL87QNri1eNp0w0UKxM34n/PhA0ng/ZU4hhsJKYHaRcoPK8oOWbpLYCoS8uzWAACmXfomylTg==",
+    "live2d-widget-model-ni-j": "sha512-NYI7ItKk6HrsolVsHwBr/693TwQCcp49m3bEo3LoTG5ZFs7x3T+i5aJVUdLXbIRB0sdeUm3RYvsmZfqx9CGRNQ==",
+    "live2d-widget-model-nico": "sha512-zwk5scbdNaFiKNaiOu36pVtCR5q5T/MuQ8ov2SA5SPYvZl8aXdtcu42yiKoFEkKqG2UgfH+x6zSDvMLfu6i3+g==",
+    "live2d-widget-model-nietzsche": "sha512-mcWzJ0+sQ7VuTTpT+Q5x2d6Zc5iQgGfoRjT/aIMEF/qzoRcsYLYkdDX92wgeuMLVz0b9VRmcweZRSn3VtEHRWA==",
+    "live2d-widget-model-nipsilon": "sha512-iPE2AXZhkNZmj94F17dJRFXgsApxIqlPPUQKVlvWxaNH29Ia4fl0xv/s8oRgJFwScJeOPZwnWuByRbrJDfhwcA==",
+    "live2d-widget-model-nito": "sha512-WVFOjM72Pco6Y8nS3UbrAZ942Aj7PiuLC56WYHd43EQ8EzZ261Qu/Edyvs6/4AZFfMO8SZWq73oGs0RCItEa9A==",
+    "live2d-widget-model-shizuku": "sha512-keEQR1Bm7HILLjNSIpmg1SGuo4H/ZsGRxnBn0l0BxgEbaHlmEE+Jb5nwhAtnh7PN/SRFE3+Ddk/ciy18sT7rAw==",
+    "live2d-widget-model-tororo": "sha512-qcDZnXyzmNM5NADDAWpknWMCqoip3CZ9bYrKKB0PqusnrUTK0e5k1jAl+RCos9Sbg9g1xzse50vmREwj1LiJ3w==",
+    "live2d-widget-model-tsumiki": "sha512-0rugdU5Fi6XY3wLan6qEvKHKOV7HjdtuP6MEIQSx43oy1E8P/Tx+Nfu8AqVSZ9Y98d6M/nB3WDFHq3Zpjtsvug==",
+    "live2d-widget-model-unitychan": "sha512-7mkTW/VFYdBqA8vjCpn2x3mZoqcdx35LqSEAVmsr/pDnEOhmm8GFOCNpwYOybvg+oBbB3fXeKdLHtv0q7SU9pA==",
+    "live2d-widget-model-wanko": "sha512-ej3XMEeQ0UPQ1Iz+W0XKOuHEKEE9Vs929APuHKOZO7xJmLIKZzd5cbsoq56z1L7g8DNCVStx6Lb9ZubRAao2jw==",
+    "live2d-widget-model-z16": "sha512-1CUY6iOWakrJQdShWOJwzYvM0rj0Ok71B5qbKT03/ATPKUYmDLgSIy4QiH9CDZkXSwlQtIEG7CUqqaUzFZTB4w=="
+  }
+}

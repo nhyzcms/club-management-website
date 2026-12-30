@@ -147,13 +147,27 @@ REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 install -m 644 "$REPO_ROOT/deploy/docker-compose.yml" "$APP_DIR/docker-compose.yml"
 install -m 755 "$SCRIPT_DIR/deploy.sh" "$APP_DIR/scripts/deploy.sh"
 install -m 755 "$SCRIPT_DIR/deploy-wrapper.sh" "$APP_DIR/scripts/deploy-wrapper.sh"
+install -m 644 "$REPO_ROOT"/deploy/systemd/club-domain-maintenance.{service,timer} /etc/systemd/system/
+install -m 644 "$REPO_ROOT"/deploy/systemd/club-postcard-gc.{service,timer} /etc/systemd/system/
 info "compose → $APP_DIR/docker-compose.yml"
 info "deploy  → $APP_DIR/scripts/deploy.sh"
 
 install -d -m 755 /var/log
-: >/var/log/club-deploy.log
+touch /var/log/club-deploy.log
 chown root:"$DEPLOY_USER" /var/log/club-deploy.log
 chmod 664 /var/log/club-deploy.log
+if ! command -v logrotate >/dev/null; then dnf -y install logrotate; fi
+cat >/etc/logrotate.d/club-deploy <<EOF
+/var/log/club-deploy.log {
+    daily
+    maxsize 10M
+    rotate 7
+    missingok
+    notifempty
+    compress
+    create 0664 root $DEPLOY_USER
+}
+EOF
 
 # ── systemd timer（窗口内自动切换）───────────────────────────────────────
 say "窗口切换定时器"
@@ -187,6 +201,30 @@ EOF
 systemctl daemon-reload
 systemctl enable --now club-deploy.timer
 info "club-deploy.timer 每 5 分钟检查一次待发布镜像"
+
+cat >/etc/systemd/system/club-db-backup.service <<EOF
+[Unit]
+Description=Club database backup independent of deploys
+[Service]
+Type=oneshot
+User=$DEPLOY_USER
+Group=$DEPLOY_USER
+ExecStart=$APP_DIR/scripts/deploy.sh backup
+Nice=10
+EOF
+cat >/etc/systemd/system/club-db-backup.timer <<'EOF'
+[Unit]
+Description=Daily club database backup
+[Timer]
+OnCalendar=*-*-* 04:15:00 Asia/Shanghai
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+systemctl daemon-reload
+systemctl enable --now club-db-backup.timer
+systemctl enable --now club-domain-maintenance.timer
+systemctl enable --now club-postcard-gc.timer
 
 # ── SSH 强制命令 ────────────────────────────────────────────────────────
 if [ -n "$DEPLOY_PUBKEY_FILE" ]; then

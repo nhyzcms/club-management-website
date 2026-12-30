@@ -7,6 +7,8 @@ from django.db import transaction
 
 from . import lifecycle, services
 from .defaults import RULE_FIELDS
+from common.api_errors import PublicValueError
+
 from .models import (
     SongAIConfig,
     SongClass,
@@ -117,7 +119,7 @@ def restore_season(snapshot: SongConfigSnapshot, actor) -> SongSeason:
     """把学期配置恢复到快照；不删除现有年级 / 班级，只改启用状态。"""
     season = snapshot.season
     if season is None:
-        raise ValueError("快照没有关联学期")
+        raise PublicValueError("快照没有关联学期")
     data = snapshot.payload or {}
     season_data = data.get("season") or {}
     with transaction.atomic():

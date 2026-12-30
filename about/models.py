@@ -153,6 +153,7 @@ class Panorama(models.Model):
         "切片状态", max_length=16, choices=STATUS_CHOICES, default=STATUS_PROCESSING,
     )
     error = models.TextField("失败原因", blank=True, default="")
+    tiling_queued_at = models.DateTimeField("加入切片队列时间", null=True, blank=True)
 
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -176,6 +177,14 @@ class Panorama(models.Model):
 
     def __str__(self):
         return self.title
+
+    @property
+    def tiling_queued(self) -> bool:
+        return self.tiling_queued_at is not None
+
+    @property
+    def tiling_failed(self) -> bool:
+        return bool(self.error)
 
     # ── URL 助手（序列化器与前端取片模板共用）────────────────────────────
     def asset_url(self, name: str) -> str | None:

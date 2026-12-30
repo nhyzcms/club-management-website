@@ -480,6 +480,11 @@ def _retro_query(request):
     return query
 
 
+@lru_cache(maxsize=32)
+def _degrade_cached_html(body, is_ie3):
+    return _degrade_ie3_html(body) if is_ie3 else _degrade_ie4_html(body)
+
+
 def _render(template_name, context, status=200, request=None):
     retro = _is_retro(request)
     is_ie4 = _is_ie4(request)
@@ -520,10 +525,11 @@ def _render(template_name, context, status=200, request=None):
         context.setdefault(key, value)
     body = render_to_string(template_name, context)
     if not retro:
-        if is_ie3:
-            body = _degrade_ie3_html(body)
-        elif is_ie4:
-            body = _degrade_ie4_html(body)
+        if is_ie3 or is_ie4:
+            if status == 200 and len(body) <= 128_000 and (request is None or request.method in ("GET", "HEAD")):
+                body = _degrade_cached_html(body, is_ie3)
+            else:
+                body = _degrade_ie3_html(body) if is_ie3 else _degrade_ie4_html(body)
         else:
             body = _wrap_middle_dots(body)
     if use_gbk:

@@ -22,7 +22,7 @@ from accounts.views import _capabilities
 
 from .dji import adapt_initial_view, device_label, read_metadata
 from .models import Panorama
-from .services import PanoramaImportError, import_panorama
+from .services import PanoramaImportError, import_panorama, process_next_panorama
 
 DJI_XMP = """<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
 <x:xmpmeta xmlns:x="adobe:ns:meta/">
@@ -275,14 +275,21 @@ class PanoramaApiTest(_MediaRootMixin, TestCase):
         response = self._create()
         self.assertEqual(response.status_code, 201)
         body = response.json()
+        self.assertEqual(body["status"], "processing")
+        self.assertTrue(body["tiling_queued"])
+        self.assertIsNone(body["tile_url_template"])
+        self.client.logout()
+        self.assertEqual(self.client.get("/panorama/panoramas/").json()["count"], 0)
+        call_command("maintain_domain_state", stdout=io.StringIO())
+        body = self.client.get(f"/panorama/panoramas/{body['id']}/").json()
         self.assertEqual(body["status"], "ready")
+        self.assertFalse(body["tiling_queued"])
         self.assertIn("{z}.jpg", body["tile_url_template"])
         self.assertNotIn("{y}", body["tile_url_template"])
         # 网格时代的字段随修复下线：tile_size 不再出现在契约里。
         self.assertNotIn("tile_size", body)
         self.assertEqual(len(body["tile_levels"]), 1)
 
-        self.client.logout()
         listed = self.client.get("/panorama/panoramas/").json()
         self.assertEqual(listed["count"], 1)
         # 原图是受限读：匿名拿到的 source_url 必须为空。
@@ -306,6 +313,7 @@ class PanoramaApiTest(_MediaRootMixin, TestCase):
     def test_delete_purges_assets(self):
         self.client.force_login(self.manager)
         created = self._create().json()
+        self.assertTrue(process_next_panorama())
         panorama = Panorama.objects.get(pk=created["id"])
         tile_path = f"{panorama.tile_dir}/0.jpg"
         self.assertTrue(default_storage.exists(tile_path))
@@ -317,11 +325,15 @@ class PanoramaApiTest(_MediaRootMixin, TestCase):
     def test_reprocess_regenerates_tiles(self):
         self.client.force_login(self.manager)
         created = self._create().json()
+        self.assertTrue(process_next_panorama())
         before = Panorama.objects.get(pk=created["id"]).tile_dir
+        response = self.client.post(f"/panorama/panoramas/{created['id']}/reprocess/")
+        self.assertEqual(response.status_code, 202)
+        self.assertTrue(response.json()["tiling_queued"])
+        self.assertEqual(response.json()["status"], "ready")
         with self.captureOnCommitCallbacks(execute=True):
-            response = self.client.post(f"/panorama/panoramas/{created['id']}/reprocess/")
+            self.assertTrue(process_next_panorama())
             self.assertTrue(default_storage.exists(f"{before}/0.jpg"))
-        self.assertEqual(response.status_code, 200)
         after = Panorama.objects.get(pk=created["id"]).tile_dir
         self.assertNotEqual(before, after)
         self.assertFalse(default_storage.exists(f"{before}/0.jpg"))
@@ -329,6 +341,7 @@ class PanoramaApiTest(_MediaRootMixin, TestCase):
     def test_failed_reprocess_keeps_published_assets_and_removes_partial_output(self):
         self.client.force_login(self.manager)
         created = self._create().json()
+        self.assertTrue(process_next_panorama())
         before = Panorama.objects.get(pk=created["id"])
         files_before = sorted(_media_files())
         save = default_storage.save
@@ -338,11 +351,16 @@ class PanoramaApiTest(_MediaRootMixin, TestCase):
                 raise OSError("thumbnail write failed")
             return save(name, content, *args, **kwargs)
 
+        response = self.client.post(f"/panorama/panoramas/{before.pk}/reprocess/")
+        self.assertEqual(response.status_code, 202)
         with mock.patch.object(default_storage, "save", side_effect=fail_thumbnail):
-            response = self.client.post(f"/panorama/panoramas/{before.pk}/reprocess/")
-        self.assertEqual(response.status_code, 400)
+            self.assertTrue(process_next_panorama())
         after = Panorama.objects.get(pk=before.pk)
         self.assertEqual(after.status, Panorama.STATUS_READY)
+        self.assertFalse(after.tiling_queued)
+        self.assertEqual(after.error, "processing_failed")
+        detail = self.client.get(f"/panorama/panoramas/{before.pk}/")
+        self.assertNotContains(detail, "thumbnail write failed")
         self.assertEqual(after.tile_dir, before.tile_dir)
         self.assertEqual(sorted(_media_files()), files_before)
         self.client.logout()

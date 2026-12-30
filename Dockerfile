@@ -109,11 +109,9 @@ RUN SITE_PACKAGES="$(/app/.venv/bin/python -c 'import sysconfig; print(sysconfig
 COPY --from=source /src/scripts/entrypoint.sh /usr/local/bin/club-entrypoint
 RUN chmod +x /usr/local/bin/club-entrypoint /app/start.sh
 
-# HEALTHCHECK 探的是 nginx 真正反代的那个 unix socket：socket 能连上，
-# 说明 gunicorn 已经接管请求，比探 TCP 端口更接近「站点可用」。
-# 注意：HEALTHCHECK 不支持 heredoc（只有 RUN 支持），必须写成单行。
+# 探测 nginx 反代的 unix socket 上的 Django 响应。
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
-    CMD python -c "import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(3); sys.exit(s.connect_ex('/app/run/gunicorn.sock'))"
+    CMD ["python", "/app/scripts/health-probe.py"]
 
 EXPOSE 8000
 ENTRYPOINT ["/usr/local/bin/club-entrypoint"]

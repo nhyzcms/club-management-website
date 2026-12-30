@@ -29,6 +29,8 @@ class MessageSerializer(serializers.ModelSerializer):
         read_only_fields = ["sender", "mentions", "retracted_at", "created_at", "updated_at"]
 
     def get_is_read(self, obj):
+        if hasattr(obj, "viewer_has_read"):
+            return obj.viewer_has_read
         request = self.context.get("request")
         if request is None or not request.user.is_authenticated:
             return False
@@ -50,17 +52,9 @@ class ConversationSerializer(serializers.ModelSerializer):
         read_only_fields = ["created_at", "updated_at"]
 
     def get_last_message(self, obj):
-        """最后一条消息。
-
-        列表视图已 prefetch ``messages``（含 sender/profile），此时在内存里取最新一条；
-        若走 ``obj.messages.order_by(...).first()``，Django 会**绕过预取缓存重新查库**，
-        每个会话白多一条 SQL（实测私信列表的主要开销之一）。
-        单条会话路径（start_private 返回的新会话）没有预取，退回带 LIMIT 的查询。
-        """
-        cache = getattr(obj, "_prefetched_objects_cache", None)
-        if cache and "messages" in cache:
-            messages = list(obj.messages.all())
-            msg = max(messages, key=lambda m: (m.created_at, m.pk)) if messages else None
+        """列表批量加载每个会话的一条消息；独立调用回退到带 LIMIT 的查询。"""
+        if hasattr(obj, "latest_for_list"):
+            msg = next(iter(obj.latest_for_list), None)
         else:
             msg = obj.messages.order_by("-created_at", "-pk").first()
         if msg is None:
@@ -68,6 +62,8 @@ class ConversationSerializer(serializers.ModelSerializer):
         return MessageSerializer(msg, context=self.context).data
 
     def get_unread_count(self, obj):
+        if hasattr(obj, "viewer_unread_count"):
+            return obj.viewer_unread_count
         request = self.context.get("request")
         if request is None or not request.user.is_authenticated:
             return 0

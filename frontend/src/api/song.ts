@@ -53,7 +53,9 @@ export interface SongAnnouncement {
   id: number;
   file_name: string;
   text: string;
+  has_more_text?: boolean;
   extract_note: string;
+  extraction_pending?: boolean;
   uploaded_at: string;
   file_url: string;
   acknowledged: boolean;
@@ -599,6 +601,10 @@ export const songApi = {
     request(`/submissions/${id}/${action}/`, { method: "POST" }),
   acknowledgeAnnouncement: (): Promise<{ acknowledged: boolean }> =>
     request("/announcement/ack/", { method: "POST" }),
+  announcementText: (
+    id: number, signal: AbortSignal,
+  ): Promise<{ text: string; extract_note: string; extraction_pending: boolean }> =>
+    request(`/announcement/${id}/text/`, { signal }),
 
   adminSeasons: (): Promise<SongSeasonsResponse> => request("/admin/seasons/"),
   adminConfig: (seasonId?: number | null): Promise<SongConfig> =>

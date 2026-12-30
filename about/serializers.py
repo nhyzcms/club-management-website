@@ -147,7 +147,7 @@ class PanoramaListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Panorama
         fields = [
-            "id", "title", "description", "order", "is_published", "status",
+            "id", "title", "description", "order", "is_published", "status", "tiling_queued", "tiling_failed",
             "width", "height", "origin", "device_model", "capture_heading",
             "thumb_url", "preview_url", "created_at", "updated_at",
         ]
@@ -172,12 +172,13 @@ class PanoramaDetailSerializer(serializers.ModelSerializer):
     source_url = serializers.SerializerMethodField()
     tile_url_template = serializers.SerializerMethodField()
     metadata = serializers.SerializerMethodField()
+    error = serializers.SerializerMethodField()
 
     class Meta:
         model = Panorama
         fields = [
             "id", "title", "description", "order", "is_published",
-            "status", "error", "origin", "device_model", "metadata",
+            "status", "error", "tiling_queued", "tiling_failed", "origin", "device_model", "metadata",
             "width", "height", "projection", "source_name", "source_bytes",
             "initial_yaw", "initial_pitch", "initial_fov", "capture_heading",
             "tile_levels", "tile_url_template",
@@ -185,7 +186,7 @@ class PanoramaDetailSerializer(serializers.ModelSerializer):
             "created_by", "created_at", "updated_at",
         ]
         read_only_fields = [
-            "status", "error", "origin", "device_model", "metadata",
+            "status", "error", "tiling_queued", "tiling_failed", "origin", "device_model", "metadata",
             "width", "height", "projection", "source_name", "source_bytes",
             "capture_heading", "tile_levels", "tile_url_template",
             "preview_url", "thumb_url", "source_url",
@@ -210,6 +211,9 @@ class PanoramaDetailSerializer(serializers.ModelSerializer):
         if user and user.is_authenticated and user.has_perm("about.manage_panoramas"):
             return meta
         return _redact_metadata(meta)
+
+    def get_error(self, obj):
+        return "切片失败，请重新处理。" if obj.error else ""
 
     def get_tile_url_template(self, obj):
         return _absolute_raw(self.context, obj.tile_url_template)

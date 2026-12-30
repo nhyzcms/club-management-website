@@ -21,7 +21,7 @@ import secrets
 
 from django.utils import timezone
 
-from .geolocate import geolocate
+from .geolocate import geolocate_for_login
 from .models import AccountDevice, LoginEvent
 from .utils import device_id_from_request, get_client_ip, parse_user_agent
 
@@ -37,7 +37,8 @@ _SAFARI_RE = re.compile(r"Version/([\d.]+).*Safari/")
 
 _WINDOWS_RE = re.compile(r"Windows NT ([\d.]+)")
 _ANDROID_RE = re.compile(r"Android ([\d.]+)")
-_IOS_RE = re.compile(r"(?:iPhone|iPad|iPod).*OS ([\d_]+)")
+_IOS_DEVICE_RE = re.compile(r"iPhone|iPad|iPod")
+_IOS_VERSION_RE = re.compile(r"OS ([\d_]+)")
 _MAC_RE = re.compile(r"Mac OS X ([\d_]+)")
 
 # Android UA 的机型段：``Android 14; SM-S918B Build/…`` 或 ``Android 13; 22081212C)``
@@ -78,12 +79,27 @@ def _browser(ua: str) -> str:
     return "浏览器"
 
 
+def _ios_major_version(ua: str) -> str | None:
+    # Look for the device and version separately so repeated device names cannot
+    # make the parser rescan the same suffix. Keep the last OS token in the segment.
+    for segment in ua.split(")"):
+        device = _IOS_DEVICE_RE.search(segment)
+        if device is None:
+            continue
+        version = None
+        for match in _IOS_VERSION_RE.finditer(segment, device.end()):
+            version = match.group(1).split("_", 1)[0]
+        if version is not None:
+            return version
+    return None
+
+
 def _platform(ua: str, sec_ch_platform: str = "") -> tuple[str, str]:
     """返回 (平台名, 版本号)。版本号只保留主版本，够展示用。"""
     if m := _ANDROID_RE.search(ua):
         return "Android", m.group(1).split(".")[0]
-    if m := _IOS_RE.search(ua):
-        return "iOS", m.group(1).replace("_", ".").split(".")[0]
+    if (ios_version := _ios_major_version(ua)) is not None:
+        return "iOS", ios_version
     if _WINDOWS_RE.search(ua):
         # Windows NT 10.0 既可能是 Win10 也可能是 Win11，UA 区分不了 → 不写版本。
         return "Windows", ""
@@ -118,7 +134,7 @@ def _brand_model(ua: str, sec_ch_model: str, platform: str) -> tuple[str, str]:
 
 def parse_device(ua: str, sec_ch_model: str = "", sec_ch_platform: str = "") -> dict:
     """UA → 可展示的设备信息（brand/model 允许为空）。"""
-    ua = ua or ""
+    ua = (ua or "")[:1024]
     browser = _browser(ua)
     platform, version = _platform(ua, sec_ch_platform)
     brand, model = _brand_model(ua, sec_ch_model, platform)
@@ -149,7 +165,7 @@ def get_or_create_device(user, request):
         request.META.get("HTTP_SEC_CH_UA_PLATFORM", ""),
     )
     ip = get_client_ip(request)
-    geo = geolocate(ip)
+    geo = geolocate_for_login(ip)
     # B6：设备类型（Desktop / Mobile / Tablet / Bot）从 UA 解析，存在设备上而不是
     # 每个会话上——同一台设备不该有五种类型。
     device_type, _ = parse_user_agent(request.META.get("HTTP_USER_AGENT", ""))
@@ -213,7 +229,7 @@ def record_login_event(
 ) -> LoginEvent:
     """写一条登录事件（成功 / 失败 / 被限流都会记）。"""
     ip = get_client_ip(request)
-    geo = geolocate(ip)
+    geo = geolocate_for_login(ip)
     return LoginEvent.objects.create(
         user=user,
         device=device,

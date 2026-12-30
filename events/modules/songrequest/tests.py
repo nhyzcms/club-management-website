@@ -1228,7 +1228,7 @@ class AISafetyTests(SongFixture):
 
     def test_chat_http_error_is_actionable_and_not_retryable(self):
         with mock.patch(
-            "common.ai_openai.urllib.request.urlopen",
+            "common.ai_openai.open_provider_request",
             side_effect=urllib.error.HTTPError("https://x", 401, "Unauthorized", {}, None),
         ):
             with self.assertRaises(ai_openai.AIClientError) as ctx:
@@ -1238,7 +1238,7 @@ class AISafetyTests(SongFixture):
 
     def test_chat_server_error_is_retryable(self):
         with mock.patch(
-            "common.ai_openai.urllib.request.urlopen",
+            "common.ai_openai.open_provider_request",
             side_effect=urllib.error.HTTPError("https://x", 503, "Unavailable", {}, None),
         ):
             with self.assertRaises(ai_openai.AIClientError) as ctx:
@@ -1258,7 +1258,7 @@ class AISafetyTests(SongFixture):
         reader.read.return_value = json.dumps(body).encode()
         response = mock.MagicMock()
         response.__enter__.return_value = reader
-        with mock.patch("common.ai_openai.urllib.request.urlopen", return_value=response):
+        with mock.patch("common.ai_openai.open_provider_request", return_value=response):
             models = ai_openai.list_models(self.Cfg)
         self.assertEqual(models, ["chat-1"])
 
