@@ -99,6 +99,11 @@ urlpatterns = [
         name="song-admin-review-decision",
     ),
     path(
+        "admin/review/<int:pk>/change/",
+        views.AdminReviewChangeView.as_view(),
+        name="song-admin-review-change",
+    ),
+    path(
         "admin/review/<int:pk>/undo/",
         views.AdminReviewUndoView.as_view(),
         name="song-admin-review-undo",

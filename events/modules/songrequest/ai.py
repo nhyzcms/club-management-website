@@ -325,7 +325,7 @@ def _settle(
         ])
         lifecycle.audit(
             submission.season, None, "ai_review",
-            target_type="submission", target_id=submission.pk,
+            target_type="submission", target_id=submission.pk, submission=submission,
             detail={
                 "status": status,
                 "confidence": confidence,
@@ -354,7 +354,7 @@ def _to_manual(submission_id: int, reason: str, *, queued_at: datetime | None) -
         submission.save(update_fields=["status", "ai_comment", "ai_checked_at", "updated_at"])
         lifecycle.audit(
             submission.season, None, "ai_fallback",
-            target_type="submission", target_id=submission.pk,
+            target_type="submission", target_id=submission.pk, submission=submission,
             detail={"reason": reason[:200], "comment": submission.ai_comment},
         )
     lifecycle.notify_reviewers(submission)
@@ -496,7 +496,7 @@ def sweep_stuck(season, *, minutes: int = 10, actor=None) -> list[int]:
             submission.save(update_fields=["status", "ai_comment", "ai_checked_at", "updated_at"])
             lifecycle.audit(
                 season, actor, "ai_fallback",
-                target_type="submission", target_id=submission.pk,
+                target_type="submission", target_id=submission.pk, submission=submission,
                 detail={"reason": "timeout", "minutes": minutes},
             )
             moved.append(submission.pk)
@@ -614,7 +614,7 @@ def _apply_rereview_verdict(
         ])
         lifecycle.audit(
             locked.season, actor, "ai_rereview",
-            target_type="submission", target_id=locked.pk,
+            target_type="submission", target_id=locked.pk, submission=locked,
             detail={
                 "status_kept": locked.status,
                 "decision": verdict.get("decision", ""),

@@ -360,6 +360,7 @@ def refill_draw(
         if draw.status == SongDraw.STATUS_PLAYED:
             return draw
         season = draw.week.season
+        previous_submission = draw.submission
         excluded = {int(item) for item in (exclude_ids or []) if item}
         if draw.submission_id:
             excluded.add(draw.submission_id)
@@ -374,7 +375,7 @@ def refill_draw(
         ):
             lifecycle.audit(
                 season, actor, "redraw",
-                target_type="draw", target_id=draw.pk,
+                target_type="draw", target_id=draw.pk, submission=previous_submission,
                 detail={"reason": reason, "scope": "same_class"},
             )
             return draw
@@ -386,7 +387,7 @@ def refill_draw(
         ):
             lifecycle.audit(
                 season, actor, "redraw",
-                target_type="draw", target_id=draw.pk,
+                target_type="draw", target_id=draw.pk, submission=previous_submission,
                 detail={"reason": reason, "scope": "next_class"},
             )
             return draw
@@ -396,7 +397,7 @@ def refill_draw(
         draw.save(update_fields=["submission", "status"])
         lifecycle.audit(
             season, actor, "redraw",
-            target_type="draw", target_id=draw.pk,
+            target_type="draw", target_id=draw.pk, submission=previous_submission,
             detail={"reason": reason, "scope": "vacant"},
         )
     return draw
@@ -499,7 +500,7 @@ def undo_redraw(draw_id: int, actor) -> SongDraw:
         ])
         lifecycle.audit(
             draw.week.season, actor, "undo_redraw",
-            target_type="draw", target_id=draw.pk,
+            target_type="draw", target_id=draw.pk, submission=old,
             detail={"submission": old.pk},
         )
     lifecycle.notify_correction(old, "老师撤销了重抽，你的歌曲恢复待播")

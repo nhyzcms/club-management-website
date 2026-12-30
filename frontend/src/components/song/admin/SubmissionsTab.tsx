@@ -14,6 +14,7 @@ const STATUS_OPTIONS = [
   ["ai_pending", "AI 初审中"],
   ["manual_pending", "待人工审核"],
   ["approved", "待播放"],
+  ["manual_approved", "人工审核通过"],
   ["scheduled", "已排期"],
   ["played", "已播放"],
   ["ai_rejected", "初审未通过"],
