@@ -1,0 +1,9 @@
+[Unit]
+Description=Advance club domain state each minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+
+[Install]
+WantedBy=timers.target

@@ -20,12 +20,15 @@ from typing import Callable
 
 from django.utils import timezone
 
+from common.api_errors import PublicError
 from . import stepup, totp
 from .models import RecoveryCode, SecurityQuestion, TotpDevice
 
 
-class FactorError(Exception):
+class FactorError(PublicError):
     """验证失败；错误文案直接展示给用户。"""
+
+    code = "factor_rejected"
 
 
 @dataclass(frozen=True)
@@ -93,9 +96,9 @@ def _verify_totp(user, payload: dict) -> None:
     code = str(payload.get("code") or "").strip()
     for device in TotpDevice.objects.filter(user=user, confirmed_at__isnull=False):
         step = totp.verify(totp.decrypt_secret(device.secret_enc), code, device.last_used_step)
-        if step is not None:
-            device.last_used_step = step
-            device.save(update_fields=["last_used_step"])
+        if step is not None and TotpDevice.objects.filter(
+            pk=device.pk, confirmed_at__isnull=False, last_used_step__lt=step,
+        ).update(last_used_step=step):
             return
     raise FactorError("验证码不正确，请确认设备时间后重试。")
 
@@ -126,13 +129,11 @@ def _recovery_available(user) -> bool:
 
 def _verify_recovery(user, payload: dict) -> None:
     hashed = totp.hash_recovery_code(str(payload.get("code") or ""))
-    row = RecoveryCode.objects.filter(
+    consumed = RecoveryCode.objects.filter(
         user=user, code_hash=hashed, used_at__isnull=True
-    ).first()
-    if row is None:
+    ).update(used_at=timezone.now())
+    if not consumed:
         raise FactorError("恢复代码无效或已使用。")
-    row.used_at = timezone.now()
-    row.save(update_fields=["used_at"])
 
 
 # 注册顺序 = 展示顺序 = 强度优先（动态口令 > 邮箱 > 安全问题 > 恢复代码）

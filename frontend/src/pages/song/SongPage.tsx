@@ -731,6 +731,27 @@ function SongAnnouncementGate({
   onAck: () => void;
 }) {
   const [remaining, setRemaining] = useState(10);
+  const [fullText, setFullText] = useState<{ id: number; text: string; note: string }>();
+  useEffect(() => {
+    if (!announcement.has_more_text && !announcement.extraction_pending) return;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    const loadText = () => {
+      songApi.announcementText(announcement.id, controller.signal).then((result) => {
+        if (controller.signal.aborted) return;
+        if (result.extraction_pending) {
+          timer = window.setTimeout(loadText, 15_000);
+          return;
+        }
+        setFullText({ id: announcement.id, text: result.text, note: result.extract_note });
+      }).catch(() => {});
+    };
+    loadText();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [announcement.id, announcement.has_more_text, announcement.extraction_pending]);
   useEffect(() => {
     const startedAt = Date.now();
     const tick = () => {
@@ -742,6 +763,9 @@ function SongAnnouncementGate({
   }, [announcement.id]);
 
   const disabled = remaining > 0 || busy;
+  const currentText = fullText?.id === announcement.id ? fullText : undefined;
+  const text = currentText?.text ?? announcement.text;
+  const note = currentText?.note ?? announcement.extract_note;
   return (
     <section className="card card-pad song-announcement-gate">
       <div className="song-announcement-head">
@@ -751,11 +775,11 @@ function SongAnnouncementGate({
           {announcement.file_name} · 上传于 {fmt(announcement.uploaded_at)}
         </p>
       </div>
-      {announcement.text ? (
-        <div className="song-announcement-text">{announcement.text}</div>
+      {text ? (
+        <div className="song-announcement-text">{text}</div>
       ) : (
         <p className="song-alert song-alert-warn">
-          {announcement.extract_note || "公告正文未能提取，请打开原文件阅读。"}
+          {note || "公告正文未能提取，请打开原文件阅读。"}
         </p>
       )}
       <p>

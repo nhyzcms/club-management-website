@@ -39,6 +39,7 @@ export default function SurveyCreatorPage({
 
   useEffect(() => {
     let alive = true;
+    let instance: SurveyCreator | null = null;
     setCreator(null);
     setError("");
     setMsg("");
@@ -46,6 +47,7 @@ export default function SurveyCreatorPage({
       .then((schema) => {
         if (!alive) return;
         const c = new SurveyCreator({ showLogicTab: true, locale: SURVEY_LOCALE });
+        instance = c;
         c.JSON = schema || EMPTY_SCHEMA;
         // Creator 工具栏「保存」默认只提示本地已保存；接到后端才算真正落库。
         c.saveSurveyFunc = (saveNo: number, callback: (no: number, success: boolean) => void) => {
@@ -70,6 +72,7 @@ export default function SurveyCreatorPage({
       });
     return () => {
       alive = false;
+      instance?.dispose();
     };
   }, [load]);
 

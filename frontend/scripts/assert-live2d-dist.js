@@ -4,6 +4,8 @@
  */
 const fs = require("fs");
 const path = require("path");
+const { createHash } = require("crypto");
+const { sha256: expectedChunks } = require("./live2d-chunks.json");
 const { fingerprint } = require("./version-live2d");
 
 const distRoot = path.join(__dirname, "..", "dist", "live2d");
@@ -31,6 +33,12 @@ for (const rel of required) {
   const abs = path.join(distRoot, rel);
   if (!fs.existsSync(abs)) {
     fail(`missing ${path.join("dist", "live2d", rel)}`);
+  }
+}
+for (const [file, checksum] of Object.entries(expectedChunks)) {
+  const contents = fs.readFileSync(path.join(distRoot, "widget", file), "utf8").replace(/\r\n/g, "\n");
+  if (createHash("sha256").update(contents).digest("hex") !== checksum) {
+    fail(`widget chunk digest mismatch: ${file}`);
   }
 }
 

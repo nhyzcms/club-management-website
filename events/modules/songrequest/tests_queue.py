@@ -15,7 +15,7 @@ from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.core.management import CommandError, call_command
 from django.db import connections
-from django.test import TestCase, TransactionTestCase, skipUnlessDBFeature
+from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
 
 from . import lifecycle, queue, queue_report, services
 from .models import (
@@ -690,6 +690,14 @@ class QueueApiTests(QueueTestBase):
         self.assertEqual(resp.data["queued_count"], 3)
         self.assertEqual(len(resp.data["queue"]), 3)
         self.assertEqual(resp.data["target_size"], 3)
+
+    @override_settings(DOMAIN_MAINTENANCE_SCHEDULED=True)
+    def test_maintenance_command_refills_instead_of_read_request(self):
+        url = "/events/song/admin/queue/"
+        self.assertEqual(self.client.get(url).data["queued_count"], 0)
+        with patch("events.management.commands.maintain_domain_state.song_today", return_value=self.season.start_date):
+            call_command("maintain_domain_state", stdout=StringIO())
+        self.assertEqual(self.client.get(url).data["queued_count"], 3)
 
     def test_admin_refill_and_enqueue(self):
         resp = self.client.post("/events/song/admin/queue/refill/")

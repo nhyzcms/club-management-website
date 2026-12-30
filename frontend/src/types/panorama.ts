@@ -25,6 +25,8 @@ export interface PanoramaListItem {
   order: number;
   is_published: boolean;
   status: PanoramaStatus;
+  tiling_queued?: boolean;
+  tiling_failed?: boolean;
   width: number;
   height: number;
   origin: PanoramaOrigin;

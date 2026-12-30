@@ -245,7 +245,10 @@ class NewsDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializer):
         """封面存在则（重新）生成缩略图；失败静默（列表回退原图）。"""
         if not news.cover_image:
             return
-        content = make_cover_thumbnail(news.cover_image)
+        try:
+            content = make_cover_thumbnail(news.cover_image)
+        finally:
+            news.cover_image.close()
         if content is None:
             return
         if news.cover_thumbnail:

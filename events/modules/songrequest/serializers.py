@@ -131,8 +131,8 @@ class AIConfigInput(serializers.Serializer):
     def validate_base_url(self, value):
         try:
             return ai_openai.validate_base_url(value or "")
-        except ValueError as exc:
-            raise serializers.ValidationError(str(exc)) from exc
+        except ai_openai.InvalidProviderURL as exc:
+            raise serializers.ValidationError(exc.public_message, code=exc.code) from exc
 
     def validate_model(self, value):
         return (value or "").strip()
@@ -143,8 +143,8 @@ class AIConfigInput(serializers.Serializer):
     def validate_search_base_url(self, value):
         try:
             return ai_openai.validate_base_url(value or "")
-        except ValueError as exc:
-            raise serializers.ValidationError(str(exc)) from exc
+        except ai_openai.InvalidProviderURL as exc:
+            raise serializers.ValidationError(exc.public_message, code=exc.code) from exc
 
 
 class AIConfigProbeInput(AIConfigInput):

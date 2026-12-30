@@ -15,26 +15,26 @@ export function usePagedList<T>(
   filters: Record<string, string | undefined> = {},
   enabled = true,
 ) {
+  const filterKey = useMemo(() => JSON.stringify(filters), [filters]);
   const [data, setData] = useState<T[]>([]);
   const [count, setCount] = useState(0);
   const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(!enabled);
   const [error, setError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [previousFilterKey, setPreviousFilterKey] = useState(filterKey);
 
-  const filterKey = useMemo(() => JSON.stringify(filters), [filters]);
+  if (previousFilterKey !== filterKey) {
+    setPreviousFilterKey(filterKey);
+    setPage(1);
+    setError(null);
+  }
 
   // fetcher 经 ref 调用：调用方常传内联箭头，直接进 deps 会随渲染换身份导致重复请求
   const fetcherRef = useRef(fetcher);
   useEffect(() => {
     fetcherRef.current = fetcher;
   });
-
-  // 筛选/搜索变化 → 回到第 1 页（并清掉旧的错误提示）
-  useEffect(() => {
-    setPage(1);
-    setError(null);
-  }, [filterKey]);
 
   useEffect(() => {
     if (!enabled) {

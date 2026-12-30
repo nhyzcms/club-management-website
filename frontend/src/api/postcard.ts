@@ -117,9 +117,9 @@ const realPostcardApi = {
     request<RegisterResult>("/register/", { method: "POST", body: data }),
 
   /** 历史登记记录（三轨归属自动匹配）。 */
-  my: (fingerprint: string) =>
-    request<{ results: PostcardRegistrationSummary[] }>(
-      `/my/?fingerprint=${encodeURIComponent(fingerprint)}`,
+  my: (fingerprint: string, page = 1) =>
+    request<{ results: PostcardRegistrationSummary[]; next?: string | null }>(
+      `/my/?fingerprint=${encodeURIComponent(fingerprint)}&page=${page}`,
     ),
 
   detail: (regCode: string, fingerprint: string, submissionId?: number) =>

@@ -1,4 +1,3 @@
-from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.generics import RetrieveUpdateAPIView
@@ -19,8 +18,7 @@ from .serializers import (
     PanoramaListSerializer,
     validate_about_document,
 )
-from .services import PanoramaImportError, import_panorama, process_panorama
-
+from .services import PanoramaImportError, import_panorama, queue_panorama
 
 class AboutPageView(RetrieveUpdateAPIView):
     """GET /about/ 公开聚合；PUT /about/overview/ 由 ClubOverviewView 处理。
@@ -167,10 +165,11 @@ class PanoramaViewSet(viewsets.ModelViewSet):
                 order=max(0, min(_as_int(request.data.get("order"), 0), 9999)),
                 is_published=_as_bool(request.data.get("is_published"), True),
                 user=request.user if request.user.is_authenticated else None,
+                defer_tiling=True,
             )
         except PanoramaImportError as exc:
             return Response(
-                {"detail": str(exc), "reason": exc.reason},
+                exc.payload(reason=exc.reason),
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -189,15 +188,10 @@ class PanoramaViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
-            process_panorama(panorama)
-        except Exception as exc:  # noqa: BLE001 —— 切片失败如实回报，不 500
-            Panorama.objects.filter(pk=panorama.pk).exclude(status=Panorama.STATUS_READY).update(
-                status=Panorama.STATUS_FAILED,
-                error=f"{exc.__class__.__name__}: {exc}"[:2000],
-                updated_at=timezone.now(),
-            )
-            return Response(
-                {"detail": f"切片失败：{exc}", "reason": "processing_failed"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        return Response(PanoramaDetailSerializer(panorama, context={"request": request}).data)
+            queue_panorama(panorama)
+        except Panorama.DoesNotExist:
+            return Response({"detail": "全景图已删除。"}, status=status.HTTP_404_NOT_FOUND)
+        return Response(
+            PanoramaDetailSerializer(panorama, context={"request": request}).data,
+            status=status.HTTP_202_ACCEPTED,
+        )

@@ -28,7 +28,7 @@ from __future__ import annotations
 import random
 
 from django.db import transaction
-from django.db.models import Count, F, Max, Q
+from django.db.models import Case, Count, Exists, F, Max, OuterRef, Q, Subquery, When
 from django.utils import timezone
 
 from . import lifecycle
@@ -281,7 +281,7 @@ def _lock_season_for_item(item_id: int) -> tuple[SongSeason, SongQueueItem]:
     return season, item
 
 
-def _validate_student(item, submission, student, *, success_count=0):
+def _validate_student(item, submission, student, *, success_count=0, conflicts=None):
     if (
         item.grade_id != student.grade_id
         or not item.grade.active
@@ -292,13 +292,18 @@ def _validate_student(item, submission, student, *, success_count=0):
         raise lifecycle.SongStateError("学生班级或年级已变化或停用")
     if student.success_count != success_count:
         raise lifecycle.SongStateError("该同学的播放次数已变化")
-    if SongSubmission.objects.filter(
-        student_id=submission.student_id, status__in=SongSubmission.POOL_STATUSES,
-    ).exclude(pk=submission.pk).exists():
+    if conflicts is None:
+        conflicts = (
+            SongSubmission.objects.filter(
+                student_id=submission.student_id, status__in=SongSubmission.POOL_STATUSES,
+            ).exclude(pk=submission.pk).exists(),
+            SongQueueItem.objects.filter(
+                submission=submission, status__in=SongQueueItem.EFFECTIVE_STATUSES,
+            ).exclude(pk=item.pk).exists(),
+        )
+    if conflicts[0]:
         raise lifecycle.SongStateError("该同学已有其他待播 / 已排期歌曲")
-    if SongQueueItem.objects.filter(
-        submission=submission, status__in=SongQueueItem.EFFECTIVE_STATUSES,
-    ).exclude(pk=item.pk).exists():
+    if conflicts[1]:
         raise lifecycle.SongStateError("这首歌已有其他待播或播放记录")
 
 
@@ -586,6 +591,28 @@ def _redraw_original(item):
     return original
 
 
+def with_undo_state(items):
+    """Load the relationships and conflict flags needed to render the undo controls."""
+    effective = SongQueueItem.objects.filter(status__in=SongQueueItem.EFFECTIVE_STATUSES)
+    occupant = effective.filter(season_id=OuterRef("season_id"), position=OuterRef("position"))
+    return items.select_related(
+        "grade", "klass", "submission__student__user__identity_record",
+        "replaces__grade", "replaces__klass", "replaces__submission__student",
+    ).annotate(
+        undo_original_id=Case(When(status=QUEUED, then=F("replaces_id")), default=F("pk")),
+        undo_submission_id=Case(When(status=QUEUED, then=F("replaces__submission_id")), default=F("submission_id")),
+        undo_student_id=Case(When(status=QUEUED, then=F("replaces__submission__student_id")), default=F("submission__student_id")),
+        undo_occupant_status=Subquery(occupant.order_by("pk").values("status")[:1]),
+        undo_occupant_submission_status=Subquery(occupant.order_by("pk").values("submission__status")[:1]),
+        undo_pool_conflict=Exists(SongSubmission.objects.filter(
+            student_id=OuterRef("undo_student_id"), status__in=SongSubmission.POOL_STATUSES,
+        ).exclude(pk=OuterRef("undo_submission_id"))),
+        undo_queue_conflict=Exists(effective.filter(
+            submission_id=OuterRef("undo_submission_id"),
+        ).exclude(pk=OuterRef("undo_original_id"))),
+    )
+
+
 def can_undo(item, action):
     """使用与写入相同的业务检查，提交时在锁内再确认。"""
     try:
@@ -594,7 +621,14 @@ def can_undo(item, action):
             replacement = item
             expected_status = SongSubmission.STATUS_APPROVED
         else:
-            replacement = _invalid_replacement(item)
+            if hasattr(item, "undo_occupant_status"):
+                if item.status != INVALID or item.undo_occupant_status == PLAYED:
+                    return False
+                if item.undo_occupant_status and item.undo_occupant_submission_status != SongSubmission.STATUS_SCHEDULED:
+                    return False
+                replacement = None
+            else:
+                replacement = _invalid_replacement(item)
             original = item
             expected_status = SongSubmission.STATUS_INVALID
         submission = original.submission
@@ -605,7 +639,10 @@ def can_undo(item, action):
             or replacement.submission.status != SongSubmission.STATUS_SCHEDULED
         ):
             return False
-        _validate_student(original, submission, submission.student)
+        conflicts = None
+        if hasattr(item, "undo_pool_conflict"):
+            conflicts = (item.undo_pool_conflict, item.undo_queue_conflict)
+        _validate_student(original, submission, submission.student, conflicts=conflicts)
     except lifecycle.SongStateError:
         return False
     return True

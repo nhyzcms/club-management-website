@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { messagingApi } from "../api/messaging";
 import { onMessagingEvent, onMessagingOpen, subscribeThread, unsubscribeThread } from "../api/messagingSocket";
 import { api } from "../api/client";
+import { startVisibleInterval } from "../utils/visibleInterval";
 import { useSitePolicy } from "../api/sitePolicy";
 import { useEmbedMode } from "../embed";
 import { useLoginModal } from "./LoginModalProvider";
@@ -32,7 +33,7 @@ function renderBody(text: string) {
   return highlightMentions(text);
 }
 
-function CommentItem({
+const CommentItem = memo(function CommentItemView({
   comment,
   depth,
   maxDepth,
@@ -68,13 +69,14 @@ function CommentItem({
   const showRetract = isMine && !gone && leaf && withinRetractWindow(comment.created_at, now);
   const showDelete = canManage && !comment.deleted_at;
   const showReply = canReply && depth < maxDepth && !comment.retracted_at;
+  const formattedTime = useMemo(() => new Date(comment.created_at).toLocaleString("zh-CN"), [comment.created_at]);
 
   return (
     <div className={"comment-item" + (depth > 1 ? " is-nested" : "")}>
       <div className="comment-meta">
         <Link to={`/u/${comment.author.id}`}><Avatar user={comment.author} size="sm" /></Link>
         <Link to={`/u/${comment.author.id}`}>{comment.author.nickname || comment.author.username}</Link>
-        <span className="comment-time">{new Date(comment.created_at).toLocaleString("zh-CN")}</span>
+        <span className="comment-time">{formattedTime}</span>
       </div>
       <div className={"comment-body" + (gone ? " is-gone" : "")}>
         {gone ? body : renderBody(body)}
@@ -110,9 +112,13 @@ function CommentItem({
       ))}
     </div>
   );
-}
+});
 
 export default function CommentSection({ host }: { host: CommentHost }) {
+  return <HostCommentSection key={JSON.stringify(hostQuery(host))} host={host} />;
+}
+
+function HostCommentSection({ host }: { host: CommentHost }) {
   const embed = useEmbedMode();
   const policy = useSitePolicy();
   const { openLogin } = useLoginModal();
@@ -136,17 +142,26 @@ export default function CommentSection({ host }: { host: CommentHost }) {
   const [now, setNow] = useState(Date.now());
   const maxDepth = policy.comment_max_depth || 8;
   const hostKey = JSON.stringify(hostQuery(host));
+  const listRequest = useRef(0);
+  const replacing = useRef(false);
 
   const loadComments = useCallback((threadId: number, pageNum = 1, append = false) => {
+    if (append && replacing.current) return Promise.resolve();
+    const request = ++listRequest.current;
+    if (!append) replacing.current = true;
     return messagingApi.listComments(threadId, pageNum)
       .then((d) => {
+        if (request !== listRequest.current) return;
         setRoots((prev) => append ? [...prev, ...(d.results || [])] : (d.results || []));
         setCount(typeof d.count === "number" ? d.count : 0);
         setHasMore(d.next != null);
         setPage(pageNum);
       })
       .catch(() => {
-        if (!append) setRoots([]);
+        if (request === listRequest.current && !append) setRoots([]);
+      })
+      .finally(() => {
+        if (request === listRequest.current && !append) replacing.current = false;
       });
   }, []);
 
@@ -171,7 +186,7 @@ export default function CommentSection({ host }: { host: CommentHost }) {
         return loadComments(t.id, 1, false);
       })
       .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+    return () => { cancelled = true; listRequest.current++; };
     // host 以 query 键稳定，避免父组件每次 render 新对象导致重拉
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [embed, hostKey, loadComments]);
@@ -196,17 +211,18 @@ export default function CommentSection({ host }: { host: CommentHost }) {
       .catch(() => { setLoggedIn(false); setVerified(false); setCurrentUser(null); setSiteMuted(false); });
   }, [embed]);
 
-  useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), 15000);
-    return () => window.clearInterval(t);
-  }, []);
+  useEffect(() => startVisibleInterval(() => setNow(Date.now()), 15000), []);
 
   useEffect(() => {
     if (!thread) return;
     const threadId = thread.id;
+    let threadRequest = 0;
     subscribeThread(threadId);
     const refetch = () => {
-      messagingApi.getThread(host).then(setThread).catch(() => {});
+      const request = ++threadRequest;
+      messagingApi.getThread(host).then((value) => {
+        if (request === threadRequest) setThread(value);
+      }).catch(() => {});
       loadComments(threadId, 1, false);
     };
     const offOpen = onMessagingOpen(refetch);
@@ -215,14 +231,13 @@ export default function CommentSection({ host }: { host: CommentHost }) {
       if (Number(ev.payload?.thread_id) === threadId) refetch();
     });
     return () => {
+      threadRequest++;
       unsubscribeThread(threadId);
       offOpen();
       offEv();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [thread?.id, loadComments]);
-
-  if (embed || hidden || (!loading && !thread)) return null;
 
   const canManage = !!thread?.can_manage;
   const canPost = !!thread && thread.status === "open" && loggedIn && verified && !siteMuted;
@@ -255,7 +270,7 @@ export default function CommentSection({ host }: { host: CommentHost }) {
     }
   };
 
-  const retract = async (c: Comment) => {
+  const retract = useCallback(async (c: Comment) => {
     setBusyId(c.id);
     setError("");
     try {
@@ -266,9 +281,9 @@ export default function CommentSection({ host }: { host: CommentHost }) {
     } finally {
       setBusyId(null);
     }
-  };
+  }, []);
 
-  const tombstone = async (c: Comment) => {
+  const tombstone = useCallback(async (c: Comment) => {
     if (!window.confirm("删除后显示「该评论已删除」，回复仍保留。确定？")) return;
     setBusyId(c.id);
     setError("");
@@ -280,7 +295,12 @@ export default function CommentSection({ host }: { host: CommentHost }) {
     } finally {
       setBusyId(null);
     }
-  };
+  }, []);
+
+  const reply = useCallback((parent: Comment) => {
+    setReplyTo(parent);
+    setDraft((draft) => draft || `@${parent.author.username} `);
+  }, []);
 
   const setStatus = async (status: ThreadStatus) => {
     if (!thread || status === thread.status) return;
@@ -293,7 +313,7 @@ export default function CommentSection({ host }: { host: CommentHost }) {
     }
   };
 
-  if (!policy.comments_enabled) {
+  if (embed || hidden || (!loading && !thread) || !policy.comments_enabled) {
     // 站点策略关闭评论区：整个组件不渲染（新闻 / 活动 / 任务详情页随之隐藏）。
     return null;
   }
@@ -342,7 +362,7 @@ export default function CommentSection({ host }: { host: CommentHost }) {
               canReply={canPost}
               now={now}
               busyId={busyId}
-              onReply={(parent) => { setReplyTo(parent); setDraft((d) => d || `@${parent.author.username} `); }}
+              onReply={reply}
               onRetract={retract}
               onDelete={tombstone}
             />

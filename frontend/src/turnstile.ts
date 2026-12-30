@@ -6,6 +6,7 @@
  */
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { useSitePolicy, useSitePolicyReady } from "./api/sitePolicy";
+import { loadExternalScript } from "./utils/loadExternalScript";
 
 const SCRIPT_ID = "cf-turnstile-api";
 const SCRIPT_SRC =
@@ -29,25 +30,7 @@ declare global {
   }
 }
 
-function loadTurnstileScript(): Promise<void> {
-  if (window.turnstile) return Promise.resolve();
-  const existing = document.getElementById(SCRIPT_ID) as HTMLScriptElement | null;
-  if (existing) {
-    return new Promise((resolve, reject) => {
-      existing.addEventListener("load", () => resolve(), { once: true });
-      existing.addEventListener("error", () => reject(new Error("turnstile")), { once: true });
-    });
-  }
-  return new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    script.id = SCRIPT_ID;
-    script.src = SCRIPT_SRC;
-    script.async = true;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error("turnstile"));
-    document.head.appendChild(script);
-  });
-}
+const loadTurnstileScript = loadExternalScript(SCRIPT_ID, SCRIPT_SRC, () => window.turnstile);
 
 export function renderTurnstile(
   container: HTMLElement,
@@ -67,12 +50,14 @@ export function renderTurnstile(
 }
 
 /** 自研 PoW（2026-12-25 新风控）：找 nonce 使 sha256(salt:nonce) 前 difficulty bit 为 0。 */
-async function solvePow(salt: string, difficulty: number): Promise<string> {
+async function solvePow(salt: string, difficulty: number, signal: AbortSignal): Promise<string> {
   const enc = new TextEncoder();
   const fullBytes = Math.floor(difficulty / 8);
   const rem = difficulty % 8;
   const mask = rem ? (0xff << (8 - rem)) & 0xff : 0;
   for (let nonce = 0; nonce < 2_000_000; nonce++) {
+    if (nonce > 0 && nonce % 256 === 0) await new Promise((resolve) => window.setTimeout(resolve, 0));
+    if (signal.aborted) throw new DOMException("请求已取消", "AbortError");
     const buf = await crypto.subtle.digest("SHA-256", enc.encode(`${salt}:${nonce}`));
     const bytes = new Uint8Array(buf);
     let ok = true;
@@ -111,13 +96,14 @@ export function useTurnstile(active = true): {
   // 自研 PoW 模式（CHALLENGE_MODE=pow）：拉参数 → 浏览器算 nonce → token = JSON 凭据
   useEffect(() => {
     if (!powMode || !active) return;
-    let cancelled = false;
+    const controller = new AbortController();
     setToken("");
     const run = async () => {
       try {
         const res = await fetch("/auth/pow-challenge/", {
           credentials: "same-origin",
           cache: "no-store",
+          signal: controller.signal,
         });
         if (!res.ok) throw new Error("pow issue");
         const q = (await res.json()) as {
@@ -126,15 +112,15 @@ export function useTurnstile(active = true): {
           expires: number;
           sig: string;
         };
-        const nonce = await solvePow(q.salt, q.difficulty);
-        if (!cancelled) setToken(JSON.stringify({ ...q, nonce }));
+        const nonce = await solvePow(q.salt, q.difficulty, controller.signal);
+        if (!controller.signal.aborted) setToken(JSON.stringify({ ...q, nonce }));
       } catch {
-        if (!cancelled) setToken("");
+        if (!controller.signal.aborted) setToken("");
       }
     };
     void run();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [powMode, active, powGen]);
 

@@ -1,4 +1,4 @@
-from django.db.models import F
+from django.db.models import BooleanField, Count, Exists, F, OuterRef, Value
 import hashlib
 from django.core.exceptions import ValidationError
 from rest_framework import status, viewsets
@@ -32,8 +32,12 @@ class TutorialViewSet(viewsets.ModelViewSet):
     ordering = ["-created_at"]
 
     def get_queryset(self):
-        qs = Tutorial.objects.select_related("uploader", "uploader__profile").prefetch_related("favorites")
         user = self.request.user
+        own_favorite = TutorialFavorite.objects.filter(tutorial_id=OuterRef("pk"), user_id=user.pk)
+        qs = Tutorial.objects.select_related("uploader", "uploader__profile").annotate(
+            feed_favorite_count=Count("favorites"),
+            feed_favorited=Exists(own_favorite) if user.is_authenticated else Value(False, output_field=BooleanField()),
+        )
         if self.action in ("list", "mine"):
             qs = with_review_status(qs.select_related("uploader__lifecycle"))
         if self.action == "list":

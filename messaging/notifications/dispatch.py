@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
 from collections.abc import Iterable, Mapping
 
 from django.conf import settings
@@ -43,6 +44,9 @@ def dispatch(
         data.setdefault("actor_id", getattr(actor, "pk", None))
         data.setdefault("actor_username", getattr(actor, "username", ""))
     dedup_key = source.dedup_key(event, data)
+    recipients = list(recipients)
+    if len(recipients) > 1 and not dedup_key:
+        return _dispatch_broadcast(source, event, data, recipients)
 
     rows: list = []
     for user in recipients:
@@ -53,6 +57,39 @@ def dispatch(
         if created:
             _deliver(row)
         rows.append(row)
+    return rows
+
+
+@transaction.atomic
+def _dispatch_broadcast(source, event: str, data: Mapping, recipients: list) -> list:
+    preferences = defaultdict(dict)
+    subscriptions = NotificationSubscription.objects.filter(
+        user_id__in=[user.pk for user in recipients], source_key=source.key,
+    ).values_list("user_id", "channel_key", "enabled")
+    for recipient_id, channel_key, enabled in subscriptions:
+        preferences[recipient_id][channel_key] = enabled
+
+    rows = Notification.objects.bulk_create([
+        Notification(recipient=user, category=source.key, event=event, payload=data)
+        for user in recipients if preferences[user.pk].get("site", True)
+    ], batch_size=500)
+    channels = [channel for channel in all_channels() if channel.key != "site"]
+    deliveries = []
+    for row in rows:
+        transaction.on_commit(lambda row=row: _push(row))
+        settings_for_user = preferences[row.recipient_id]
+        for channel in channels:
+            if not settings_for_user.get(channel.key, channel.key in source.default_channels):
+                continue
+            try:
+                available = channel.is_available(row.recipient)
+            except Exception:  # pragma: no cover - 防御性
+                available = False
+            if available:
+                deliveries.append(NotificationDelivery(notification=row, channel_key=channel.key))
+
+    for delivery in NotificationDelivery.objects.bulk_create(deliveries, batch_size=500):
+        _schedule_delivery(delivery)
     return rows
 
 
@@ -232,12 +269,13 @@ def _deliver(row: Notification) -> None:
             notification=row,
             channel_key=key,
         )
-        # 事务中调用时挂到提交后投递，避免「邮件已发、数据回滚」的幽灵通知。
-        if getattr(settings, "NOTIFICATIONS_DELIVERY_ASYNC", False):
-            # 异步（默认）：只入队——进程内队列 + 守护线程消费（notifications/queue.py）
-            from .queue import enqueue
+        _schedule_delivery(delivery)
 
-            transaction.on_commit(lambda d=delivery: enqueue(d.pk))
-        else:
-            # 同步（回退路径）：请求内投递，失败仅留痕、不重试
-            transaction.on_commit(lambda d=delivery: deliver(d))
+
+def _schedule_delivery(delivery: NotificationDelivery) -> None:
+    if getattr(settings, "NOTIFICATIONS_DELIVERY_ASYNC", False):
+        from .queue import enqueue
+
+        transaction.on_commit(lambda: enqueue(delivery.pk))
+    else:
+        transaction.on_commit(lambda: deliver(delivery))

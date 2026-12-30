@@ -27,7 +27,7 @@ class JoinQuestionnaireSerializer(serializers.ModelSerializer):
         try:
             return validate_schema_dict(value)
         except InvalidSurveySchema as e:
-            raise serializers.ValidationError(str(e))
+            raise serializers.ValidationError(e.public_message, code=e.code) from e
 
 
 class JoinResponseSerializer(serializers.ModelSerializer):

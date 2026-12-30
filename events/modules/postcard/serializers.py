@@ -180,6 +180,10 @@ class AIConfigInput(serializers.Serializer):
     """AI 审核配置写入（全局单例）。``api_key`` 留空 = 保持原值（写后不可读，
     前端拿不到明文，只能整体换新）。"""
 
+    default_error_messages = {
+        "invalid_base_url": "请输入有效的 HTTP(S) 服务地址，且地址不能指向本机或内网。",
+    }
+
     base_url = serializers.CharField(required=False, allow_blank=True, max_length=256, trim_whitespace=True)
     api_key = serializers.CharField(required=False, allow_blank=True, max_length=512, trim_whitespace=True)
     model = serializers.CharField(required=False, allow_blank=True, max_length=128, trim_whitespace=True)
@@ -215,9 +219,10 @@ class AIConfigInput(serializers.Serializer):
     agent_max_steps = serializers.IntegerField(required=False, min_value=2, max_value=12)
 
     def validate_base_url(self, value):
-        if value and not value.startswith(("http://", "https://")):
-            raise serializers.ValidationError("Base URL 必须以 http(s):// 开头")
-        return value.rstrip("/")
+        try:
+            return ai_openai.validate_base_url(value or "").rstrip("/")
+        except ValueError:
+            self.fail("invalid_base_url")
 
     def validate_extra_headers(self, value):
         for key, val in (value or {}).items():
@@ -236,8 +241,8 @@ class AIConfigInput(serializers.Serializer):
     def validate_search_base_url(self, value):
         try:
             return ai_openai.validate_base_url(value or "")
-        except ValueError as exc:
-            raise serializers.ValidationError(str(exc)) from exc
+        except ValueError:
+            self.fail("invalid_base_url")
 
 
 class ReviewDecisionInput(serializers.Serializer):
@@ -280,10 +285,10 @@ _CODE_FAILED = {PostcardPhoto.REVIEW_AI_FAILED, PostcardPhoto.REVIEW_MANUAL_FAIL
 _CODE_PASSED = {PostcardPhoto.REVIEW_AI_PASSED, PostcardPhoto.REVIEW_MANUAL_PASSED}
 
 
-def code_granted(reg: PostcardRegistration) -> bool:
+def code_granted(reg: PostcardRegistration, *, items=None) -> bool:
     """这条提交现在是否该把 6 位登记码发给用户。"""
     states: set[str] = set()
-    for item in reg.items.all():
+    for item in reg.items.all() if items is None else items:
         for photo in item.photos.all():
             states.add(photo.review_state)
     if states & _CODE_FAILED:
@@ -309,7 +314,13 @@ def registration_summary(
     ``force_code=True``：调用方已出示完整登记码（详情 / 管理端），照原样返回；
     否则按发放规则掩码，避免「审核未过也拿到能力凭证」。
     """
-    granted = force_code or code_granted(reg)
+    items = None
+    if include_items:
+        if "items" in getattr(reg, "_prefetched_objects_cache", {}):
+            items = sorted(reg.items.all(), key=lambda item: item.barcode.code)
+        else:
+            items = list(reg.items.select_related("barcode").prefetch_related("photos").order_by("barcode__code"))
+    granted = force_code or code_granted(reg, items=items)
     data = {
         "reg_code": reg.reg_code if granted else mask_code(reg.reg_code),
         "code_granted": granted,
@@ -324,7 +335,7 @@ def registration_summary(
         "created_at": reg.created_at.isoformat(),
         "updated_at": reg.updated_at.isoformat(),
     }
-    if include_items:
+    if items is not None:
         data["items"] = [
             {
                 "id": item.pk,
@@ -333,6 +344,6 @@ def registration_summary(
                 "status_label": item.get_status_display(),
                 **item_review_info(item),
             }
-            for item in reg.items.select_related("barcode").prefetch_related("photos").order_by("barcode__code")
+            for item in items
         ]
     return data

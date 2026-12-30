@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import logging
 import re
 import secrets
@@ -60,6 +61,7 @@ MAX_COOKIE_VALUE_LEN = 128
 #: 发号计数（每 IP 每日新签发数）。缓存不可用时降级为不计数。
 ISSUE_CACHE_KEY = "devtok:issue:{ip}:{day}"
 ISSUE_CACHE_TTL = 48 * 3600
+LEDGER_CACHE_KEY = "devtok:ledger:{network}:{day}"
 
 #: 风控：同 IP 每小时新令牌数 / 同令牌每日 IP 跳变数。
 BURST_CACHE_KEY = "devtok:ipnew:{ip}:{hour}"
@@ -205,7 +207,7 @@ def ua_family_of(token_id: str) -> str:
         return ""
     fam = str(fam or "")
     try:
-        cache.set(key, fam, None)
+        cache.set(key, fam, USED_CACHE_TTL)
     except Exception:  # pragma: no cover
         pass
     return fam
@@ -256,18 +258,29 @@ def record_issue(token_id: str, request) -> bool:
     )
     count = _bump(ISSUE_CACHE_KEY.format(ip=ip or "unknown", day=day), ISSUE_CACHE_TTL)
     over_limit = bool(limit and count > limit)
+    hard_cap = max(1, limit) * 2 if limit else 0
+    allow_ledger = count > 0 and (not hard_cap or count <= hard_cap)
+    if allow_ledger and hard_cap:
+        try:
+            address = ipaddress.ip_address(ip)
+            network = ipaddress.ip_network((address, 64 if address.version == 6 else 24), strict=False)
+        except ValueError:
+            network = None
+        if network is not None:
+            network_count = _bump(LEDGER_CACHE_KEY.format(network=network, day=day), ISSUE_CACHE_TTL)
+            network_cap = hard_cap if network.version == 6 else hard_cap * 16
+            allow_ledger = 0 < network_count <= network_cap
 
     # UA 家族哈希：先进缓存（超 hard_cap 不落台账的令牌也能做 UA 比对）
     ua = request.META.get("HTTP_USER_AGENT", "")
     family = _ua_family(ua)
     if family:
         try:
-            cache.set(UA_FAMILY_CACHE_KEY.format(token=token_id), family, None)
+            cache.set(UA_FAMILY_CACHE_KEY.format(token=token_id), family, USED_CACHE_TTL if allow_ledger else ISSUE_CACHE_TTL)
         except Exception:  # pragma: no cover
             pass
 
-    hard_cap = max(1, limit) * 2 if limit else 0
-    if hard_cap and count > hard_cap:
+    if not allow_ledger:
         return over_limit
 
     try:
@@ -341,7 +354,9 @@ def purge_unactivated(
     )
     if not ids:
         return 0
-    deleted, _ = DeviceToken.objects.filter(id__in=ids).delete()
+    deleted, _ = DeviceToken.objects.filter(
+        id__in=ids, last_seen_at__isnull=True, revoked_at__isnull=True, issued_at__lt=cutoff,
+    ).delete()
     return deleted
 
 
@@ -357,7 +372,12 @@ def maybe_purge_unactivated() -> None:
     except Exception:  # pragma: no cover - 缓存故障：跳过本轮
         return
     try:
-        removed = purge_unactivated()
+        removed = 0
+        for _ in range(4):
+            batch_removed = purge_unactivated()
+            removed += batch_removed
+            if batch_removed < GC_BATCH:
+                break
         if removed:
             logger.info("device_token 未激活回收 %d 行", removed)
     except Exception:  # pragma: no cover - 回收失败不影响请求

@@ -1,5 +1,6 @@
 """风控系统后台（riskboard）：单例策略 + 总览数据 + admin 页面。"""
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.auth.models import User
 from django.core.cache import cache
@@ -32,7 +33,8 @@ class RiskPolicyModelTest(TestCase):
         self.assertFalse(get_policy().risk_score_enabled)  # 先缓存一份
         row = RiskPolicy(pk=99, risk_score_enabled=True, challenge_mode="pow",
                          challenge_difficulty=12)
-        row.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            row.save()
         self.assertEqual(row.pk, 1)
         self.assertEqual(RiskPolicy.objects.count(), 1)
         policy = get_policy()
@@ -115,15 +117,16 @@ class AdminPageTest(TestCase):
         self.assertIn("已关闭", body)
 
     def test_post_toggles_switches(self):
-        resp = self.client.post("/admin/riskboard/riskpolicy/1/change/", {
-            "risk_score_enabled": "on",
-            "risk_challenge_enabled": "on",
-            "challenge_mode": "pow",
-            "challenge_difficulty": "12",
-            "risk_throttle_rpm": "60",
-            "observe_intel_daily_limit": "200",
-            "observe_intel_high_band_probability": "50",
-        })
+        with self.captureOnCommitCallbacks(execute=True):
+            resp = self.client.post("/admin/riskboard/riskpolicy/1/change/", {
+                "risk_score_enabled": "on",
+                "risk_challenge_enabled": "on",
+                "challenge_mode": "pow",
+                "challenge_difficulty": "12",
+                "risk_throttle_rpm": "60",
+                "observe_intel_daily_limit": "200",
+                "observe_intel_high_band_probability": "50",
+            })
         self.assertEqual(resp.status_code, 302)
         row = RiskPolicy.objects.get(pk=1)
         self.assertTrue(row.risk_score_enabled)
@@ -659,6 +662,21 @@ class StatsOverviewTest(TestCase):
         self.assertEqual(rows[0]["intel"].ip, "203.0.113.5")
         self.assertEqual(rows[0]["intel"].country, "美国")
         self.assertEqual(rows[0]["recent"][0]["score"], 90)
+
+    def test_paginated_snapshots_reuse_rollup_and_limit_recent_history(self):
+        from riskboard.score_store import record_score_snapshot
+
+        current = risk_score._bucket()
+        for offset in range(3, 15):
+            record_score_snapshot(
+                self.prefix_a, current - offset, score=40, band="observe", categories=[], signals=[],
+            )
+        with patch.object(overview, "_snapshot_rollup", wraps=overview._snapshot_rollup) as rollup:
+            page = overview.collect_stats(query="203.0.113.5")
+            overview.collect_stats(query="198.51.100.7")
+        rollup.assert_called_once()
+        self.assertEqual(len(page["rows"][0]["recent"]), 8)
+        self.assertEqual(page["rows"][0]["recent"][0]["score"], 90)
 
     def test_empty_stats(self):
         from riskboard.models import ScoreSnapshot

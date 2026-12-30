@@ -5,6 +5,8 @@ and live2d-widget-model-* demo packs.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import shutil
 import subprocess
@@ -16,34 +18,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 VENDOR = ROOT / "frontend" / "vendor" / "live2d"
 WIDGET_TAG = "v0.9.2"
-WIDGET_BASE = f"https://cdn.jsdelivr.net/gh/stevenjoezhang/live2d-widget@{WIDGET_TAG}"
-WIDGET_CHUNK_BASE = "https://cdn.jsdelivr.net/gh/stevenjoezhang/live2d-widget@master/dist"
+WIDGET_REVISION = "85a18087db3d9ebe32c1ffddd3c934ed9d4b9ae7"
+WIDGET_BASE = f"https://cdn.jsdelivr.net/gh/stevenjoezhang/live2d-widget@{WIDGET_REVISION}"
+WIDGET_CHUNKS = json.loads(Path(__file__).with_name("live2d-chunks.json").read_text(encoding="utf-8"))
+WIDGET_CHUNK_BASE = f"https://cdn.jsdelivr.net/gh/stevenjoezhang/live2d-widget@{WIDGET_CHUNKS['revision']}/dist"
 MODEL_REGISTRY = "https://registry.npmmirror.com"
-MODEL_VERSION = "1.0.5"
-
-MODEL_PACKAGES = [
-    "live2d-widget-model-chitose",
-    "live2d-widget-model-epsilon2_1",
-    "live2d-widget-model-gf",
-    "live2d-widget-model-haru",
-    "live2d-widget-model-haruto",
-    "live2d-widget-model-hibiki",
-    "live2d-widget-model-hijiki",
-    "live2d-widget-model-izumi",
-    "live2d-widget-model-koharu",
-    "live2d-widget-model-miku",
-    "live2d-widget-model-ni-j",
-    "live2d-widget-model-nico",
-    "live2d-widget-model-nietzsche",
-    "live2d-widget-model-nipsilon",
-    "live2d-widget-model-nito",
-    "live2d-widget-model-shizuku",
-    "live2d-widget-model-tororo",
-    "live2d-widget-model-tsumiki",
-    "live2d-widget-model-unitychan",
-    "live2d-widget-model-wanko",
-    "live2d-widget-model-z16",
-]
+MODEL_LOCK = json.loads(Path(__file__).with_name("live2d-model-lock.json").read_text(encoding="utf-8"))
+MODEL_VERSION = MODEL_LOCK["version"]
 
 WIDGET_FILES = [
     "waifu.css",
@@ -52,12 +33,20 @@ WIDGET_FILES = [
     "autoload.js",
     "LICENSE",
 ]
-WIDGET_CHUNK_FILES = ["chunk/index.js", "chunk/index2.js"]
 
 UA = {"User-Agent": "nanhui-backend-live2d-vendor/1.0"}
 
 
+class HTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise RuntimeError("Vendor download redirected outside HTTPS")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def download(url: str, dest: Path, retries: int = 4) -> None:
+    if not url.startswith("https://"):
+        raise ValueError("Vendor download requires HTTPS")
     dest.parent.mkdir(parents=True, exist_ok=True)
     last_err: Exception | None = None
     curl = shutil.which("curl")
@@ -68,6 +57,8 @@ def download(url: str, dest: Path, retries: int = 4) -> None:
                     [
                         curl,
                         "-fsSL",
+                        "--proto", "=https",
+                        "--proto-redir", "=https",
                         "--connect-timeout",
                         "20",
                         "--max-time",
@@ -86,8 +77,9 @@ def download(url: str, dest: Path, retries: int = 4) -> None:
                     raise RuntimeError(result.stderr.strip() or f"curl exit {result.returncode}")
             else:
                 req = urllib.request.Request(url, headers=UA)
-                with urllib.request.urlopen(req, timeout=60) as resp:
-                    dest.write_bytes(resp.read())
+                opener = urllib.request.build_opener(HTTPSRedirectHandler())
+                with opener.open(req, timeout=60) as resp, dest.open("wb") as output:
+                    shutil.copyfileobj(resp, output)
             if dest.stat().st_size < 1:
                 raise RuntimeError(f"empty download: {url}")
             return
@@ -118,16 +110,16 @@ def patch_autoload(text: str) -> str:
         "https://fastly.jsdelivr.net/npm/live2d-widgets@1.0.1/dist/autoload.js",
         "https://github.com/stevenjoezhang/live2d-widget",
     )
-    if "jsdelivr.net" in text or "live2d.fghrsh.net" in text.replace("//apiPath", ""):
-        # commented apiPath is fine; live loads must not remain
-        live = "\n".join(
-            line
-            for line in text.splitlines()
-            if not line.strip().startswith("//") and not line.strip().startswith("console.error")
-        )
-        if "jsdelivr.net" in live or "live2d.fghrsh.net" in live:
-            raise SystemExit("patched autoload.js still loads from CDN; abort")
-    return text
+    loader = "function loadExternalResource(url, type) {"
+    if text.count(loader) != 1:
+        raise SystemExit("autoload.js resource loader changed; check the same-origin guard")
+    return text.replace(loader, loader + """
+    const target = new URL(url, window.location.origin);
+    if (target.origin !== window.location.origin || !target.pathname.startsWith("/static/live2d/")) {
+        return Promise.reject(new Error("Live2D resource is outside the local static directory"));
+    }
+    url = target.href;
+""")
 
 
 GPL2_NOTICE = """GNU GENERAL PUBLIC LICENSE
@@ -141,6 +133,14 @@ under GPL-2.0. See that repository for the full license text.
 
 def collect_model_jsons(assets_dir: Path) -> list[Path]:
     return sorted(p for p in assets_dir.rglob("*.model.json") if p.is_file())
+
+
+def check_model_integrity(path: Path, expected: str) -> None:
+    with path.open("rb") as archive:
+        digest = hashlib.file_digest(archive, "sha512").digest()
+    actual = "sha512-" + base64.b64encode(digest).decode("ascii")
+    if actual != expected:
+        raise SystemExit(f"model archive digest mismatch: {path.name}")
 
 
 def collect_all_model_entries() -> list[dict]:
@@ -201,12 +201,18 @@ def vendor_widget() -> None:
         upstream = (widget / "autoload.js").read_text(encoding="utf-8")
         upstream_path.write_text(upstream, encoding="utf-8")
 
-    for name in WIDGET_CHUNK_FILES:
+    for name, checksum in WIDGET_CHUNKS["sha256"].items():
         dest = widget / name
-        if dest.is_file() and dest.stat().st_size > 1_000:
+        if dest.is_file() and hashlib.sha256(dest.read_bytes().replace(b"\r\n", b"\n")).hexdigest() == checksum:
             print(f"  {name} already present; skip download")
         else:
-            download(f"{WIDGET_CHUNK_BASE}/{name}", dest)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+                downloaded = Path(tmp) / dest.name
+                download(f"{WIDGET_CHUNK_BASE}/{name}", downloaded)
+                if hashlib.sha256(downloaded.read_bytes()).hexdigest() != checksum:
+                    raise SystemExit(f"widget chunk digest mismatch: {name}")
+                downloaded.replace(dest)
             print(f"  {name} ({dest.stat().st_size} bytes)")
 
     patched = patch_autoload(upstream)
@@ -226,7 +232,7 @@ def vendor_models() -> list[dict]:
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
-        for pkg in MODEL_PACKAGES:
+        for pkg, integrity in MODEL_LOCK["integrity"].items():
             tgz = tmp_path / f"{pkg}.tgz"
             url = f"{MODEL_REGISTRY}/{pkg}/-/{pkg}-{MODEL_VERSION}.tgz"
             print(f"Downloading {pkg}@{MODEL_VERSION}...")
@@ -248,6 +254,7 @@ def vendor_models() -> list[dict]:
                     )
                 continue
             download(url, tgz)
+            check_model_integrity(tgz, integrity)
             extract_to = tmp_path / pkg
             extract_to.mkdir()
             with tarfile.open(tgz, "r:gz") as tar:

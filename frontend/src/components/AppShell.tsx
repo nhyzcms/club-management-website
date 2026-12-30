@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { messagingApi } from "../api/messaging";
-import { onMessagingEvent, onMessagingOpen, startMessagingSocket, stopMessagingSocket } from "../api/messagingSocket";
+import { onMessagingEvent, onMessagingOpen } from "../api/messagingSocket";
 import { useSitePolicy } from "../api/sitePolicy";
 import { useEmbedMode } from "../embed";
 import { useLoginModal } from "./LoginModalProvider";
@@ -136,28 +136,24 @@ export default function AppShell({ children }: { children: ReactNode }) {
         if (!controller.signal.aborted) setInboxCount(0);
       });
     return () => controller.abort();
-  }, [showInbox, authNonce, location.pathname]);
+  }, [showInbox, authNonce]);
 
   useEffect(() => {
     if (!showDm) { setDmCount(0); return; }
     messagingApi.unreadCount()
       .then((d) => setDmCount(Number(d?.total) || 0))
       .catch(() => setDmCount(0));
-  }, [showDm, authNonce, location.pathname]);
+  }, [showDm, authNonce]);
 
   useEffect(() => {
     if (!showNotif) { setNotifCount(0); return; }
     messagingApi.notificationUnreadCount()
       .then((d) => setNotifCount(Number(d?.total) || 0))
       .catch(() => setNotifCount(0));
-  }, [showNotif, authNonce, location.pathname]);
+  }, [showNotif, authNonce]);
 
   useEffect(() => {
-    if (!user) {
-      stopMessagingSocket();
-      return;
-    }
-    startMessagingSocket();
+    if (!user) return;
     const refreshBadges = () => {
       if (showDm) {
         messagingApi.unreadCount().then((d) => setDmCount(Number(d?.total) || 0)).catch(() => {});
@@ -178,10 +174,6 @@ export default function AppShell({ children }: { children: ReactNode }) {
     };
   }, [user, showDm]);
 
-  useEffect(() => {
-    return () => { stopMessagingSocket(); };
-  }, []);
-
   const loadBanner = () => {
     messagingApi.currentBanner()
       .then((b) => {
@@ -193,7 +185,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     loadBanner();
-  }, [location.pathname]);
+  }, [authNonce]);
 
   useEffect(() => {
     const onFocus = () => loadBanner();
