@@ -16,6 +16,7 @@ from django.contrib.auth import get_user_model
 from django.core.management import CommandError, call_command
 from django.db import connections
 from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
+from django.utils import timezone
 
 from . import lifecycle, queue, queue_report, services
 from .models import (
@@ -411,6 +412,26 @@ class QueueRejectTests(QueueTestBase):
         iso = self.today.isocalendar()
         report = queue_report.build_report(self.season, iso.year, iso.week)
         self.assertEqual(report["counts"]["rejected"], 1)
+
+    def test_queued_review_change_rolls_back_audit_and_keeps_original_song(self):
+        head = queue.queued_items(self.season).first()
+        sub = head.submission
+        SongSubmission.objects.filter(pk=sub.pk).update(reviewed_at=timezone.now())
+        with patch.object(queue, "_in_place_refill_locked", side_effect=RuntimeError("补位失败")):
+            with self.assertRaisesMessage(RuntimeError, "补位失败"):
+                lifecycle.change_review(self.season.pk, sub.pk, "reject", "不通过理由",
+                                        self.teacher, sub.updated_at)
+        head.refresh_from_db()
+        sub.refresh_from_db()
+        self.assertEqual(head.status, SongQueueItem.STATUS_QUEUED)
+        self.assertEqual(sub.status, SongSubmission.STATUS_SCHEDULED)
+        self.assertFalse(self.season.audit_logs.filter(action="review_changed").exists())
+
+        lifecycle.change_review(self.season.pk, sub.pk, "reject", "不通过理由",
+                                self.teacher, sub.updated_at)
+        self.assertEqual(head.replacements.get().position, head.position)
+        log = self.season.audit_logs.get(action="review_changed")
+        self.assertEqual((log.target_id, log.detail["song_snapshot"]["id"]), (sub.pk, sub.pk))
 
     def test_reject_requires_reason_and_keeps_everything_unchanged(self):
         head = queue.queued_items(self.season).first()
@@ -821,7 +842,6 @@ class QueueApiTests(QueueTestBase):
     def test_report_after_playing_last_week(self):
         from datetime import timedelta
 
-        from django.utils import timezone
 
         self.client.post("/events/song/admin/queue/refill/")
         head = queue.queued_items(self.season).first()

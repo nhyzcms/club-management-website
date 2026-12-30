@@ -418,18 +418,6 @@ export interface SongAIRereviewStatus {
   busy_other_season: boolean;
 }
 
-/** 审计记录关联的投稿快照（详情弹窗用来补全 AI 意见与教师审核理由）。 */
-export interface SongAuditSubmission {
-  id: number;
-  title: string;
-  artist: string;
-  status: string;
-  status_label: string;
-  ai_comment: string;
-  ai_reasons: string[];
-  review_note: string;
-}
-
 export interface SongAuditLog {
   id: number;
   action: string;
@@ -437,8 +425,20 @@ export interface SongAuditLog {
   actor: string;
   target_type: string;
   target_id: number | null;
-  detail: Record<string, unknown>;
-  submission?: SongAuditSubmission | null;
+  song: {
+    song_name: string;
+    student_name?: string;
+    grade?: string;
+    class_name?: string;
+  } | null;
+  decision: string;
+  summary: Record<string, string>;
+  review_change: {
+    id: number;
+    status_label: string;
+    version: string;
+    action: "approve" | "reject" | null;
+  } | null;
   created_at: string;
 }
 
@@ -658,6 +658,11 @@ export const songApi = {
   }> => request(withQuery("/admin/review/", { season: seasonId })),
   review: (id: number, action: "approve" | "reject", note: string) =>
     request(`/admin/review/${id}/`, { method: "POST", body: JSON.stringify({ action, note }) }),
+  changeReview: (season: number, id: number, version: string, action: "approve" | "reject", note: string) =>
+    request(withQuery(`/admin/review/${id}/change/`, { season }), {
+      method: "POST",
+      body: JSON.stringify({ action, version, note }),
+    }),
   aiRetry: (id: number) =>
     request(`/admin/submissions/${id}/ai-retry/`, { method: "POST" }),
   pool: (seasonId?: number | null): Promise<{

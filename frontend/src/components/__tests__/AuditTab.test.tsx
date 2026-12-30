@@ -1,17 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import AuditTab from "../song/admin/AuditTab";
-import { detailFields, fmtDateTime, prettyJson } from "../song/admin/pure";
+import { fmtDateTime } from "../song/admin/pure";
 
 vi.mock("../../api/song", () => ({
   songApi: { audit: vi.fn() },
 }));
 
-import { songApi } from "../../api/song";
+import { songApi, type SongAuditLog } from "../../api/song";
 
 const auditMock = vi.mocked(songApi.audit);
 
-const ROWS = [
+const ROWS: SongAuditLog[] = [
   {
     id: 1,
     action: "approve",
@@ -19,7 +19,10 @@ const ROWS = [
     actor: "王老师",
     target_type: "submission",
     target_id: 12,
-    detail: { before: { submit_count: 2 }, reasons: ["理由一"] },
+    song: { song_name: "晴天", student_name: "小明", grade: "高一", class_name: "1班" },
+    decision: "通过",
+    summary: {},
+    review_change: null,
     created_at: "2026-12-19T15:04:05+08:00",
   },
   {
@@ -29,16 +32,11 @@ const ROWS = [
     actor: "李老师",
     target_type: "submission",
     target_id: 15,
-    detail: { title: "歌曲", artist: "歌手", note: "旧记录截断" },
-    submission: {
-      id: 15,
-      title: "歌曲",
-      artist: "歌手",
-      status: "rejected",
-      status_label: "审核未通过",
-      ai_comment: "完整 AI 审核意见：歌词涉及敏感内容，请人工复核",
-      ai_reasons: ["理由一", "理由二"],
-      review_note: "完整教师不通过原因：歌词与活动主题不符",
+    song: { song_name: "歌曲", student_name: "小红" },
+    decision: "不通过",
+    summary: { 来源: "待播队列" },
+    review_change: {
+      id: 15, status_label: "审核未通过", version: "2026-12-19T15:05:00+08:00", action: null,
     },
     created_at: "2026-12-19T15:05:00+08:00",
   },
@@ -49,7 +47,10 @@ const ROWS = [
     actor: "系统",
     target_type: "",
     target_id: null,
-    detail: {},
+    song: null,
+    decision: "",
+    summary: {},
+    review_change: null,
     created_at: "2026-12-19T15:06:00+08:00",
   },
 ];
@@ -62,49 +63,37 @@ beforeEach(() => {
     page: 1,
     page_size: 50,
     results: ROWS,
-  } as never);
+  });
 });
 
 describe("AuditTab 详情弹窗", () => {
-  it("点击条目打开详情：基本信息 + 可读字段 + 完整 JSON", async () => {
-    render(<AuditTab seasonId={1} onError={() => {}} />);
-    await waitFor(() => expect(screen.getByText("王老师")).toBeInTheDocument());
-
-    const label = screen.getAllByText("人工通过").find((el) => el.closest("tbody"))!;
+  it("点击条目打开详情，展示歌曲名、投稿人和当时的审核结果", async () => {
+    render(<AuditTab seasonId={1} onError={vi.fn()} />);
+    const label = await screen.findByText("王老师");
     fireEvent.click(label);
-
     const dialog = screen.getByRole("dialog", { name: "审计详情" });
-    expect(dialog).toBeInTheDocument();
-    expect(within(dialog).getByText("submission #12")).toBeInTheDocument();
-    expect(within(dialog).getByText("before.submit_count")).toBeInTheDocument();
-    expect(within(dialog).getByText("reasons[0]")).toBeInTheDocument();
-    expect(within(dialog).getAllByText("理由一").length).toBeGreaterThan(0);
-    expect(dialog.querySelector("pre")?.textContent).toContain("\"submit_count\": 2");
+    expect(within(dialog).getByText("投稿 #12")).toBeInTheDocument();
+    expect(within(dialog).getByText("晴天")).toBeInTheDocument();
+    expect(within(dialog).getByText("小明 · 高一 · 1班")).toBeInTheDocument();
+    expect(within(dialog).getByText("通过")).toBeInTheDocument();
+    expect(dialog.querySelector("pre")).toBeNull();
+    expect(within(dialog).queryByText(/原始 JSON|复制 JSON/)).toBeNull();
   });
 
-  it("人工驳回条目以可读文本展示完整 AI 审核意见与教师不通过原因", async () => {
-    render(<AuditTab seasonId={1} onError={() => {}} />);
-    await waitFor(() => expect(screen.getByText("李老师")).toBeInTheDocument());
-
-    fireEvent.click(screen.getByRole("button", { name: "查看「人工驳回」审计详情" }));
-
+  it("待播后被驳回的记录显示来源，隐藏改判入口", async () => {
+    render(<AuditTab seasonId={1} onError={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "查看「人工驳回」审计详情" }));
     const dialog = screen.getByRole("dialog", { name: "审计详情" });
-    expect(within(dialog).getByText("AI 审核意见")).toBeInTheDocument();
-    expect(within(dialog).getByText("完整 AI 审核意见：歌词涉及敏感内容，请人工复核")).toBeInTheDocument();
-    expect(within(dialog).getByText("AI 审核理由")).toBeInTheDocument();
-    expect(within(dialog).getByText("理由二")).toBeInTheDocument();
-    expect(within(dialog).getByText("教师不通过原因")).toBeInTheDocument();
-    expect(within(dialog).getByText("完整教师不通过原因：歌词与活动主题不符")).toBeInTheDocument();
+    expect(within(dialog).getByText("待播队列")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /改为/ })).toBeNull();
   });
 
-  it("「查看」按钮可打开；无 detail 的条目只显示基本信息", async () => {
-    render(<AuditTab seasonId={1} onError={() => {}} />);
-    await waitFor(() => expect(screen.getByText("王老师")).toBeInTheDocument());
-
-    fireEvent.click(screen.getByRole("button", { name: "查看「测试 AI 连接」审计详情" }));
-
-    expect(screen.getByRole("dialog", { name: "审计详情" })).toBeInTheDocument();
-    expect(screen.getByText("该操作没有附加详情。")).toBeInTheDocument();
+  it("非单曲记录可打开详情，只显示基本信息", async () => {
+    render(<AuditTab seasonId={1} onError={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "查看「测试 AI 连接」审计详情" }));
+    const dialog = screen.getByRole("dialog", { name: "审计详情" });
+    expect(within(dialog).getByText("系统")).toBeInTheDocument();
+    expect(within(dialog).queryByText("投稿人")).toBeNull();
   });
 
   it("Esc / 遮罩 / 关闭按钮都能关闭弹窗", async () => {
@@ -118,7 +107,7 @@ describe("AuditTab 详情弹窗", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     openRow();
-    fireEvent.click(screen.getByRole("dialog"));
+    fireEvent.click(screen.getByRole("dialog").parentElement!);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     openRow();
@@ -127,30 +116,6 @@ describe("AuditTab 详情弹窗", () => {
   });
 });
 
-describe("审计详情纯函数", () => {
-  it("detailFields 展平嵌套对象/数组并保留空值", () => {
-    expect(detailFields({
-      before: { submit_count: 2 },
-      reasons: ["a", "b"],
-      empty: {},
-      list: [],
-      ok: true,
-      note: null,
-      blank: "",
-    })).toEqual([
-      ["before.submit_count", "2"],
-      ["reasons[0]", "a"],
-      ["reasons[1]", "b"],
-      ["empty", "{}"],
-      ["list", "[]"],
-      ["ok", "true"],
-      ["note", "null"],
-      ["blank", "（空字符串）"],
-    ]);
-  });
-
-  it("fmtDateTime 带秒；prettyJson 缩进完整输出", () => {
-    expect(fmtDateTime("2026-12-19T15:04:05+08:00")).toMatch(/^2026-12-19 \d{2}:\d{2}:05$/);
-    expect(prettyJson({ a: 1 })).toBe("{\n  \"a\": 1\n}");
-  });
+it("审计详情时间保留秒", () => {
+  expect(fmtDateTime("2026-12-19T15:04:05+08:00")).toMatch(/^2026-12-19 \d{2}:\d{2}:05$/);
 });

@@ -356,7 +356,7 @@ def mark_played(item_id: int, actor) -> SongQueueItem:
             SongClass.objects.filter(pk=item.klass_id).update(last_played_at=now)
         lifecycle.audit(
             season, actor, "played",
-            target_type="queue", target_id=item.pk,
+            target_type="queue", target_id=item.pk, submission=submission,
             detail={"title": submission.title, "artist": submission.artist},
         )
         _refill_locked(season)
@@ -408,7 +408,7 @@ def undo_played(item_id: int, actor) -> SongQueueItem:
         item.save(update_fields=["status", "played_at", "decided_by", "decided_at", "updated_at"])
         lifecycle.audit(
             season, actor, "undo_played",
-            target_type="queue", target_id=item.pk,
+            target_type="queue", target_id=item.pk, submission=submission,
             detail={"title": submission.title, "artist": submission.artist},
         )
     lifecycle.notify_correction(submission, "老师撤销了播放标记，你的歌曲回到待播队列")
@@ -448,7 +448,7 @@ def mark_invalid(item_id: int, actor, note: str = "") -> SongQueueItem:
         item.save(update_fields=["status", "decided_by", "decided_at", "note", "updated_at"])
         lifecycle.audit(
             season, actor, "invalid",
-            target_type="queue", target_id=item.pk,
+            target_type="queue", target_id=item.pk, submission=submission,
             detail={"submission": submission.pk},
         )
         replacement = _in_place_refill_locked(season, original=item, reason=Reason.INVALID)
@@ -457,7 +457,7 @@ def mark_invalid(item_id: int, actor, note: str = "") -> SongQueueItem:
     return item
 
 
-def reject_queued(item_id: int, actor, note: str) -> SongQueueItem:
+def reject_queued(item_id: int, actor, note: str, *, change: bool = False) -> SongQueueItem:
     """教师兜底驳回待播条目：歌曲不再播放，同位置尽量补位，否则退到队尾补水。"""
     reason = lifecycle.normalize_rejection_note(note)
     with transaction.atomic():
@@ -472,7 +472,7 @@ def reject_queued(item_id: int, actor, note: str) -> SongQueueItem:
             raise lifecycle.SongStateError("歌曲已不在排期中")
         lifecycle._late_reject_locked(  # noqa: SLF001
             submission, actor, reason,
-            source="queue", now=now, item_id=item.pk,
+            source="queue", now=now, item_id=item.pk, change=change,
         )
         item.status = SongQueueItem.STATUS_REJECTED
         item.decided_by = actor if getattr(actor, "pk", None) else None
@@ -537,7 +537,7 @@ def undo_invalid(item_id: int, actor) -> SongQueueItem:
         item.save(update_fields=["status", "decided_by", "decided_at", "updated_at"])
         lifecycle.audit(
             season, actor, "undo_invalid",
-            target_type="queue", target_id=item.pk,
+            target_type="queue", target_id=item.pk, submission=submission,
             detail={"submission": submission.pk},
         )
     lifecycle.notify_correction(submission, "链接失效标记已撤销，歌曲恢复待播")
@@ -572,7 +572,7 @@ def redraw(item_id: int, actor) -> SongQueueItem:
         old.save(update_fields=["status", "updated_at"])
         lifecycle.audit(
             season, actor, "redraw",
-            target_type="queue", target_id=item.pk,
+            target_type="queue", target_id=item.pk, submission=old,
             detail={"submission": old.pk if old is not None else None,
                     "replacement": replacement.submission_id if replacement else None},
         )
@@ -667,7 +667,7 @@ def undo_redraw(item_id: int, actor) -> SongQueueItem:
         original.save(update_fields=["status", "decided_by", "decided_at", "updated_at"])
         lifecycle.audit(
             season, actor, "undo_redraw",
-            target_type="queue", target_id=item.pk,
+            target_type="queue", target_id=item.pk, submission=old,
             detail={"submission": old.pk},
         )
     lifecycle.notify_correction(old, "老师撤销了重抽，你的歌曲恢复待播")
@@ -701,7 +701,7 @@ def on_submission_withdrawn(submission: SongSubmission, actor) -> SongQueueItem 
             _refill_locked(season)
         lifecycle.audit(
             season, actor, "withdraw",
-            target_type="queue", target_id=item.pk,
+            target_type="queue", target_id=item.pk, submission=submission,
             detail={"submission": submission.pk},
         )
     return item
@@ -742,7 +742,7 @@ def on_student_class_changed(student: SongStudent, *, actor) -> None:
                 _refill_locked(season)
             lifecycle.audit(
                 season, actor, "class_change",
-                target_type="queue", target_id=item.pk,
+                target_type="queue", target_id=item.pk, submission=sub,
                 detail={"submission": sub.pk if sub else None},
             )
 
@@ -782,7 +782,7 @@ def on_structure_changed(
             _in_place_refill_locked(locked, original=item, reason=Reason.STRUCTURE_CHANGED)
             lifecycle.audit(
                 locked, actor, "structure_change",
-                target_type="queue", target_id=item.pk,
+                target_type="queue", target_id=item.pk, submission=sub,
                 detail={"submission": sub.pk if sub else None},
             )
         _refill_locked(locked)
