@@ -104,6 +104,11 @@ urlpatterns = [
         name="song-admin-review-undo",
     ),
     path("admin/pool/", views.AdminPoolView.as_view(), name="song-admin-pool"),
+    path(
+        "admin/pool/<int:submission_id>/reject/",
+        views.AdminPoolRejectView.as_view(),
+        name="song-admin-pool-reject",
+    ),
     path("admin/week/", views.AdminWeekView.as_view(), name="song-admin-week"),
     path(
         "admin/week/<int:draw_id>/redraw/",
@@ -152,6 +157,11 @@ urlpatterns = [
         "admin/queue/<int:item_id>/undo-redraw/",
         queue_views.AdminQueueRedrawUndoView.as_view(),
         name="song-admin-queue-redraw-undo",
+    ),
+    path(
+        "admin/queue/<int:item_id>/reject/",
+        queue_views.AdminQueueRejectView.as_view(),
+        name="song-admin-queue-reject",
     ),
     path(
         "admin/queue/export.xlsx",

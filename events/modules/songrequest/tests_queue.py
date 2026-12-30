@@ -354,6 +354,194 @@ class RedrawTests(QueueTestBase):
         self.assertEqual(head.submission.status, SongSubmission.STATUS_SCHEDULED)
 
 
+class QueueRejectTests(QueueTestBase):
+    def setUp(self):
+        super().setUp()
+        grade = self.grades[0]
+        self.seed(grade, grade.classes.get(name="1班"), 3, tag="rej")
+        self.set_target(2)
+        queue.refill(self.season)
+
+    def test_reject_replaces_in_place_and_is_audited_and_notified(self):
+        from messaging.models import Notification
+
+        head = queue.queued_items(self.season).first()
+        sub = head.submission
+        queue.reject_queued(head.pk, self.teacher, "  版权风险  ")
+        head.refresh_from_db()
+        sub.refresh_from_db()
+        self.assertEqual(head.status, SongQueueItem.STATUS_REJECTED)
+        self.assertEqual(head.note, "版权风险")
+        self.assertEqual(head.decided_by_id, self.teacher.pk)
+        self.assertIsNotNone(head.decided_at)
+        self.assertEqual(sub.status, SongSubmission.STATUS_REJECTED)
+        self.assertEqual(sub.review_note, "版权风险")
+        self.assertEqual(sub.reviewed_by_id, self.teacher.pk)
+        self.assertEqual(sub.undo_state["action"], "late_reject")
+        self.assertEqual(sub.undo_state["source"], "queue")
+
+        replacement = head.replacements.get(status=SongQueueItem.STATUS_QUEUED)
+        self.assertEqual(replacement.position, head.position)
+        self.assertEqual(replacement.grade_id, head.grade_id)
+        self.assertEqual(replacement.replaces_id, head.pk)
+        self.assertEqual(replacement.replacement_reason, SongQueueItem.ReplacementReason.REJECTED)
+        self.assertNotEqual(replacement.submission_id, sub.pk)
+        self.assertEqual(queue.queued_count(self.season), 2)
+
+        audit = self.season.audit_logs.get(
+            action="reject", target_type="submission", target_id=sub.pk,
+        )
+        self.assertEqual(audit.actor_id, self.teacher.pk)
+        self.assertEqual(audit.detail["source"], "queue")
+        self.assertEqual(audit.detail["note"], "版权风险")
+        self.assertEqual(audit.detail["queue_item"], head.pk)
+        sent = Notification.objects.get(
+            recipient=sub.student.user, category="songrequest", event="rejected",
+        )
+        self.assertEqual(sent.payload["note"], "版权风险")
+
+        self.assertFalse(lifecycle.can_undo_review(sub))
+        with self.assertRaises(lifecycle.SongStateError):
+            lifecycle.undo_review(sub.pk, self.teacher)
+        with self.assertRaises(lifecycle.SongStateError):
+            queue.undo_redraw(replacement.pk, self.teacher)
+        with self.assertRaisesMessage(lifecycle.SongStateError, "已经审核不通过"):
+            queue.reject_queued(head.pk, self.teacher, "重复操作")
+
+        iso = self.today.isocalendar()
+        report = queue_report.build_report(self.season, iso.year, iso.week)
+        self.assertEqual(report["counts"]["rejected"], 1)
+
+    def test_reject_requires_reason_and_keeps_everything_unchanged(self):
+        head = queue.queued_items(self.season).first()
+        before = queue.queued_count(self.season)
+        with self.assertRaisesMessage(lifecycle.SongStateError, "必须填写理由"):
+            queue.reject_queued(head.pk, self.teacher, "   ")
+        head.refresh_from_db()
+        head.submission.refresh_from_db()
+        self.assertEqual(head.status, SongQueueItem.STATUS_QUEUED)
+        self.assertEqual(head.submission.status, SongSubmission.STATUS_SCHEDULED)
+        self.assertEqual(queue.queued_count(self.season), before)
+        self.assertFalse(self.season.audit_logs.filter(action="reject").exists())
+
+    def test_reject_rejected_or_archived_season(self):
+        head = queue.queued_items(self.season).first()
+        self.season.status = SongSeason.STATUS_ARCHIVED
+        self.season.save(update_fields=["status"])
+        with self.assertRaisesMessage(lifecycle.SongStateError, "已归档"):
+            queue.reject_queued(head.pk, self.teacher, "版权风险")
+
+
+class QueueRejectFallbackTests(QueueTestBase):
+    def test_reject_without_same_grade_candidate_enqueues_another_grade(self):
+        first_grade, second_grade = self.grades[:2]
+        self.seed(first_grade, first_grade.classes.first(), 1, tag="fallback-a")
+        self.seed(second_grade, second_grade.classes.first(), 1, tag="fallback-b")
+        self.set_target(1)
+        queue.refill(self.season)
+        head = queue.queued_items(self.season).first()
+        self.assertFalse(head.replacements.exists())
+        queue.reject_queued(head.pk, self.teacher, "不适合播放")
+        head.refresh_from_db()
+        self.assertEqual(head.status, SongQueueItem.STATUS_REJECTED)
+        replacement = queue.queued_items(self.season).get()
+        self.assertNotEqual(replacement.grade_id, head.grade_id)
+        self.assertGreater(replacement.position, head.position)
+        self.assertIsNone(replacement.replaces_id)
+        self.assertEqual(replacement.submission.status, SongSubmission.STATUS_SCHEDULED)
+        self.assertEqual(queue.queued_count(self.season), 1)
+
+
+class PoolRejectTests(QueueTestBase):
+    def setUp(self):
+        super().setUp()
+        from rest_framework.test import APIClient
+
+        grade = self.grades[0]
+        self.class_a = grade.classes.get(name="1班")
+        self.student = self.make_student("pool-reject-a", grade, self.class_a)
+        self.submission = self.make_submission(self.student, title="待播池歌曲", artist="歌手")
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.teacher)
+
+    def test_pool_reject_marks_submission_and_does_not_schedule_other_pool_rows(self):
+        from messaging.models import Notification
+
+        other_student = self.make_student("pool-reject-b", self.grades[0], self.class_a)
+        other = self.make_submission(other_student, title="另一首", artist="歌手")
+        resp = self.client.post(
+            f"/events/song/admin/pool/{self.submission.pk}/reject/",
+            {"note": "  歌词不合适  "}, format="json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["submission"]["status"], SongSubmission.STATUS_REJECTED)
+        self.submission.refresh_from_db()
+        other.refresh_from_db()
+        self.assertEqual(self.submission.status, SongSubmission.STATUS_REJECTED)
+        self.assertEqual(self.submission.review_note, "歌词不合适")
+        self.assertEqual(self.submission.reviewed_by_id, self.teacher.pk)
+        self.assertEqual(self.submission.undo_state["action"], "late_reject")
+        self.assertEqual(self.submission.undo_state["source"], "pool")
+        self.assertEqual(other.status, SongSubmission.STATUS_APPROVED)
+        self.assertFalse(SongQueueItem.objects.filter(season=self.season).exists())
+        audit = self.season.audit_logs.get(
+            action="reject", target_type="submission", target_id=self.submission.pk,
+        )
+        self.assertEqual(audit.detail["source"], "pool")
+        sent = Notification.objects.get(
+            recipient=self.student.user, category="songrequest", event="rejected",
+        )
+        self.assertEqual(sent.payload["note"], "歌词不合适")
+        self.assertFalse(lifecycle.can_undo_review(self.submission))
+        with self.assertRaises(lifecycle.SongStateError):
+            lifecycle.undo_review(self.submission.pk, self.teacher)
+        pool = self.client.get("/events/song/admin/pool/")
+        self.assertEqual(pool.status_code, 200)
+        self.assertEqual([row["id"] for row in pool.data["results"]], [other.pk])
+
+    def test_pool_reject_validation_and_state_guards(self):
+        self.submission.status = SongSubmission.STATUS_MANUAL_PENDING
+        self.submission.save(update_fields=["status"])
+        resp = self.client.post(
+            f"/events/song/admin/pool/{self.submission.pk}/reject/",
+            {"note": "不合适"}, format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.submission.status = SongSubmission.STATUS_APPROVED
+        self.submission.save(update_fields=["status"])
+        resp = self.client.post(
+            f"/events/song/admin/pool/{self.submission.pk}/reject/",
+            {"note": "  "}, format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.status, SongSubmission.STATUS_APPROVED)
+        self.season.status = SongSeason.STATUS_ARCHIVED
+        self.season.save(update_fields=["status"])
+        resp = self.client.post(
+            f"/events/song/admin/pool/{self.submission.pk}/reject/",
+            {"note": "不合适"}, format="json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        resp = self.client.post(
+            "/events/song/admin/pool/999999/reject/", {"note": "不合适"}, format="json",
+        )
+        self.assertEqual(resp.status_code, 404)
+
+    def test_pool_reject_requires_review_permission(self):
+        from rest_framework.test import APIClient
+
+        client = APIClient()
+        client.force_authenticate(user=self.student_user)
+        resp = client.post(
+            f"/events/song/admin/pool/{self.submission.pk}/reject/",
+            {"note": "不合适"}, format="json",
+        )
+        self.assertEqual(resp.status_code, 403)
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.status, SongSubmission.STATUS_APPROVED)
+
+
 class InvalidChainTests(QueueTestBase):
     def test_undo_invalid_handles_the_current_occupant_of_the_position(self):
         grade = self.grades[0]
@@ -539,6 +727,53 @@ class QueueApiTests(QueueTestBase):
         self.assertTrue(payload["can_undo_redraw"])
         resp = self.client.post(f"/events/song/admin/queue/{replacement.pk}/undo-redraw/")
         self.assertEqual(resp.status_code, 200)
+        item.refresh_from_db()
+        self.assertEqual(item.status, SongQueueItem.STATUS_QUEUED)
+
+    def test_admin_queue_reject_replaces_and_returns_updated_queue(self):
+        before = self.client.get("/events/song/admin/queue/")
+        self.assertEqual(before.status_code, 200)
+        item = queue.queued_items(self.season).first()
+        url = f"/events/song/admin/queue/{item.pk}/reject/"
+        resp = self.client.post(url, {"note": ""}, format="json")
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("必须填写理由", resp.data["detail"])
+        item.refresh_from_db()
+        self.assertEqual(item.status, SongQueueItem.STATUS_QUEUED)
+
+        resp = self.client.post(url, {"note": "  不适合校园播放  "}, format="json")
+        self.assertEqual(resp.status_code, 200)
+        item.refresh_from_db()
+        self.assertEqual(item.status, SongQueueItem.STATUS_REJECTED)
+        self.assertEqual(item.note, "不适合校园播放")
+        self.assertEqual(item.submission.status, SongSubmission.STATUS_REJECTED)
+        replacement = item.replacements.get(status=SongQueueItem.STATUS_QUEUED)
+        self.assertNotIn(item.pk, [row["id"] for row in resp.data["queue"]])
+        self.assertIn(replacement.pk, [row["id"] for row in resp.data["queue"]])
+        recent = next(row for row in resp.data["recent"] if row["id"] == item.pk)
+        self.assertEqual(recent["status"], SongQueueItem.STATUS_REJECTED)
+        self.assertEqual(recent["status_label"], "审核不通过")
+        self.assertEqual(resp.data["pool_count"], before.data["pool_count"] - 1)
+
+        again = self.client.post(url, {"note": "再次提交"}, format="json")
+        self.assertEqual(again.status_code, 400)
+        self.assertIn("已经审核不通过", again.data["detail"])
+        missing = self.client.post(
+            "/events/song/admin/queue/999999/reject/", {"note": "无效条目"}, format="json",
+        )
+        self.assertEqual(missing.status_code, 404)
+
+    def test_admin_queue_reject_requires_manage_permission(self):
+        from rest_framework.test import APIClient
+
+        self.client.get("/events/song/admin/queue/")
+        item = queue.queued_items(self.season).first()
+        client = APIClient()
+        client.force_authenticate(user=self.student_user)
+        resp = client.post(
+            f"/events/song/admin/queue/{item.pk}/reject/", {"note": "无权操作"}, format="json",
+        )
+        self.assertEqual(resp.status_code, 403)
         item.refresh_from_db()
         self.assertEqual(item.status, SongQueueItem.STATUS_QUEUED)
 

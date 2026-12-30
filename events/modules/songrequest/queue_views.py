@@ -3,7 +3,7 @@
 URL 挂在 ``/events/song/`` 下：
 
 - 管理端：``admin/queue/``（查看）、``admin/queue/refill/``、``admin/queue/enqueue/``、
-  ``admin/queue/<id>/redraw/``、``admin/queue/<id>/undo-redraw/``、
+  ``admin/queue/<id>/redraw/``、``admin/queue/<id>/undo-redraw/``、``admin/queue/<id>/reject/``、
   ``admin/queue/export.xlsx``、``admin/queue/report/``
 - 广播台：``broadcast/queue/``、``broadcast/queue/<id>/played/``、
   ``broadcast/queue/<id>/invalid/``、``broadcast/queue/<id>/undo/played/``、
@@ -31,6 +31,7 @@ from .models import (
     SongSubmission,
 )
 from .permissions import CanBroadcastSong, CanManageSong
+from .serializers import RejectNoteInput
 from .timeutils import SONG_TZ, song_today
 from .views import (
     _archived_guard,
@@ -211,6 +212,28 @@ class AdminQueueRedrawUndoView(APIView):
             return blocked
         try:
             queue.undo_redraw(item_id, request.user)
+        except lifecycle.SongStateError as exc:
+            return Response(exc.payload(), status=400)
+        item.season.refresh_from_db(fields=["last_queued_grade_id"])
+        return Response(_queue_state(item.season))
+
+
+class AdminQueueRejectView(APIView):
+    """教师兜底驳回待播条目，必要时原位补位或退到队尾补水。"""
+
+    permission_classes = [CanManageSong]
+
+    def post(self, request, item_id: int):
+        serializer = RejectNoteInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        item = SongQueueItem.objects.filter(pk=item_id).select_related("season").first()
+        if item is None:
+            return Response({"detail": "队列条目不存在"}, status=404)
+        blocked = _archived_guard(item.season)
+        if blocked:
+            return blocked
+        try:
+            queue.reject_queued(item_id, request.user, serializer.validated_data["note"])
         except lifecycle.SongStateError as exc:
             return Response(exc.payload(), status=400)
         item.season.refresh_from_db(fields=["last_queued_grade_id"])

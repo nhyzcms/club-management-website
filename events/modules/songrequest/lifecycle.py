@@ -69,8 +69,18 @@ def clear_stop_note(draw: SongDraw) -> bool:
     return True
 
 
+def _is_late_rejection(submission: SongSubmission) -> bool:
+    """待播池 / 队列里的兜底驳回不走普通「撤销审核」。"""
+    return (
+        submission.status == SongSubmission.STATUS_REJECTED
+        and (submission.undo_state or {}).get("action") == "late_reject"
+    )
+
+
 def can_undo_review(submission: SongSubmission) -> bool:
     """当前投稿是否允许撤销人工审核（与 ``undo_review`` 的前置守卫一致）。"""
+    if _is_late_rejection(submission):
+        return False
     if submission.status not in (
         SongSubmission.STATUS_APPROVED,
         SongSubmission.STATUS_REJECTED,
@@ -214,6 +224,70 @@ def apply_review(submission_id: int, action: str, note: str, reviewer) -> SongSu
             from . import queue
 
             transaction.on_commit(lambda: queue.refill(season), robust=True)
+    return submission
+
+
+def normalize_rejection_note(note: str) -> str:
+    reason = (note or "").strip()[:500]
+    if not reason:
+        raise SongStateError("审核不通过必须填写理由")
+    return reason
+
+
+def _late_reject_locked(
+    submission: SongSubmission,
+    actor,
+    reason: str,
+    *,
+    source: str,
+    now,
+    item_id: int | None = None,
+) -> SongSubmission:
+    """在已锁住学期与投稿的事务里执行待播阶段的人工驳回。"""
+    submission.status = SongSubmission.STATUS_REJECTED
+    submission.review_note = reason
+    submission.reviewed_by = actor if getattr(actor, "pk", None) else None
+    submission.reviewed_at = now
+    submission.undo_state = {
+        "action": "late_reject",
+        "source": source,
+        "at": now.isoformat(),
+    }
+    submission.save(update_fields=[
+        "status", "review_note", "reviewed_by", "reviewed_at", "undo_state", "updated_at",
+    ])
+    detail = {
+        "title": submission.title,
+        "artist": submission.artist,
+        "note": reason,
+        "source": source,
+    }
+    if item_id is not None:
+        detail["queue_item"] = item_id
+    audit(
+        submission.season, actor, "reject",
+        target_type="submission", target_id=submission.pk, detail=detail,
+    )
+    _notify(submission.student.user, "rejected", submission, {"note": reason})
+    return submission
+
+
+def reject_pool_submission(submission_id: int, actor, note: str) -> SongSubmission:
+    """教师兜底驳回待播池里的歌曲：approved → rejected，不自动回到审核队列。"""
+    reason = normalize_rejection_note(note)
+    with transaction.atomic():
+        season_id = SongSubmission.objects.values_list("season_id", flat=True).get(pk=submission_id)
+        season = SongSeason.objects.select_for_update(no_key=True).get(pk=season_id)
+        submission = (
+            SongSubmission.objects.select_for_update(of=("self",))
+            .select_related("student__user", "season")
+            .get(pk=submission_id)
+        )
+        if season.status == SongSeason.STATUS_ARCHIVED:
+            raise SongStateError("该学期已归档")
+        if submission.status != SongSubmission.STATUS_APPROVED:
+            raise SongStateError("歌曲已不在待播池中，请刷新后再试")
+        _late_reject_locked(submission, actor, reason, source="pool", now=timezone.now())
     return submission
 
 
@@ -505,6 +579,8 @@ def undo_review(submission_id: int, reviewer) -> SongSubmission:
         )
         if submission.season.status == SongSeason.STATUS_ARCHIVED:
             raise SongStateError("该学期已归档，不能撤销审核")
+        if _is_late_rejection(submission):
+            raise SongStateError("该歌曲已在待播阶段被审核不通过，不能撤销审核")
         if submission.status not in (
             SongSubmission.STATUS_APPROVED,
             SongSubmission.STATUS_REJECTED,

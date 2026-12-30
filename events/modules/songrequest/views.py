@@ -67,6 +67,7 @@ from .serializers import (
     ConfigInput,
     MetadataPreviewInput,
     ProfileInput,
+    RejectNoteInput,
     ReviewInput,
     StudentProfileInput,
     SeasonActionInput,
@@ -1645,6 +1646,25 @@ class AdminPoolView(APIView):
             "total": rows.count(),
             "results": [_submission_payload(row, teacher=True) for row in rows],
         })
+
+
+class AdminPoolRejectView(APIView):
+    """教师兜底驳回待播池里的歌曲。"""
+
+    permission_classes = [CanReviewSong]
+
+    def post(self, request, submission_id: int):
+        serializer = RejectNoteInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            submission = lifecycle.reject_pool_submission(
+                submission_id, request.user, serializer.validated_data["note"],
+            )
+        except SongSubmission.DoesNotExist:
+            return Response({"detail": "投稿不存在"}, status=404)
+        except lifecycle.SongStateError as exc:
+            return Response(exc.payload(), status=400)
+        return Response({"submission": _submission_payload(submission, teacher=True)})
 
 
 class AdminWeekView(APIView):
