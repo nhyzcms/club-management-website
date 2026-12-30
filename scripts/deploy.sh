@@ -259,22 +259,58 @@ db_dump() {
   fi
 }
 
-restore_db() {
-  local file="$1"
+restore_db() (
+  local file="$1" current_tag="$2"
   [ -f "$file" ] || die "备份文件不存在：$file"
-  local host port user pass name
+  [ "$(env_get DB_ENGINE sqlite)" = "postgresql" ] || die "数据库恢复仅支持 PostgreSQL"
+  local host port user pass name sql snapshot image
+  image="$(image_ref "$current_tag")"
   host="$(env_get DB_HOST 127.0.0.1)"
   port="$(env_get CLUB_DEPLOY_DB_DUMP_PORT 5432)"
   user="$(env_get DB_USER club)"
   pass="$(env_get DB_PASSWORD "")"
   name="$(env_get DB_NAME club)"
-  log "恢复数据库 $file → $name（这会覆盖现有数据）"
-  run docker compose -f "$COMPOSE_FILE" stop app
-  if [ "$DRY_RUN" = "0" ]; then
-    gunzip -c "$file" | PGPASSWORD="$pass" psql -h "$host" -p "$port" -U "$user" -d "$name" -v ON_ERROR_STOP=1 >/dev/null
+  log "恢复数据库 $file → $name（替换专用数据库的 public schema）"
+  if [ "$DRY_RUN" = "1" ]; then
+    log "[dry-run] 校验备份、停止应用、备份当前库并在单个事务中恢复"
+    return 0
+  fi
+  # 先完整解压，避免读取压缩流中途失败时 psql 把已读入的部分提交。
+  sql="$(mktemp "$RUN_DIR/restore.XXXXXXXX")" || die "无法创建临时恢复文件"
+  trap 'rm -f -- "$sql"' EXIT
+  gzip -dc -- "$file" >"$sql" || die "备份解压或完整性校验失败"
+  [ -s "$sql" ] || die "备份为空"
+  mkdir -p "$BACKUP_DIR"
+  snapshot="$(mktemp "$BACKUP_DIR/pre-restore-$(date +%Y%m%d-%H%M%S)-XXXXXXXX")" || die "无法创建恢复前备份文件"
+  trap 'rm -f -- "$sql" "$snapshot"' EXIT
+  run env CLUB_IMAGE="$image" docker compose -f "$COMPOSE_FILE" stop app || die "无法停止待恢复的应用"
+  if ! (PGPASSWORD="$pass" pg_dump -h "$host" -p "$port" -U "$user" --no-owner --no-privileges "$name" | gzip -9 >"$snapshot") ||
+     ! gzip -t "$snapshot" || ! mv -- "$snapshot" "$snapshot.sql.gz"; then
+    run env CLUB_IMAGE="$image" docker compose -f "$COMPOSE_FILE" start app || log "应用重启失败，请检查容器状态"
+    die "恢复前备份失败，数据库恢复未开始"
+  fi
+  log "已保存恢复前备份：$snapshot.sql.gz"
+  # 只支持项目的单一 public schema。删除和导入必须在同一事务内。
+  if ! PGPASSWORD="$pass" psql -X -h "$host" -p "$port" -U "$user" -d "$name" -v ON_ERROR_STOP=1 --single-transaction \
+    -c "$(cat <<'SQL'
+    DO $check$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM pg_namespace
+                   WHERE nspname NOT IN ('public', 'information_schema')
+                     AND nspname !~ '^pg_') THEN
+          RAISE EXCEPTION 'restore requires a dedicated database with public as its only application schema';
+        END IF;
+      END
+    $check$;
+SQL
+    )" \
+    -c 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public; GRANT USAGE ON SCHEMA public TO PUBLIC;' \
+    -f "$sql" -c "SELECT 'public.django_migrations'::regclass;" >/dev/null; then
+    run env CLUB_IMAGE="$image" docker compose -f "$COMPOSE_FILE" start app || log "应用重启失败，请检查容器状态"
+    die "数据库恢复失败，恢复事务未提交"
   fi
   log "数据库已恢复"
-}
+)
 
 # ── 容器生命周期 ────────────────────────────────────────────────────────
 one_shot() {
@@ -444,8 +480,12 @@ do_rollback() {
   read_applied
   local target="${1:-$APPLIED_PREV}"
   [ -n "$target" ] || die "没有可回滚的目标（applied-release 里没有 previous，也没有给参数）"
+  tag_ok "$target" || die "非法 tag：$target"
   log "回滚：${APPLIED_TAG:-无} → $target"
-  if [ -n "$RESTORE_DB" ]; then restore_db "$RESTORE_DB"; fi
+  if [ -n "$RESTORE_DB" ]; then
+    ensure_image "$target"
+    restore_db "$RESTORE_DB" "${APPLIED_TAG:-$target}"
+  fi
   log "注意：数据库迁移不会自动回退。schema 已前移时，仅回退代码可能需要配 --restore-db=<备份>"
   do_apply "$target"
 }

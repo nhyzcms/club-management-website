@@ -157,6 +157,10 @@ sudo -u clubdeploy /opt/club/scripts/deploy.sh rollback
 sudo -u clubdeploy /opt/club/scripts/deploy.sh rollback sha-<旧sha> --restore-db=/opt/club/backups/db/club-20261120-020001.sql.gz
 ```
 
+数据库恢复要求目标是仅使用 `public` schema 的项目专用 PostgreSQL 数据库。
+脚本会在恢复前保存一份 `pre-restore-*.sql.gz`，清理旧 schema 和导入快照在同一个事务内完成。
+如果导入失败，事务会回滚，脚本会尝试启动停机前的应用容器。
+
 每次 apply 之前都会自动 `pg_dump` 一份（保留最近 5 份）。
 如果切换失败或中断，`backups/db/pre-sha-*.sql.gz` 保留该目标首次尝试前的副本。
 部署状态会记录未完成版本，定时器不会重复应用该次尝试。维护者核实运行版本与数据库状态后，再决定是否重试和何时清理保留备份。
