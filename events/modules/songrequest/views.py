@@ -50,6 +50,7 @@ from .models import (
     SongDayStop,
     SongDraw,
     SongGrade,
+    SongQueueItem,
     SongRule,
     SongSeason,
     SongStudent,
@@ -68,6 +69,7 @@ from .serializers import (
     MetadataPreviewInput,
     ProfileInput,
     RejectNoteInput,
+    ReviewChangeInput,
     ReviewInput,
     StudentProfileInput,
     SeasonActionInput,
@@ -1602,6 +1604,26 @@ class AdminReviewDecisionView(APIView):
         return Response({"submission": _submission_payload(submission, teacher=True)})
 
 
+class AdminReviewChangeView(APIView):
+    permission_classes = [CanReviewSong]
+
+    def post(self, request, pk: int):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        serializer = ReviewChangeInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            submission = lifecycle.change_review(
+                season.pk, pk, reviewer=request.user, **serializer.validated_data,
+            )
+        except SongSubmission.DoesNotExist:
+            return Response({"detail": "该学期没有这条投稿"}, status=404)
+        except lifecycle.SongStateError as exc:
+            return Response(exc.payload(), status=400)
+        return Response({"submission": _submission_payload(submission, teacher=True)})
+
+
 class AdminReviewUndoView(APIView):
     """撤销人工审核，回到待人工审核。"""
 
@@ -2086,7 +2108,12 @@ def _admin_submission_queryset(request, season):
         "reviewed_by__identity_record",
     )
     status_filter = request.query_params.get("status")
-    if status_filter and status_filter in dict(SongSubmission.STATUS_CHOICES):
+    if status_filter == "manual_approved":
+        qs = qs.filter(
+            reviewed_at__isnull=False,
+            status__in=(*SongSubmission.POOL_STATUSES, SongSubmission.STATUS_PLAYED),
+        )
+    elif status_filter and status_filter in dict(SongSubmission.STATUS_CHOICES):
         qs = qs.filter(status=status_filter)
     grade = (request.query_params.get("grade") or "").strip()
     if grade:
@@ -2318,6 +2345,7 @@ _AUDIT_ACTION_LABELS = {
     "ai_rereview_finish": "AI 重审完成",
     "approve": "人工通过",
     "reject": "人工驳回",
+    "review_changed": "更改人工审核结果",
     "appeal": "申请复核",
     "withdraw": "学生撤回",
     "played": "标记已播放",
@@ -2333,6 +2361,8 @@ _AUDIT_ACTION_LABELS = {
     "restore_withdrawn": "恢复撤回投稿",
     "config_restore": "恢复配置快照",
     "redraw": "重抽",
+    "class_change": "改班后补位",
+    "structure_change": "年级或班级调整后补位",
     "season_activate": "启用学期",
     "season_archive": "归档学期",
     "season_unarchive": "取消归档",
@@ -2348,6 +2378,48 @@ _AUDIT_ACTION_LABELS = {
 }
 
 
+_AUDIT_SONG_FIELDS = ("song_name", "student_name", "grade", "class_name")
+_AUDIT_DECISIONS = {"approve": "通过", "reject": "不通过", "undo_review": "撤销审核"}
+_AUDIT_SOURCES = {"manual": "人工审核", "pool": "待播池", "queue": "待播队列"}
+
+
+def _audit_song_id(row, detail, queue_submissions):
+    snapshot = detail.get("song_snapshot")
+    if row.target_type == "submission":
+        return row.target_id
+    if row.target_type not in ("draw", "queue"):
+        return None
+    if isinstance(snapshot, dict):
+        value = snapshot.get("id")
+    elif "submission" in detail:
+        value = detail["submission"]
+    else:
+        value = queue_submissions.get(row.target_id) if row.target_type == "queue" else None
+    return value if type(value) is int and value > 0 else None
+
+
+def _audit_decision(action, detail):
+    if action == "review_changed":
+        before, after = detail.get("before"), detail.get("after")
+        if before in ("approve", "reject") and after in ("approve", "reject"):
+            return f"{_AUDIT_DECISIONS[before]} → {_AUDIT_DECISIONS[after]}"
+    return _AUDIT_DECISIONS.get(action, "")
+
+
+def _audit_summary(detail):
+    summary = {}
+    source = detail.get("source")
+    if isinstance(source, str) and source in _AUDIT_SOURCES:
+        summary["来源"] = _AUDIT_SOURCES[source]
+    day = detail.get("date")
+    if isinstance(day, str):
+        summary["日期"] = day
+    for field, label in (("count", "条数"), ("replacement", "补位投稿")):
+        if type(detail.get(field)) is int:
+            summary[label] = str(detail[field])
+    return summary
+
+
 class AdminAuditView(APIView):
     permission_classes = [CanManageSong]
 
@@ -2356,7 +2428,7 @@ class AdminAuditView(APIView):
         if error:
             return error
         if season is None:
-            return Response({"season": None, "total": 0, "results": []})
+            return Response({"season": None, "total": 0, "page": 1, "page_size": 50, "results": []})
         qs = SongAuditLog.objects.filter(season=season).select_related(
             "actor", "actor__identity_record",
         )
@@ -2368,45 +2440,56 @@ class AdminAuditView(APIView):
         page, size = _page_params(request, default_size=50)
         start = (page - 1) * size
         page_rows = list(qs[start:start + size])
-        # 审计 detail 里旧记录只存了截断理由 / 前 3 条 AI 理由；这里按对象补齐当前投稿的
-        # 完整 AI 审核意见与教师审核理由，供详情弹窗以可读形式展示（只读、不写入审计）。
-        sub_ids = {
-            row.target_id for row in page_rows
-            if row.target_type == "submission" and row.target_id
+        entries = [(row, row.detail if isinstance(row.detail, dict) else {}) for row in page_rows]
+        queue_ids = {
+            row.target_id for row, detail in entries
+            if row.target_type == "queue" and "submission" not in detail and "song_snapshot" not in detail
         }
-        submissions = SongSubmission.objects.in_bulk(sub_ids)
+        # 队列补位创建独立条目。旧排期条目会原位复用，只信任事件里留下的投稿标识。
+        queue_submissions = dict(SongQueueItem.objects.filter(
+            season=season, pk__in=queue_ids,
+        ).values_list("pk", "submission_id"))
+        references = [_audit_song_id(row, detail, queue_submissions) for row, detail in entries]
+        submissions = SongSubmission.objects.filter(season=season).select_related(
+            "season", "student__grade", "student__klass", "student__user__identity_record",
+        ).in_bulk({pk for pk in references if pk is not None})
+        queued = set(SongQueueItem.objects.filter(
+            season=season, status=SongQueueItem.STATUS_QUEUED, submission_id__in=submissions,
+        ).values_list("submission_id", flat=True))
         rows = []
-        for row in page_rows:
-            actor = row.actor
-            sub = (
-                submissions.get(row.target_id)
-                if row.target_type == "submission" and row.target_id else None
-            )
-            submission_payload = None
-            if sub is not None:
-                verdict = sub.ai_verdict if isinstance(sub.ai_verdict, dict) else {}
-                reasons = verdict.get("reasons")
-                submission_payload = {
-                    "id": sub.pk,
-                    "title": sub.title,
-                    "artist": sub.artist,
-                    "status": sub.status,
-                    "status_label": sub.get_status_display(),  # type: ignore[attr-defined]
-                    "ai_comment": sub.ai_comment,
-                    "ai_reasons": [
-                        str(item) for item in reasons
-                    ] if isinstance(reasons, list) else [],
-                    "review_note": sub.review_note,
-                }
+        for (row, detail), sub_id in zip(entries, references, strict=True):
+            sub = submissions.get(sub_id)
+            snapshot = detail.get("song_snapshot")
+            if isinstance(snapshot, dict) and snapshot.get("id") == sub_id:
+                song = {key: snapshot.get(key, "") for key in _AUDIT_SONG_FIELDS}
+            elif sub is not None:
+                current = lifecycle.audit_song_snapshot(sub)
+                song = {key: current[key] for key in _AUDIT_SONG_FIELDS}
+                if isinstance(detail.get("title"), str):
+                    song["song_name"] = detail["title"]
+            elif row.target_type in ("submission", "queue", "draw"):
+                name = detail.get("title")
+                song = {"song_name": name if isinstance(name, str) else ""}
+            else:
+                song = None
+            action = lifecycle.review_change_action(sub) if sub is not None else None
+            if sub is not None and sub.status == SongSubmission.STATUS_SCHEDULED and sub.pk not in queued:
+                action = None
             rows.append({
                 "id": row.pk,
                 "action": row.action,
                 "action_label": _AUDIT_ACTION_LABELS.get(row.action, row.action),
-                "actor": services.actor_display_name(actor) if actor else "系统",
+                "actor": services.actor_display_name(row.actor) if row.actor else "系统",
                 "target_type": row.target_type,
                 "target_id": row.target_id,
-                "detail": row.detail,
-                "submission": submission_payload,
+                "song": song,
+                "decision": _audit_decision(row.action, detail),
+                "summary": _audit_summary(detail),
+                "review_change": (
+                    {"id": sub.pk, "status_label": sub.get_status_display(),
+                     "version": sub.updated_at.isoformat(), "action": action}
+                    if sub is not None else None
+                ),
                 "created_at": row.created_at.isoformat(),
             })
         return Response({

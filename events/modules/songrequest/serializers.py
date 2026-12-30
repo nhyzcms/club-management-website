@@ -57,6 +57,10 @@ class ReviewInput(serializers.Serializer):
     note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
 
 
+class ReviewChangeInput(ReviewInput):
+    version = serializers.DateTimeField()
+
+
 class RejectNoteInput(serializers.Serializer):
     """待播池 / 队列里的兜底驳回，必须填写原因。"""
 

@@ -16,6 +16,7 @@ from .models import (
     SongAuditLog,
     SongDayStop,
     SongDraw,
+    SongQueueItem,
     SongSeason,
     SongStudent,
     SongSubmission,
@@ -91,16 +92,74 @@ def can_undo_review(submission: SongSubmission) -> bool:
     return True
 
 
-def audit(season, actor, action: str, *, target_type: str = "", target_id=None, detail=None) -> None:
-    """审计只增不改；失败静默（审计不该拖垮主流程）。"""
+def audit_song_snapshot(submission: SongSubmission) -> dict:
+    from .services import student_real_name
+
+    student = submission.student
+    return {
+        "id": submission.pk,
+        "song_name": submission.title,
+        "student_name": student_real_name(student),
+        "grade": student.grade.label if student.grade_id else "",
+        "class_name": student.klass.name if student.klass_id else "",
+    }
+
+
+def audit(
+    season, actor, action: str, *, target_type: str = "", target_id=None,
+    detail=None, submission: SongSubmission | None = None,
+) -> None:
+    """追加审计记录。改判的审计写入与业务变更一起提交或回滚。"""
     try:
+        if submission is not None:
+            detail = {**(detail or {}), "song_snapshot": audit_song_snapshot(submission)}
         SongAuditLog.objects.create(
             season=season, actor=actor if getattr(actor, "pk", None) else None,
             action=action, target_type=target_type, target_id=target_id,
             detail=detail or {},
         )
     except Exception:  # noqa: BLE001
-        pass
+        if action == "review_changed":
+            raise
+
+
+def review_change_action(submission: SongSubmission) -> str | None:
+    if submission.season.status == SongSeason.STATUS_ARCHIVED or not submission.reviewed_at:
+        return None
+    if submission.status in SongSubmission.POOL_STATUSES:
+        return "reject"
+    if submission.status == SongSubmission.STATUS_REJECTED and not _is_late_rejection(submission):
+        return "approve"
+    return None
+
+
+def change_review(season_id: int, submission_id: int, action: str, note: str, reviewer, version):
+    from . import queue
+
+    with transaction.atomic():
+        season = SongSeason.objects.select_for_update(no_key=True).get(pk=season_id)
+        submission = (
+            SongSubmission.objects.select_for_update()
+            .get(pk=submission_id, season=season)
+        )
+        submission.season = season
+        if submission.updated_at != version:
+            raise SongStateError("投稿状态已变化，请刷新后再试")
+        if action != review_change_action(submission):
+            raise SongStateError("该投稿当前不能改判")
+        if action == "approve":
+            return apply_review(submission_id, action, note, reviewer, change=True)
+        if submission.status == SongSubmission.STATUS_APPROVED:
+            return reject_pool_submission(submission_id, reviewer, note, change=True)
+
+        item_id = SongQueueItem.objects.filter(
+            season=season, submission=submission, status=SongQueueItem.STATUS_QUEUED,
+        ).values_list("id", flat=True).first()
+        if item_id is None:
+            raise SongStateError("该投稿已不在待播队列，请刷新后再试")
+        queue.reject_queued(item_id, reviewer, note, change=True)
+        submission.refresh_from_db()
+        return submission
 
 
 def _notify(user, event: str, submission: SongSubmission, extra: dict | None = None) -> None:
@@ -172,7 +231,9 @@ def _managers():
     return users_with_perm("events.manage_songrequest")
 
 
-def apply_review(submission_id: int, action: str, note: str, reviewer) -> SongSubmission:
+def apply_review(
+    submission_id: int, action: str, note: str, reviewer, *, change: bool = False,
+) -> SongSubmission:
     """教师人工审核：manual_pending → approved / rejected。"""
     if action not in ("approve", "reject"):
         raise SongStateError("未知的审核动作")
@@ -189,7 +250,10 @@ def apply_review(submission_id: int, action: str, note: str, reviewer) -> SongSu
         )
         if season.status == SongSeason.STATUS_ARCHIVED:
             raise SongStateError("该学期已归档")
-        if submission.status != SongSubmission.STATUS_MANUAL_PENDING:
+        if change:
+            if action != "approve" or review_change_action(submission) != action:
+                raise SongStateError("该投稿当前不能改判")
+        elif submission.status != SongSubmission.STATUS_MANUAL_PENDING:
             raise SongStateError("这首投稿已不在人工审核队列里，请刷新后再试")
         if action == "approve":
             # 待审可多首，待播池 / 已排期仍每人同时最多一首；锁住学生档案防止并发连点。
@@ -212,11 +276,13 @@ def apply_review(submission_id: int, action: str, note: str, reviewer) -> SongSu
         submission.save(update_fields=[
             "status", "review_note", "reviewed_by", "reviewed_at", "updated_at",
         ])
+        detail = {"title": submission.title, "artist": submission.artist, "note": note[:500]}
+        if change:
+            detail.update(before="reject", after="approve", source="manual")
         audit(
-            submission.season, reviewer,
-            "approve" if action == "approve" else "reject",
-            target_type="submission", target_id=submission.pk,
-            detail={"title": submission.title, "artist": submission.artist, "note": note[:500]},
+            submission.season, reviewer, "review_changed" if change else action,
+            target_type="submission", target_id=submission.pk, submission=submission,
+            detail=detail,
         )
         event = "approved" if action == "approve" else "rejected"
         _notify(submission.student.user, event, submission, {"note": submission.review_note})
@@ -242,6 +308,7 @@ def _late_reject_locked(
     source: str,
     now,
     item_id: int | None = None,
+    change: bool = False,
 ) -> SongSubmission:
     """在已锁住学期与投稿的事务里执行待播阶段的人工驳回。"""
     submission.status = SongSubmission.STATUS_REJECTED
@@ -264,15 +331,19 @@ def _late_reject_locked(
     }
     if item_id is not None:
         detail["queue_item"] = item_id
+    if change:
+        detail.update(before="approve", after="reject")
     audit(
-        submission.season, actor, "reject",
-        target_type="submission", target_id=submission.pk, detail=detail,
+        submission.season, actor, "review_changed" if change else "reject",
+        target_type="submission", target_id=submission.pk, submission=submission, detail=detail,
     )
     _notify(submission.student.user, "rejected", submission, {"note": reason})
     return submission
 
 
-def reject_pool_submission(submission_id: int, actor, note: str) -> SongSubmission:
+def reject_pool_submission(
+    submission_id: int, actor, note: str, *, change: bool = False,
+) -> SongSubmission:
     """教师兜底驳回待播池里的歌曲：approved → rejected，不自动回到审核队列。"""
     reason = normalize_rejection_note(note)
     with transaction.atomic():
@@ -287,7 +358,9 @@ def reject_pool_submission(submission_id: int, actor, note: str) -> SongSubmissi
             raise SongStateError("该学期已归档")
         if submission.status != SongSubmission.STATUS_APPROVED:
             raise SongStateError("歌曲已不在待播池中，请刷新后再试")
-        _late_reject_locked(submission, actor, reason, source="pool", now=timezone.now())
+        _late_reject_locked(
+            submission, actor, reason, source="pool", now=timezone.now(), change=change,
+        )
     return submission
 
 
@@ -313,7 +386,7 @@ def appeal_ai_rejection(submission: SongSubmission, user) -> SongSubmission:
         submission.save(update_fields=["appeal_requested", "status", "updated_at"])
         audit(
             submission.season, user, "appeal",
-            target_type="submission", target_id=submission.pk,
+            target_type="submission", target_id=submission.pk, submission=submission,
         )
     notify_reviewers(submission, actor=user)
     return submission
@@ -354,7 +427,7 @@ def withdraw_submission(submission: SongSubmission, user) -> SongSubmission:
         ])
         audit(
             submission.season, user, "withdraw",
-            target_type="submission", target_id=submission.pk,
+            target_type="submission", target_id=submission.pk, submission=submission,
         )
         if was_scheduled:
             from .queue import on_submission_withdrawn
@@ -407,7 +480,7 @@ def restore_withdrawn(submission_id: int, actor) -> SongSubmission:
         submission.save(update_fields=["status", "review_note", "undo_state", "updated_at"])
         audit(
             submission.season, actor, "restore_withdrawn",
-            target_type="submission", target_id=submission.pk,
+            target_type="submission", target_id=submission.pk, submission=submission,
             detail={"previous_status": previous, "target": target},
         )
     notify_correction(
@@ -455,7 +528,7 @@ def mark_played(draw_id: int, actor) -> SongDraw:
             draw.klass.save(update_fields=["last_played_at"])
         audit(
             draw.week.season, actor, "played",
-            target_type="draw", target_id=draw.pk,
+            target_type="draw", target_id=draw.pk, submission=submission,
             detail={"title": submission.title, "artist": submission.artist},
         )
     _notify(submission.student.user, "played", submission, {"date": draw.scheduled_date.isoformat() if draw.scheduled_date else ""})
@@ -492,7 +565,7 @@ def undo_played(draw_id: int, actor) -> SongDraw:
         ])
         audit(
             draw.week.season, actor, "undo_played",
-            target_type="draw", target_id=draw.pk,
+            target_type="draw", target_id=draw.pk, submission=submission,
             detail={"title": submission.title, "artist": submission.artist},
         )
     notify_correction(submission, "老师撤销了播放标记，你的歌曲回到待播状态")
@@ -560,7 +633,7 @@ def undo_invalid(draw_id: int, actor) -> SongDraw:
         ])
         audit(
             draw.week.season, actor, "undo_invalid",
-            target_type="draw", target_id=draw.pk,
+            target_type="draw", target_id=draw.pk, submission=old,
             detail={"submission": old.pk},
         )
     notify_correction(old, "链接失效标记已撤销，歌曲恢复待播")
@@ -595,7 +668,7 @@ def undo_review(submission_id: int, reviewer) -> SongSubmission:
         ])
         audit(
             submission.season, reviewer, "undo_review",
-            target_type="submission", target_id=submission.pk,
+            target_type="submission", target_id=submission.pk, submission=submission,
             detail={"title": submission.title, "artist": submission.artist},
         )
     notify_correction(submission, "审核结果已更正，请等待重新审核")
@@ -647,7 +720,7 @@ def mark_invalid(draw_id: int, actor, note: str = "") -> SongDraw:
         draw.save(update_fields=["status", "decided_by", "decided_at", "note", "undo_state"])
         audit(
             draw.week.season, actor, "invalid",
-            target_type="draw", target_id=draw.pk,
+            target_type="draw", target_id=draw.pk, submission=submission,
             detail={"submission": submission.pk if submission else None},
         )
         # 作废后补位：同班下一首 → 同年级下一班 → 空缺。和“标记失效”放同一
