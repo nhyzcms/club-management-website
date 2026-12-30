@@ -318,7 +318,7 @@
 ```
 
 `members` = **已分配社员编号的数量**（社员名册 `MemberIdentity` 行数：一人一个编号，名册导入即计入，
-与该社员是否注册账号、账号是否仍活跃无关）；`works` = 已发布且已过审的新闻数。成立 / 指导 / 简介等静态行走 [关于 API](about.md) 的 `/about/overview/`。
+与该社员是否注册账号、账号是否仍活跃无关）；`works` = 已发布且已过审的新闻数。成立 / 指导 / 简介等静态行走 [关于 API](about.md) 的 `/about/overview/`。本端点支持 `ETag` / `If-None-Match`（`Cache-Control: private, no-cache`，未变回 304）。
 
 ### 社团动态聚合
 `GET /news/news/feed/`
@@ -354,3 +354,5 @@
 ```
 
 任务项仅登录下发；访客不可见仅成员受众的调研活动。无内容时 `featured` 为 `null`、`items` 为 `[]`。
+
+**缓存**：匿名请求返回 `ETag` + `Cache-Control: private, no-cache`（带 `If-None-Match` 未变回 `304`，每次仍回源校验）；已登录请求为 `Cache-Control: private, no-store`、不带 ETag。

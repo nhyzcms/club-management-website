@@ -91,7 +91,7 @@ curl http://localhost:8000/site-policy/
 curl -I http://localhost:8000/file/ClassIsland快速使用指南.pdf
 ```
 
-`/site-policy/` 无缓存头、无 ETag；前端只在应用启动时拉一次，运行期以本地快照为准（旋钮改动后需刷新页面或等待下次启动）。服务端快照缓存走 Django cache 后端（缺省 `locmem` 进程内、不跨进程共享；配 `REDIS_URL` 后为 Redis、跨进程共享——[ADR-0021](../adr/0021-postgresql-redis-and-multiworker.md)）——缺省后端下多 worker 时 admin 改旋钮只在当前进程即时生效，其余 worker 待缓存失效 / 重启后一致。
+`/site-policy/` 返回 `ETag` + `Cache-Control: private, no-cache`（按实际渲染内容生成；带 `If-None-Match` 未变回 304，每次仍回源重验）；前端只在应用启动时拉一次，运行期以本地快照为准（旋钮改动后需刷新页面或等待下次启动）。服务端快照缓存走 Django cache 后端（缺省 `locmem` 进程内、不跨进程共享；配 `REDIS_URL` 后为 Redis、跨进程共享——[ADR-0021](../adr/0021-postgresql-redis-and-multiworker.md)）——缺省后端下多 worker 时 admin 改旋钮只在当前进程即时生效，其余 worker 待缓存失效 / 重启后一致。
 
 ### 版本快照
 

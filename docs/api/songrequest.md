@@ -51,6 +51,7 @@
 | POST | `/events/song/admin/review/{pk}/` | 同上 | 通过 / 不通过 |
 | POST | `/events/song/admin/review/{pk}/undo/` | 同上 | 撤销人工审核，回到待人工审核 |
 | GET | `/events/song/admin/pool/` | 同上 | 已通过、待抽取的投稿池 |
+| POST | `/events/song/admin/pool/{submission_id}/reject/` | `review_songrequest` 或 `manage_songrequest` | 待播池兜底驳回（`note` 必填）：`approved` → `rejected`，不回到审核队列 |
 | GET | `/events/song/admin/week/` | `manage_songrequest` | 本周抽取与顺延（carry） |
 | POST | `/events/song/admin/week/{draw_id}/redraw/` | `manage_songrequest` | 教师重抽 |
 | POST | `/events/song/admin/week/{draw_id}/undo-redraw/` | `manage_songrequest` | 撤销重抽（新曲回池、原曲恢复） |
@@ -77,21 +78,23 @@
 | POST | `/events/song/admin/queue/enqueue/` | `manage_songrequest` | 手动再抽一首（队尾 +1，不受水位限制） |
 | POST | `/events/song/admin/queue/{item_id}/redraw/` | `manage_songrequest` | 原位重抽（原条目 → replaced，同位置同年级另抽） |
 | POST | `/events/song/admin/queue/{item_id}/undo-redraw/` | `manage_songrequest` | 撤销原位重抽（`item_id` 为补位条目） |
+| POST | `/events/song/admin/queue/{item_id}/reject/` | `manage_songrequest` | 待播条目兜底驳回（`note` 必填）：条目与投稿 → `rejected`，原位补位（无候选则队尾补水） |
 | GET | `/events/song/admin/queue/export.xlsx` | `manage_songrequest` | 导出待播歌单（xlsx）并记录导出快照 |
 | GET | `/events/song/admin/queue/report/` | `manage_songrequest` | 周报（队列模型）：最近或指定 ISO 周的已播放名单 |
 | GET | `/events/song/broadcast/queue/` | `broadcast_songrequest` 或 `manage_songrequest` | 广播台队列：队首 / 接下来 / 今日已播 / 最近失效 |
 | POST | `/events/song/broadcast/queue/{item_id}/{action}/` | 同上 | 队首确认：`action` = `played`（只认队首）/ `invalid`（原位补位） |
 | POST | `/events/song/broadcast/queue/{item_id}/undo/{action}/` | 同上 | 撤销误操作：`played`（只认最近一次）/ `invalid`（补位歌已播则拒绝） |
 
-> **2026-12 起排期改为待播队列**（水位 K + 年级轮转 + 原位补位）。上表中 `admin/week*`、`admin/next-week/*`、`admin/report/`、`admin/export/schedule.xlsx`、`broadcast/today`、`broadcast/draws/*`、`broadcast/stop|resume` 为旧「按周切名额」接口，保留供历史归档，**前端已不再调用**。
+> **2026-12 起排期改为待播队列**（水位 K + 年级轮转 + 原位补位）。旧「按周切名额」接口中，**写入口已停用**（`admin/next-week/generate/`、`admin/week/<id>/redraw/`、`broadcast/draws/*`、`broadcast/stop` / `broadcast/resume` 等 POST 一律 `410`「旧周排期已停用，请使用待播队列」）；`admin/week/`、`admin/report/`、`broadcast/today/` 等旧查询只读历史数据。**前端已不再调用**。
 
 ## 待播队列（新模型）
 
-- 队列条目字段：`id` / `position`（队列位置）/ `grade` / `class_name` / `status`（`queued` 待播 · `played` 已播放 · `invalid` 链接失效 · `withdrawn` 学生撤回 · `replaced` 已替换）/ `status_label` / `replaces`（原位补位指向被替换条目）/ `played_at` / `decided_at` / `note` / `song`（`title` / `artist` / `platform` / `platform_label` / `url`；管理端与广播台带 `student_name`）/ `can_undo_redraw` / `can_undo_invalid`。
+- 队列条目字段：`id` / `position`（队列位置）/ `grade` / `class_name` / `status`（`queued` 待播 · `played` 已播放 · `invalid` 链接失效 · `withdrawn` 学生撤回 · `replaced` 已替换 · `rejected` 审核不通过）/ `status_label` / `replaces`（原位补位指向被替换条目）/ `played_at` / `decided_at` / `note` / `song`（`title` / `artist` / `platform` / `platform_label` / `url`；管理端与广播台带 `student_name`）/ `can_undo_redraw` / `can_undo_invalid`。
 - `GET /events/song/admin/queue/` 返回 `{season, target_size, queued_count, queue[], recent[], export_changed, last_export_at, last_queued_grade, pool_count}`；`recent` 为已决定条目（按决定时间倒序，最近 30 条）。
 - `GET /events/song/broadcast/queue/` 返回 `{season, date, running, queue[], played_today[], recent_invalid[], export_changed}`；`played_today[].can_undo_played` 只对最近一次播放为真。
-- 周报（`admin/queue/report/`）返回 `{season, report: {week, rows[], counts{played, invalid, withdrawn, replaced}, reported_at}, weeks[]}`；`rows` 为该 ISO 周已播放条目。
-- 管理命令 `songrequest_weekly`：补水 → 冻结导出快照 → 补发已结束周周报（幂等；`--dry-run` / `--skip-snapshot` / `--season-id`）。
+- 周报（`admin/queue/report/`）返回 `{season, report: {week, rows[], counts{played, invalid, withdrawn, replaced, rejected}, reported_at, corrections[]}, weeks[]}`；`rows` 为该 ISO 周已播放条目，`corrections` 是周报发送后记录的撤销播放更正（`{item_id, title, at}`）。**名单在发送时冻结**（`SongWeekReport.snapshot`）：之后队列的变化不改写已发周报。
+- 兜底驳回（v1.11.1）：`POST /events/song/admin/queue/{item_id}/reject/`（`manage_songrequest`，body `{"note": "…"}` **必填**，空 / 纯空白 400「审核不通过必须填写理由」，≤500 字；只接受 `queued` 条目，否则 400）：条目与投稿一起置 `rejected`（审核不通过）、写审计 `reject`、发 `rejected` 通知（带理由）；随后按同年级原位补位（补位条目 `replacement_reason=rejected`），该年级无候选则退回队尾补水。返回队列状态（同 `GET /admin/queue/` 的形状）。这类驳回记 `undo_state.action=late_reject`：**不能用 `review/{pk}/undo/` 撤销**（`can_undo_review` 为 false），`GET admin/review/` 也不会再把它收进待审队列。
+- 管理命令 `songrequest_weekly`：补水 → 生成当周自动导出快照（`SongQueueExport.Kind.AUTOMATIC`，与人工导出快照分开——「待播歌单已变化」的提醒只看人工快照）→ 补发已结束周周报（幂等；`--dry-run` / `--skip-snapshot` / `--season-id`）。生产由宿主机 `club-songrequest-weekly.timer` 每 15 分钟调用（见[部署指南](../operations/deployment.md)）。
 
 ## 点歌端（学生 / 教师）
 
@@ -272,6 +275,9 @@
 - `POST /events/song/admin/review/{pk}/undo/`：撤销人工审核，回到 `manual_pending`（已排期 / 已播放的不能撤销，先处理播放记录）。
 - `POST /events/song/admin/submissions/{pk}/ai-retry/`：重跑 AI 初审（用于 AI 配置修好后补判）；AI 仍不可用则保持转人工。
 - `GET /events/song/admin/pool/`：状态为 `approved` 的待抽取池。
+- `POST /events/song/admin/pool/{submission_id}/reject/`（`review_songrequest` 或 `manage_songrequest`）：待播池兜底驳回，body `{"note": "…"}` **必填**（去空白后非空，否则 400「审核不通过必须填写理由」，≤500 字）。只接受 `approved`（否则 400「歌曲已不在待播池中，请刷新后再试」）→ 投稿置 `rejected`、`review_note` 记理由、写审计 `reject`、发 `rejected` 通知；返回 `{"submission": {...}}`。记 `undo_state.action=late_reject`，不能经 `review/{pk}/undo/` 撤销。
+
+> **待播阶段兜底驳回（v1.11.1）**：审核通过后被排进待播池 / 待播队列的歌曲，管理员可填写理由驳回（`admin/pool/{id}/reject/` 或 `admin/queue/{id}/reject/`）。驳回后投稿与队列条目都记「审核不通过」，**不自动回到人工审核队列、也不可撤销审核**；队列侧会按同年级原位补位（无候选则队尾补水），学生收到带理由的 `rejected` 通知。
 
 ### 周计划与重抽
 
@@ -332,7 +338,7 @@
 
 ## 状态机与通知
 
-投稿状态：`ai_pending → ai_rejected / manual_pending → approved / rejected → scheduled → played / invalid / withdrawn`。
+投稿状态：`ai_pending → ai_rejected / manual_pending → approved / rejected → scheduled → played / invalid / withdrawn`。待播阶段兜底驳回会把 `approved` / `scheduled` 直接置 `rejected`（`undo_state.action=late_reject`，不走撤销审核）。
 
 - **跨日顺延与无候选**：`ensure_day` 先把更早日期仍为 `scheduled` 的排期改回 `deferred`（`deferred_from` 记原日期），次日优先接上；空班 / 空年级自动让位不占当天；所有可排名额都无候选时记 `SongDayAttempt`（当天不重抽，不再落占当天的 vacant 行）。点歌台各展示位实时读账户实名（仅账户实名为空时回退点歌档案快照）；审计日志与投稿导出的操作人姓名读账户实名、空时回退登录名。
 

@@ -87,7 +87,7 @@
 }
 ```
 
-成员数 / 作品数不在此端点，走 [新闻 API](news.md) 的 `GET /news/news/overview/`（实时统计）。
+成员数 / 作品数不在此端点，走 [新闻 API](news.md) 的 `GET /news/news/overview/`（实时统计）。本端点支持 `ETag` / `If-None-Match`（`Cache-Control: private, no-cache`，未变回 304）。
 
 ### 编辑社团概览
 `PUT /about/overview/`、`PATCH /about/overview/`

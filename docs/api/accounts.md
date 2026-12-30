@@ -696,11 +696,11 @@
 
 新风控评分层（`accounts/risk_score.py`，ADR-0053）的 challenge 档（60–79 分）浏览器导航请求会收到挑战页；三个端点均 `AllowAny`：
 
-- `GET /auth/risk-challenge/`：HTML 挑战页（内联 CSS/JS、无外部依赖）。页面找 nonce 使 `sha256("<salt>:<nonce>")` 前 `difficulty` bit 为 0，提交到 verify；`difficulty` 取站点策略 `challenge_difficulty`（默认 16，8–24）。
+- `GET /auth/risk-challenge/`：HTML 挑战页（Django 模板 + 内联单文件 gate bundle，无外部请求；「觉之瞳」视觉主题）。页面找 nonce 使 `sha256("<salt>:<nonce>")` 前 `difficulty` bit 为 0，提交到 verify；`difficulty` 取站点策略 `challenge_difficulty`（默认 16，8–24）。页面不展示策略参数（难度 / 通过时长）与内部规则名。
 - `POST /auth/risk-challenge/verify/`：JSON `{salt, nonce, difficulty, expires, sig}` → 校验签名、PoW 与防重放（同 salt 只认一次）→ `200 {"ok": true}` 并种 `risk_pass` Cookie（30 分钟；7 天内通过 3 次升级为 24 小时），同一 IP 前缀免挑战。
 - `GET /auth/pow-challenge/`：给 `challenge_mode=pow` 的 8 个人机校验入口（注册 / 找回密码 / 重置密码 / 重发认证邮件 / 游客投票 / 明信片登记 / 明信片建议 / 匿名反馈）的前端小部件签发参数 JSON `{salt, difficulty, expires, sig}`（不种 Cookie）；提交凭据时把整段 JSON 作为 `turnstile_token` 传入（一次性）。
 
-挑战页只拦浏览器导航（`Accept: text/html` 的 GET / HEAD，且 `/auth/` `/admin/` `/static/` `/media/` `/api/` 前缀豁免），API fetch 不拦；throttle / ban 档则只作用于匿名请求（登录用户不计分）。
+挑战页只拦浏览器导航（`Accept: text/html` 的 GET / HEAD，且 `/auth/` `/admin/` `/static/` `/media/` `/api/` 前缀豁免），API fetch 不拦；**throttle 档（80–99）是每分钟额度限流**（每个 IP 前缀每分钟最多 `risk_throttle_rpm` 次匿名非豁免请求，默认 60，超出 429 + `Retry-After` 到下一分钟）；throttle / ban 档只作用于匿名请求（登录用户不计分）。
 
 ### 社员身份（[ADR-0025](../adr/0025-member-identity.md)）
 

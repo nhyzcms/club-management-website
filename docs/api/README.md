@@ -55,6 +55,7 @@
 | 429 | 限流：登录失败为 `login_throttled`（携带 `retry_after`，单位秒）；其他接口为 DRF 标准 `{"detail": …}`。**浏览器导航**（`Accept` 含 `text/html`）拿到 429 时返回一张 HTML 说明页（`ThrottleHTMLMiddleware`）；SPA / API 仍是 JSON |
 
 - **公开读限流**：`/about/`、`/panorama/` 与 `/legacy/`、`/legacy-retro/` 的读方法（`GET` / `HEAD` / `OPTIONS`）共用一份按 IP 的兜底桶（默认 300 次/分）；写方法不占读额度。超出回 `429`（标准 `detail`，不带 `reason`）。
+- **条件请求（公开 JSON 读）**：`/site-policy/`、`/about/overview/`、`/news/news/overview/` 与匿名 `/news/news/feed/` 返回 `ETag` + `Cache-Control: private, no-cache`；带 `If-None-Match` 且实际渲染内容未变时回 `304 Not Modified`（每次仍回源校验，设备令牌 / 风控 / 限流照常执行）。已登录的 `/news/news/feed/` 为 `private, no-store`、不带 ETag。
 - **`/legacy/` 与 `/legacy-retro/` 不是 API**：它们是服务端直出的只读 HTML 页面（旧浏览器精简版及其复古前端），同样占上面那份公开读额度，超出时返回 legacy 自己的 429 提示页（带 `Retry-After`）。它们也纳入了风控（2026-12-21 起不再豁免），被封网段访问返回 legacy 自己的 403 提示页。见 [旧浏览器精简版](../guides/legacy-readonly.md)。
 - **会话契约**：登录态相关的特殊结果通过响应体 `reason` 字段区分（前端按类型化错误分支处理，不匹配文案）：
 
@@ -64,7 +65,7 @@
 | `login_protection` | 同一账号 10 分钟内成功登录已达 5 次，新登录被暂时挡住 | `retry_after` |
 | `new_device` | 陌生设备登录，需先完成二次验证（HTTP **202**，不建会话） | `challenge` / `methods` / `questions` / `expires_in` |
 | `login_throttled` | 登录尝试过于频繁 | `retry_after` |
-| `risk_throttled` | 风控评分 throttle 档（80–99 分）限流：429 + `Retry-After` 头（到当前小时桶结束） | `retry_after` |
+| `risk_throttled` | 风控评分 throttle 档（80–99 分）每分钟额度限流：超出每分钟额度（`risk_throttle_rpm`，默认 60）后 429 + `Retry-After` 头（到下一分钟，≤60 秒） | `retry_after` |
 | `account_disabled` | 账号已停用 | — |
 | `account_expired_unverified` | 超期未认证被系统停用（登录被拒，携专属文案） | — |
 

@@ -159,9 +159,9 @@ python manage.py nginx_doctor --nginx-conf /etc/nginx/conf.d/club.conf --json
 
 `/static/`、`/media/` 由 `install.sh` 模板写入三层缓存策略：
 
-- **哈希构建产物**（webpack `[contenthash]`，文件名含 20 位十六进制，如 `main.461273a96dc7c5b5be62.js`）→ `Cache-Control: public, max-age=31536000, immutable`。文件名与内容一一对应，长缓存安全。
+- **哈希构建产物**（webpack `[contenthash]`，文件名含 20 位十六进制，如 `main.461273a96dc7c5b5be62.js`）→ `Cache-Control: public, max-age=31536000, immutable`。文件名与内容一一对应，长缓存安全。该正则块同样匹配 Live2D 模型哈希目录（`live2d/models/<id>.<20 位哈希>.assets/…`）；块内另开 `gzip_static on`（不继承 `/static/` 的开关），`Cache-Control` 不加 `always`——缺失资源不会把 404 缓存一年。
 - **其余 `/static/`**（`admin/`、`surveyjs/`、`live2d/` 等无哈希文件）→ `expires 7d`：换版后最长 7 天陈旧窗口，过期由浏览器带 `If-None-Match` / `If-Modified-Since` 发起协商（304）。该 location 还带 `gzip_static on;`（2026-12-20 起）：前端构建为 `.moc3` 生成的 `.gz` 兄弟文件由其直接下发（2.39 MB → 0.49 MB）；`scripts/nginx-compression.conf` 的末尾有说明。
-- **`/media/` 用户上传**（UUID / `user_<id>` 命名，URL 与内容一一对应）→ `expires 7d`。
+- **`/media/` 用户上传**（UUID / `user_<id>` 命名，URL 与内容一一对应）→ `expires 7d`。其中**新闻正文图**（`location ~ "^/media/news_content_images/[0-9a-f]{32}\.(jpg|png|gif|webp)$"`，服务端按内容识别格式、逐次分配 UUID，换图即换地址）单独 `expires 30d`；封面 / 缩略图 / 附件仍按原策略。
 - **`/media/attachments/` 附件** → `internal`（外部直链 404）+ `Cache-Control: private, no-store` + `Referrer-Policy: no-referrer`；只允许 `AttachmentFileView` 判定通过后经 `X-Accel-Redirect` 进入。生产 `.env` 必须 `ATTACHMENT_X_ACCEL=1`，否则 Django 会自己发字节（功能可用但大文件与 Range 会拖住 worker）。`scripts/install.sh` 模板已含该 location。
 
 注意：带 `add_header` 的 `location`（哈希产物块）会**覆盖 server 级 `add_header` 的继承**——在 443 使用且 server 级配了 HSTS / Alt-Svc 时，需在该块内重复声明这两个头，否则哈希产物的响应会缺失它们。
@@ -311,16 +311,28 @@ sudo docker exec club-app python manage.py enforce_validity --dry-run       # �
 sudo docker exec club-app python manage.py enforce_validity --skip-notices  # 只做降权 / 停用，不发提醒
 ```
 
-跑操点歌每周任务（补水到水位 K → 冻结待播歌单导出快照 → 补发已结束周周报；幂等）：
+跑操点歌每周任务（补水到水位 K → 生成当周自动导出快照 → 补发已结束周周报；幂等）：
 
-- **自动触发是惰性的**（`queue_report.maybe_run_weekly`，不需要 cron / 计时器）：过了最近一次**周日 23:00**（Asia/Shanghai）之后的第一次页面访问（点歌台首屏 / 管理端「待播队列」/ 广播台 / 周报接口）会检查「自动导出快照是否已在本周生成」——没有就跑一次，用 `exported_by IS NULL` 的快照作为已跑标记。进程重启、部署窗口或错过时间点都不会漏，下次访问自动补上。
+- **由宿主机 systemd 定时器驱动**：仓库 `deploy/systemd/club-songrequest-weekly.service` + `.timer`（每 15 分钟在 :05 / :20 / :35 / :50 扫一次积压，`Persistent=true`）执行 `docker exec club-app … manage.py songrequest_weekly`，随后 `flush_notifications` 补投外发；上海时间周一 00:00 结束上一 ISO 周，首次计划结算时间为周一 00:05。镜像更新并完成迁移后安装：
+
+```bash
+sudo install -m 0644 deploy/systemd/club-songrequest-weekly.service /etc/systemd/system/
+sudo install -m 0644 deploy/systemd/club-songrequest-weekly.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now club-songrequest-weekly.timer
+sudo systemctl list-timers club-songrequest-weekly.timer
+```
+
+  周报在**发送时冻结名单**（`SongWeekReport.snapshot`），站内通知与结算标记同事务提交、外发失败由消息队列退避重试；发送后被撤销的播放记入 `corrections`。当周自动导出快照与人工导出快照分开（`SongQueueExport.kind`），「待播歌单已变化」的提醒只看人工快照。`journalctl -u club-songrequest-weekly.service` 看调度结果；**回滚到旧镜像前先 `sudo systemctl disable --now club-songrequest-weekly.timer`**。
 - 也可手动执行（备用 / 排查）：
 
 ```bash
 sudo docker exec club-app python manage.py songrequest_weekly                 # 执行一次
-sudo docker exec club-app python manage.py songrequest_weekly --dry-run       # 只报告会做什么
-sudo docker exec club-app python manage.py songrequest_weekly --skip-snapshot # 不冻结导出快照
+sudo docker exec club-app python manage.py songrequest_weekly --dry-run       # 只看积压，会做什么
+sudo docker exec club-app python manage.py songrequest_weekly --skip-snapshot # 跳过自动快照
 ```
+
+> **v1.11.0 的 `events.0035` 旧排期接管是一次性数据迁移**：应用前暂停点歌写入并备份数据库，先用新版本代码 `docker exec club-app python manage.py songrequest_cutover_check` 盘点待承接排期（仍有效的旧排期、已入队、无有效排期、仅历史）；应用后核对 `legacy_queue_cutover` 审计、待播顺序与学生成功次数。步骤与回滚边界见仓库 `deploy/songrequest-cutover.md`；此后旧「按周切名额」写入口返回 410。
 
 账号有效期说明群发（一次性运营动作：给全体启用用户发个性化站内私信 + 「收到新私信」通知；跳过发送者本人 / 已注销 / 停用账号，同一会话 `--dedupe-days` 天内重跑会跳过）：
 
@@ -365,9 +377,10 @@ sudo docker exec club-app python manage.py risk_report              # 最近 7 �
 sudo docker exec club-app python manage.py risk_report --days 3     # 上线首日看 3 天
 sudo docker exec club-app python manage.py lift_ban 203.0.113.7     # 解除单个 IP（自动补 /32；IPv6 补 /64）
 sudo docker exec club-app python manage.py lift_ban all             # 解除全部
+sudo docker exec club-app python manage.py backfill_observed_ips --dry-run  # 预演：把缓存里的情报回填「IP 情报」表
 ```
 
-`RISK_BAN=0` 是应急总闸（改 `.env` 后需 `deploy.sh now <当前 tag>` 重建容器）；R2（404 洪水）可在「频控策略」里单独关掉，R1/R3/R6 继续生效。2026-12-25 起的风控评分层 / PoW 挑战 / 429 限流 / 评分封禁（`r9_score`）开关在后台「风控系统」（`RiskPolicy`，DB、即时生效）里配，**默认全关**；`risk_report` 同时输出评分直方图、分位数定阈建议、挑战通过率与观察档情报计数（`intel_query` / `intel_hit` / `intel_fail`）。观察档 IP 情报（ipchaxun）另有开关、API Key 与每日上限三个字段，同在该页配置——**只读观察、不改分档**；未配 Key 时走公开接口（匿名限流 60 次/分），失败 fail-open。
+`RISK_BAN=0` 是应急总闸（改 `.env` 后需 `deploy.sh now <当前 tag>` 重建容器）；R2（404 洪水）可在「频控策略」里单独关掉，R1/R3/R6 继续生效。2026-12-25 起的风控评分层 / PoW 挑战 / 限流 / 评分封禁（`r9_score`）开关在后台「风控系统」（`RiskPolicy`，DB、即时生效）里配，**默认全关**；限流档（80–99）是**真正的每分钟额度限流**（每个 IP 前缀每分钟最多 `risk_throttle_rpm` 次匿名非豁免请求，默认 60）。`risk_report` 同时输出评分直方图、分位数定阈建议、挑战通过率与情报计数（`intel_query` / `intel_hit` / `intel_fail`）。观察档 IP 情报（ipchaxun）另有开关、API Key、每日上限与高分档概率（`observe_intel_high_band_probability`，默认 50）字段，同在该页配置——**只读观察、不改分档**；未配 Key 时走公开接口（匿名限流 60 次/分），失败 fail-open。`backfill_observed_ips` 幂等回填缓存里现存的情报（已存在的 IP 跳过）。
 
 问卷附件回收（审计 #271 起，匿名上传点落 `SurveyUpload` 台账；未被任何作答引用的孤儿文件可清，默认只预演）：
 

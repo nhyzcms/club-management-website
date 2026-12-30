@@ -119,7 +119,7 @@ news, reviews, tutorials, recruitment, attachments, legacy, riskboard, rest_fram
 | `django.contrib.messages.middleware.MessageMiddleware` | |
 | `django.middleware.clickjacking.XFrameOptionsMiddleware` | |
 | `accounts.middleware.DeviceTokenMiddleware` | 统一设备令牌（`device_token`，ADR-0047）：请求阶段挂 `request.device_token`、响应阶段种 HttpOnly Cookie；须早于 `MultiDeviceSessionMiddleware`（后者读它） |
-| `accounts.middleware.RiskGuardMiddleware` | 风控封禁（ADR-0053）：在设备令牌之后、多端会话之前；按 R1/R2/R3/R6 命中即封，`/auth/` `/admin/` `/static/` `/media/` 豁免（`/legacy/` 不再豁免，2026-12-21 起照常计分 / 封禁），登录用户不计分（legacy 路径按匿名口径计分、不读 session）。2026-12-25 起同一点位还承载风控评分层的分档处置（challenge → PoW 挑战页 / throttle → 429 + Retry-After / ban → `r9_score` 封禁台账），各档由后台「风控系统」开关控制、默认全关 |
+| `accounts.middleware.RiskGuardMiddleware` | 风控封禁（ADR-0053）：在设备令牌之后、多端会话之前；按 R1/R2/R3/R6 命中即封，`/auth/` `/admin/` `/static/` `/media/` 豁免（`/legacy/` 不再豁免，2026-12-21 起照常计分 / 封禁），登录用户不计分（legacy 路径按匿名口径计分、不读 session）。2026-12-25 起同一点位还承载风控评分层的分档处置（challenge → PoW 挑战页 / throttle → 每分钟额度 429 + Retry-After / ban → `r9_score` 封禁台账），各档由后台「风控系统」开关控制、默认全关 |
 | `accounts.middleware.MultiDeviceSessionMiddleware` | 多端登录（最多 3 台设备，ADR-0028）；内容协商：浏览器导航给 HTML 下线页，SPA/API 给 JSON 契约 |
 | `accounts.middleware.LoginThrottleMiddleware` | 登录失败限流（额度来自站点策略） |
 | `accounts.middleware.ApiLoginRedirectMiddleware` | 只把「Location 指向 `LOGIN_URL`」的 302 改写为 401 JSON `{"error":"未登录。","login_required":true}`；其余重定向保持原样（issue #416） |
@@ -232,13 +232,15 @@ B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy
 | `crawler_exempt_enabled` | `False` | 已验证搜索引擎爬虫（FCrDNS）的有限豁免开关；默认关 = 只记「已验证爬虫」计数观察（`accounts/crawler.py`） |
 | `risk_score_enabled` | `False` | 风控评分系统总开关（`RiskPolicy`）：开启后按 IP 前缀 1 小时窗口累加信号分并记分数直方图；默认关 = 影子观察（不计分） |
 | `risk_challenge_enabled` | `False` | 评分到 challenge 档（60–79）时对浏览器导航返回自研 PoW 挑战页；需先开评分总开关 |
-| `risk_throttle_enabled` | `False` | 评分到 throttle 档（80–99）时返回 429 + Retry-After（豁免 `/auth/` `/admin/` `/static/` `/media/` 与登录用户）；需先开评分总开关 |
+| `risk_throttle_enabled` | `False` | 评分到 throttle 档（80–99）时开启**每分钟额度限流**：每个 IP 前缀每分钟最多 `risk_throttle_rpm` 次匿名非豁免请求，未超限放行，超出 429 + Retry-After（到下一分钟，≤60s）；豁免 `/auth/` `/admin/` `/static/` `/media/` 与登录用户；需先开评分总开关 |
+| `risk_throttle_rpm` | `60` | throttle 档每分钟允许的匿名非豁免请求数（1–600） |
 | `risk_score_ban_enabled` | `False` | 评分到 ban 档（≥100）时落 `RiskBan`（规则 `r9_score`，阶梯 1h → 6h → 1d）并返回 403（仅匿名）；需先开评分总开关 |
 | `challenge_mode` | `"turnstile"` | 8 个人机校验入口的模式：`turnstile`（Cloudflare，默认）/ `pow`（自研 PoW）/ `off`（关闭） |
 | `challenge_difficulty` | `16` | PoW 难度（bit，8–24）：浏览器找 nonce 使 `sha256(salt:nonce)` 前 N bit 为 0；仅 `pow` 模式使用 |
 | `observe_intel_enabled` | `False` | 观察档（30–59 分）IP 情报查询开关：命中时异步向 ipchaxun.com.cn 查一次（归属地 / ASN / 代理分 / hosting / 威胁情报），缓存 24h，在后台「评分状态」页展示；**只读观察，不改分档、不拦截**，失败 fail-open |
 | `ipchaxun_api_key` | `""` | ipchaxun Open API Key（`ipk_live_…`）；留空走免 Key 公开接口（匿名限流 60 次/分）。**不公开**（不在 `/site-policy/` 的 allowlist 里）；配了 Key 时安全中心设备 IP 定位也改用它（失败回退 ip2region） |
 | `observe_intel_daily_limit` | `200` | 观察情报每日查询上限（1–5000，按自然日计；与设备定位共用同一天的预算计数） |
+| `observe_intel_high_band_probability` | `50` | 高分档（≥60 分：challenge / throttle / ban）情报查询概率（0–100）：每个 IP 前缀每个小时桶至多抽一次；仍受每日上限 / 24h 缓存 / 退避约束；需先开 `observe_intel_enabled` |
 | `sync_upload_max_bytes` | `52428800`（50MB） | 同步上传单文件上限 |
 | `tus_media_max_bytes` | `524288000`（500MB） | tus 图 / 视频上限 |
 | `survey_upload_daily_bytes` | `209715200`（200MB） | 问卷文件题上传的全局每日字节配额（24h 内台账求和；防匿名端点写满磁盘） |
@@ -255,7 +257,8 @@ B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy
 | 脚本 | 内容 |
 |---|---|
 | `dev` | `node scripts/copy-surveyjs.js && webpack serve` |
-| `build` | `webpack --mode production && node scripts/gzip-live2d.js && node scripts/copy-surveyjs.js && node scripts/assert-live2d-dist.js && node scripts/assert-surveyjs-dist.js` |
+| `build` | `webpack --mode production && webpack --config webpack.gate.config.js --mode production && node scripts/gzip-live2d.js && node scripts/copy-surveyjs.js && node scripts/assert-live2d-dist.js && node scripts/assert-surveyjs-dist.js && node scripts/assert-gate-dist.js` |
+| `build:gate` | `webpack --config webpack.gate.config.js --mode production && node scripts/assert-gate-dist.js` |
 | `copy-surveyjs` | `node scripts/copy-surveyjs.js` |
 
 `copy-surveyjs.js` 把 SurveyJS 未哈希 min 文件（survey-core / creator / analytics / chart.js / 中文 i18n 共 11 个）同时拷入仓库根 `static/surveyjs/`（本地 runserver 供 admin 模板 `{% static 'surveyjs/...' %}` 引用）与 `frontend/dist/surveyjs/`（镜像内 collectstatic）。升级 `survey-*` / Chart.js 后必须重跑。
@@ -273,26 +276,29 @@ B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy
 | `resolve.extensions` | `.ts .tsx .js .jsx` | |
 | loader | `ts-loader`（`onlyCompileBundledFiles`）、`css-loader` + `style-loader` | TypeScript 由 webpack 编译，`frontend/tsconfig.json`：`target ES2020`、`strict: true`、`jsx: react-jsx` |
 | `HtmlWebpackPlugin` | 模板 `./template.html`，favicon `./public/favicon.ico` | 生成 `dist/index.html` |
-| `CopyWebpackPlugin` | `vendor/live2d/` → `dist/live2d` | 看板娘静态资源 |
+| `CopyWebpackPlugin` | `vendor/live2d/` → `dist/live2d`（`scripts/version-live2d.js`） | 看板娘静态资源；每个模型目录按内容哈希改名 `models/<id>.<20 位哈希>.assets/`，`catalog.json` 的 `entry` 与 `waifu-tips.json` 路径同步改写 |
 | `optimization.splitChunks` | 三层 cacheGroups：`vendor`（同步首屏库，排除 `l2d`）、`asyncVendor`（异步共享库 ≥2 页）、`default`（应用代码 ≥2 次复用）；`defaultVendors` 关闭、`minSize` 20KB | 重库不进首屏、随页面按需加载；看板娘运行时单独成块 |
 | `devServer.port` / `hot` | `3000` / `true` | HMR |
 | `devServer.historyApiFallback.index` | `/static/index.html` | SPA 兜底 |
 | `devServer.proxy` | 两条规则 | WebSocket：`/ws/messaging`、`/ws/exam-board`（`ws: true`）；HTTP：`/auth`、`/admin`、`/media`、`/tasks`、`/messaging`、`/news`、`/attachments`、`/uploads`、`/activities`、`/reviews`、`/about`、`/exam_board`、`/tutorials`、`/recruitment`、`/site-policy` —— 目标均为 `http://localhost:8000` |
 
+**门页单文件包（gate bundle）**：`webpack.gate.config.js` 是独立的第二份配置——入口 `src/gate/index.ts` → `dist/gate/gate.<contenthash>.js` 单文件（样式由 style-loader 注入、插画 `asset/inline`、关闭 `splitChunks` / `runtimeChunk`）；Django 模板标签 `{% gate_bundle %}`（`common/templatetags/gate_assets.py`）把整份产物内联进门页 `<head>`，页面仍自包含、无外部请求（无产物时输出空）。
+
 **环境差异如何抹平**：webpack 配置里**没有** `DefinePlugin`，`frontend/src/` 里也**没有**任何 `process.env` 读取。开发态与生产态的差异全部靠两点消化：① 所有请求走相对路径 + `/static/`、`/media/` 前缀；② 开发态由 `devServer.proxy` 把后端前缀转发到 `:8000`，生产态由 nginx / Django 直接服务同一批路径。因此新增后端 API 前缀时要在 `devServer.proxy` 登记；`config/urls.py` 已**没有** catch-all，API 前缀不会被 SPA 吞掉（站内一级页面另见 `SPA_PATH_PREFIXES` 白名单）。
 
 ### 4.3 构建产物与断言
 
-`frontend/dist/`（gitignored，由 Django 的 `TEMPLATES["DIRS"]` 与 `STATICFILES_DIRS` 引用）大致含：`index.html`、入口与懒加载 `*.chunk.js`、`vendor.*.js`、`live2d/`、`surveyjs/`、`favicon.ico`。
+`frontend/dist/`（gitignored，由 Django 的 `TEMPLATES["DIRS"]` 与 `STATICFILES_DIRS` 引用）大致含：`index.html`、入口与懒加载 `*.chunk.js`、`vendor.*.js`、`live2d/`、`surveyjs/`、`gate/`、`favicon.ico`。
 
 `gzip-live2d.js`（紧跟 webpack 之后）给 `dist/live2d/**/*.moc3` 生成 `.gz` 兄弟文件（试做 2.39 MB → 488 KB）；`.moc3` 是 `application/octet-stream`，不在 nginx `gzip_types` 里，靠 `/static/` location 的 `gzip_static on;` 直接发预压缩文件。
 
-`npm run build` 末尾的两个断言脚本是前端唯一的自动质量关口（缺文件即构建失败）：
+`npm run build` 末尾的三个断言脚本是前端唯一的自动质量关口（缺文件即构建失败）：
 
 | 脚本 | 断言内容 |
 |---|---|
-| `assert-live2d-dist.js` | `dist/live2d/` 下 runtime / widget / `catalog.json` 共 8 项齐全；`catalog.json` 为合法 JSON、`version === 1`、`models` 非空且每项有 `id` 与 `entry`，且 `entry` 指向的文件确实存在；至少拷入一份 LICENSE 文本 |
+| `assert-live2d-dist.js` | `dist/live2d/` 下 runtime / widget / `catalog.json` 共 8 项齐全；`catalog.json` 为合法 JSON、`version === 1`、`models` 非空；每个模型 `entry` 必须带对应的内容哈希目录（`models/<id>.<20 位指纹>.assets/`）且与 `waifu-tips.json` 的路径一致；`tipsVersion` 合法、`entry` 指向文件存在、每个 `.moc3` 都有 `.gz`；至少拷入一份 LICENSE 文本 |
 | `assert-surveyjs-dist.js` | `dist/surveyjs/` 下 11 个未哈希 min 文件齐全 |
+| `assert-gate-dist.js` | `dist/gate/gate.<hash>.js` 存在且体积合理、含 `crypto.subtle.digest`（PoW）且不含 `challenges.cloudflare.com` |
 
 CI 另外断言 `frontend/dist/surveyjs/survey.core.min.js` 存在（`.github/workflows/ci.yml` 的 `frontend` job）。
 

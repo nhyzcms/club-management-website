@@ -25,8 +25,9 @@
 `package.json` 脚本（`frontend/`）：
 
 ```bash
-npm run dev     # node scripts/copy-surveyjs.js && webpack serve
-npm run build   # webpack --mode production && gzip-live2d && copy-surveyjs && assert-live2d-dist && assert-surveyjs-dist
+npm run dev        # node scripts/copy-surveyjs.js && webpack serve
+npm run build      # webpack --mode production && webpack --config webpack.gate.config.js --mode production && gzip-live2d && copy-surveyjs && assert-live2d-dist && assert-surveyjs-dist && assert-gate-dist
+npm run build:gate # webpack --config webpack.gate.config.js --mode production && assert-gate-dist
 npm run copy-surveyjs
 ```
 
@@ -50,6 +51,8 @@ npm run copy-surveyjs
 `frontend/dist/` 内容大致为：`index.html`、入口与懒加载的 `*.chunk.js`、`vendor.*.js`、`live2d/`（看板娘资源）、`surveyjs/`（admin 用未哈希 min 文件）、`favicon.ico`。该目录 gitignored，由 Django 的 `TEMPLATES["DIRS"]` 与 `STATICFILES_DIRS` 引用（目录缺失时安全跳过，保证全新 clone 跑测试不报静态文件警告）——细节见 `config/settings.py`。
 
 **构建接缝校验**：`copy-surveyjs.js` 把 SurveyJS 未哈希 min 文件（survey-core、creator、analytics、chart.js、中文 i18n）同时拷入仓库根 `static/surveyjs/`（本地 runserver 供 Django admin 模板 `{% static 'surveyjs/...' %}` 引用）与 `frontend/dist/surveyjs/`（镜像内 collectstatic）；随后 `assert-live2d-dist.js` 与 `assert-surveyjs-dist.js` 逐文件断言产物齐全并校验 `catalog.json`，缺一即构建失败。前端另有单元（Vitest）/ E2E（Playwright）测试（见「已知边界」）；升级 survey-* / Chart.js 后需重跑 `npm run copy-surveyjs`。
+
+**门页单文件包（gate bundle）**：挑战页 / 封禁页 / 限流页等站内直出页用另一份配置 `webpack.gate.config.js`（入口 `src/gate/index.ts`，关闭 `splitChunks` / `runtimeChunk`）→ `frontend/dist/gate/gate.<contenthash>.js` 单个文件（CSS 由 style-loader 注入、插画 `asset/inline`）；Django 模板标签 `{% gate_bundle %}` 把整份产物内联进 `<head>`，页面保持自包含、无外部请求（无构建产物时输出空，本地单测不受影响）。`assert-gate-dist.js` 断言产物存在、体积合理、含 PoW 的 `crypto.subtle.digest` 调用且不含 Turnstile 域名。
 
 **旧浏览器降级**：`template.html` 内联 ES2020 语法探针 + 只用 ES3 语法的检测脚本；不支持现代语法的引擎（IE 全系、Chrome ≤79、关闭 JS、双核浏览器兼容模式等）会看到「浏览器过旧」的可读提示，而不是空白页。现代浏览器在检测第一行就返回，行为与改动前一致；服务端不分流 UA（legacy 只读页自身另有 IE3/IE4 分支与 IE1–4 跳转，见 [旧浏览器精简版](../guides/legacy-readonly.md)），差异只在浏览器端。提示页下方另有「仍然进入精简版」链接，进入服务端直出的只读版 `/legacy/`——它不属于 SPA、不加载本目录任何产物，见 [旧浏览器精简版](../guides/legacy-readonly.md)。
 
@@ -369,7 +372,7 @@ Django admin 用 iframe 内嵌 SPA 页面（如审核对象预览 `/#/news/5?emb
 ## 静态资源与第三方库
 
 - **SurveyJS 全家桶**（survey-core / survey-react-ui / survey-creator-core / survey-creator-react / survey-analytics + chart.js）：SPA 内 `SurveyFill`（填写，`utils/survey.ts` 统一响应式宽度与 `onComplete` 接后端，`utils/surveyLocale.ts` 中文 locale）、`SurveyCreatorPage`（编辑器，`saveSurveyFunc` 直连后端保存）、`SurveyResponsesPage` / `SurveyStatsPage`（答复与 analytics 仪表盘）。构建时另将未哈希 min 文件拷到 `static/surveyjs/` 与 `dist/surveyjs/`，专供 Django admin 的问卷编辑器/结果页模板使用——升级 survey-* 后必须重跑 `npm run copy-surveyjs`。
-- **看板娘（Live2D）**：`vendor/live2d/`（runtime + widget + 模型 + `catalog.json`）构建时拷到 `/static/live2d/`，运行时经 `l2d` npm 包渲染 Cubism 2/6 模型。`MascotHost` 分三态：`widget`（完整挂件，独立懒加载 chunk `mascot/loadWidget`）/ `chip`（「看板娘」小按钮）/ `none`（窄屏 ≤1024px、系统 `prefers-reduced-motion`、考试看板且关闭偏好）。开关存 localStorage（`mascot.enabled`）；考试看板经 `examBoard/prefs.ts` 与 `mascot/speak.ts` 让看板娘播报考试提示与倒计时语音。**体积 / 时机**（2026-12 性能排查，3Mbps 出网）：猫娘贴图用 WebP（2.63 MB → 0.49 MB）、`.moc3` 构建期预压缩 `.gz`（2.39 MB → 0.49 MB，nginx `gzip_static`）；首屏未 `load` 完时 `MascotHost` 等 `window load` + `requestIdleCallback` 再挂模型（8 s 兜底），用户点「看板娘」后立即挂载。改模型资产后重跑 `npm run build` 看 `gzip-live2d:` 输出。
+- **看板娘（Live2D）**：`vendor/live2d/`（runtime + widget + 模型 + `catalog.json`）构建时拷到 `/static/live2d/`——**模型按目录内容做内容哈希**（`scripts/version-live2d.js`：每个模型目录 → `models/<id>.<20 位哈希>.assets/`，`catalog.json` 的 `entry` 与 `waifu-tips.json` 的模型路径同步改写、`catalog.tipsVersion` 做 tips 查询串），入口 / 纹理 / 动作全部走哈希地址并配合 nginx 哈希块长缓存（`.moc3.gz` 预压缩仍生效）；`catalog.json` 以 `cache: "no-cache"` 回源校验。运行时经 `l2d` npm 包渲染 Cubism 2/6 模型。`MascotHost` 分三态：`widget`（完整挂件，独立懒加载 chunk `mascot/loadWidget`）/ `chip`（「看板娘」小按钮）/ `none`（窄屏 ≤1024px、系统 `prefers-reduced-motion`、考试看板且关闭偏好）。开关存 localStorage（`mascot.enabled`）；考试看板经 `examBoard/prefs.ts` 与 `mascot/speak.ts` 让看板娘播报考试提示与倒计时语音。**体积 / 时机**（2026-12 性能排查，3Mbps 出网）：猫娘贴图用 WebP（2.63 MB → 0.49 MB）、`.moc3` 构建期预压缩 `.gz`（2.39 MB → 0.49 MB，nginx `gzip_static`）；首屏未 `load` 完时 `MascotHost` 等 `window load` + `requestIdleCallback` 再挂模型（8 s 兜底），用户点「看板娘」后立即挂载。改模型资产后重跑 `npm run build` 看 `gzip-live2d:` 输出。
 - **Marzipano（校园全景）**：**不是 npm 依赖**——它是服务端多级分层方案（[ADR-0022](../adr/0022-campus-panorama-library.md)）的渲染端，运行时由 `utils/marzipano.ts::loadMarzipano()` 从自托管静态资源 `/static/panorama/marzipano.js` 注入脚本（幂等、失败可重试、不发任何第三方请求）。该文件与旧静态全景页共用，并由 `scripts/check_panorama_static.py` 做完整性校验（`pack-release.sh` 已随容器化部署删除）；**退役 `static/panorama/` 前必须先把 `marzipano.js` 迁到新位置并同步 `constants.ts::PANORAMA_RENDERER_URL`**。
 - **Cloudflare Turnstile**：`turnstile.ts` 在注册/找回密码/重发认证邮件/匿名反馈处按需注入脚本（未启用时零请求）；`turnstile_enabled` 与 sitekey 由 `/site-policy/` 下发，`useTurnstile` 负责渲染、重置与卸载组件。
 - **富文本**：Tiptap 3 编辑器（`RichTextEditor.tsx`），自定义原子节点 `rte/VideoNode.ts`（本地上传视频）与 `rte/IframeNode.ts`（仅 https iframe 嵌入，sandbox 属性与后端 `common/rich_text.py` 保持一致）；`utils/iframeEmbed.ts` 解析用户粘贴的 embed HTML（仅取首个 iframe 的 src/title，安全边界仍在服务端 sanitize）。工具栏扩展高亮 / 文字颜色 / 对齐 / 上下标 / 字数统计与选区气泡菜单、空行浮动菜单；新闻编辑页（`NewsFormPage`）为文档式布局，编辑内容自动保存至服务端草稿区（已发布稿存独立草稿表 `NewsDraft`、模型上保留 `draft_*` 只读属性，未发布稿直写正文；读写弃均须 `news.manage_news`），详情页提供「编辑 / 继续编辑」入口。

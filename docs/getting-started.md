@@ -205,7 +205,7 @@ club-management-website/
 ├── news/              # 新闻
 ├── recruitment/       # 招聘（自我介绍问卷）
 ├── reviews/           # 发布审核 / 意见反馈
-├── riskboard/         # 风控系统后台（总览 + RiskPolicy 开关 + 评分状态页）
+├── riskboard/         # 风控系统后台（总览 + RiskPolicy 开关 + 评分状态 / 风控统计 / IP 情报页）
 ├── tasks/             # 任务与标签
 ├── tutorials/         # 教程
 ├── frontend/          # React SPA：src/ 源码、scripts/ 构建钩子、e2e/ 浏览器 E2E、dist/ 产物（gitignore）
