@@ -130,7 +130,9 @@ def execute(step, module, directory):
 
 def save(directory, report):
     lines = [f"# Dynamic tests · {report['status']}", "",
-             f"Run `{directory.name}` · Commit `{report['commit']}` · SQLite",
+             f"Run `{report['run_id']}` · Commit `{report['commit']}` · SQLite",
+             f"Suite `{report['suite']}` · Module `{report['module'] or '—'}` · Issue {report['issue'] or '—'}",
+             report.get("reason", ""),
              "", "| 项目 | 状态 | 通过 / 失败 / 跳过 | 秒 | 说明 |", "|---|---|---|---|---|"]
     for item in report["results"]:
         totals = " / ".join(str(item.get(k, "—")) for k in ("passed", "failed", "skipped"))
@@ -140,26 +142,26 @@ def save(directory, report):
     (directory / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def main(argv=None):
-    args = options(argv)
-    selected = plan(args)
-    parent = ROOT / "run" / "dynamic-tests"
-    parent.mkdir(parents=True, exist_ok=True)
-    directory = Path(tempfile.mkdtemp(dir=parent, prefix=time.strftime("%Y%m%d-%H%M%S-")))
-    print(directory, flush=True)
+def initial_report(args, run_id):
     try:
         sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     except (OSError, subprocess.CalledProcessError):
         sha = "unknown"
-    start = time.monotonic()
+    selected = plan(args)
     items = {}
     for step in STEPS:
         items[step] = dict(name=step, status="BLOCKED", reason="未完成") if step in selected else dict(
             name=step, status="SKIPPED", reason="未选择")
-    report = dict(schema_version=1, run_id=directory.name, commit=sha, environment="isolated-sqlite",
-                  **vars(args), results=list(items.values()), status="BLOCKED")
+    return dict(schema_version=1, run_id=run_id, commit=sha, environment="isolated-sqlite",
+                **vars(args), results=list(items.values()), status="BLOCKED")
+
+
+def run(args, directory, report):
+    print(directory, flush=True)
+    start = time.monotonic()
+    items = {item["name"]: item for item in report["results"]}
     save(directory, report)
-    for step in selected:
+    for step in plan(args):
         item = items[step]
         if step in BROWSERS and items["build"]["status"] != "PASSED":
             item["reason"] = "前端构建未通过"
@@ -185,6 +187,14 @@ def main(argv=None):
     save(directory, report)
     print(report["status"], directory / "report.md")
     return {"PASSED": 0, "CANCELLED": 130}.get(report["status"], 1)
+
+
+def main(argv=None):
+    args = options(argv)
+    parent = ROOT / "run" / "dynamic-tests"
+    parent.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(dir=parent, prefix=time.strftime("%Y%m%d-%H%M%S-")))
+    return run(args, directory, initial_report(args, directory.name))
 
 
 if __name__ == "__main__":
