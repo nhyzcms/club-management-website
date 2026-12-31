@@ -38,8 +38,6 @@ from .lifecycle import (
     COLLECTING,
     OPEN,
     can_close,
-    can_edit,
-    can_edit_schema,
     can_rate,
     can_respond,
     can_submit,
@@ -55,6 +53,7 @@ from .lifecycle import (
     transition_overdue_collections,
     review_submission,
     SubmissionReviewError,
+    ExhibitRatingError,
     toggle_exhibit_rating,
 )
 from .models import (
@@ -308,30 +307,14 @@ class ActivityViewSet(viewsets.ModelViewSet):
         # 展示:展品在详情页布展(待开始期),创建只收标量——0 展品可建,走 JSON 通用路径。
         return super().create(request, *args, **kwargs)
 
+    @transaction.atomic
     def perform_update(self, serializer):
-        # 标题/正文/时间：仅待开始（scheduled）可改。
-        # 调研 schema：待开始，或开放且尚无作答。受众不可改（序列化器已拦）。
-        from rest_framework.exceptions import PermissionDenied
-
-        instance = serializer.instance
-        incoming = serializer.validated_data
-        general_keys = [k for k in incoming if k not in ("schema", "audience")]
-        if general_keys and not can_edit(instance):
-            raise PermissionDenied("活动开放后不可修改，仅待开始期间可改")
-        if "schema" in incoming:
-            if instance.type == "survey":
-                if not can_edit_schema(instance):
-                    raise PermissionDenied("当前不可修改问卷")
-            elif not can_edit(instance):
-                raise PermissionDenied("活动开放后不可修改，仅待开始期间可改")
-        elif not incoming and not can_edit(instance) and not getattr(serializer, "_comment_thread_status", None):
-            raise PermissionDenied("活动开放后不可修改，仅待开始期间可改")
         super().perform_update(serializer)
         # 已过审的调研改了 schema → 退回待审（审计 S-4）。
         # 不加这一步就是「先交正常问卷骗过审核，开放且零作答时再换成恶意 schema」，
         # 审核环节彻底形同虚设；退回后公开页暂时不可见，审核通过再恢复。
-        if "schema" in incoming and status_of(instance) == Review.STATUS_APPROVED:
-            reopen(activity=instance, actor=self.request.user)
+        if "schema" in serializer.validated_data and status_of(serializer.instance) == Review.STATUS_APPROVED:
+            reopen(activity=serializer.instance, actor=self.request.user)
 
     # ── 众议投票（公开受众任何人；仅成员须登录 + 已认证）──
     @action(detail=True, methods=["post"], throttle_classes=[PublicVoteThrottle])
@@ -693,7 +676,12 @@ class ActivityViewSet(viewsets.ModelViewSet):
             exhibit = activity.exhibits.get(pk=request.data.get("exhibit_id"))
         except (Exhibit.DoesNotExist, ValueError, TypeError):
             return Response({"detail": "展品不存在"}, status=status.HTTP_404_NOT_FOUND)
-        toggle_exhibit_rating(exhibit, request.user, choice)
+        try:
+            toggle_exhibit_rating(exhibit, request.user, choice)
+        except ExhibitRatingError as exc:
+            return Response(exc.payload(), status=status.HTTP_400_BAD_REQUEST)
+        except (Activity.DoesNotExist, Exhibit.DoesNotExist):
+            return Response({"detail": "展品不存在"}, status=status.HTTP_404_NOT_FOUND)
         return self._serialized(activity, request)
 
     @action(detail=False, methods=["post"], url_path="upload_image")

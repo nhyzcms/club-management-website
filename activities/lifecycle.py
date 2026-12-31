@@ -401,7 +401,7 @@ def maybe_close_collection_on_cap(activity):
 
 
 # 延迟导入打破 activities 内部循环（lifecycle ↔ models 同 app，无环；保留供未来跨引用）。
-from .models import Activity, ExhibitRating, QuestionnaireResponse, Submission  # noqa: E402
+from .models import Activity, Exhibit, ExhibitRating, QuestionnaireResponse, Submission  # noqa: E402
 
 
 class SubmissionReviewError(PublicError):
@@ -427,9 +427,19 @@ def review_submission(activity, submission_id, actor, decision, comment):
     submission.save(update_fields=["review_status", "moderation_note", "moderated_by", "moderated_at"])
 
 
+class ExhibitRatingError(PublicError):
+    code = "exhibit_rating_rejected"
+
+
 def toggle_exhibit_rating(exhibit, user, choice):
     """Serialize the vote toggle for this user and exhibit, including the first vote."""
     with transaction_key_lock(f"activities.rating:{exhibit.pk}:{user.pk}"):
+        activity = Activity.objects.select_for_update().get(pk=exhibit.activity_id)
+        if not can_rate(activity, user):
+            raise ExhibitRatingError("当前不可评分（展示未开放或已结束）")
+        if choice not in ("like", "dislike"):
+            raise ExhibitRatingError("choice 须为 like 或 dislike")
+        exhibit = Exhibit.objects.select_for_update().get(pk=exhibit.pk, activity=activity)
         rating = ExhibitRating.objects.filter(exhibit=exhibit, user=user).first()
         if rating is None:
             ExhibitRating.objects.create(exhibit=exhibit, user=user, choice=choice)
