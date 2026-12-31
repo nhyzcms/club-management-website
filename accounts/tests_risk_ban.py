@@ -308,7 +308,10 @@ class RuleRegistryTests(TestCase):
                 self.assertTrue(all(isinstance(step, timedelta) for step in rule.ladder))
                 if rule.policy_switch:
                     self.assertIsInstance(getattr(defaults, rule.policy_switch), bool)
-        self.assertEqual(tuple(RiskBan.RULE_CHOICES), risk_rules.RULE_CHOICES)
+        self.assertEqual(
+            tuple(RiskBan.RULE_CHOICES),
+            risk_rules.RULE_CHOICES + ((RiskBan.RULE_SCORE_GATE, "评分阈值（中间件）"),),
+        )
 
         # 新规则类注册表：元数据/信号/分发契约
         names = [rule.name for rule in risk_rules.RULES]

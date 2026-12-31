@@ -3,7 +3,7 @@
 覆盖：
 - 规则命中只发信号、不直接写 RiskBan；
 - create_ban 不再反向喂分；
-- 多信号叠加到 ≥100 后，由中间件评分档位直接拦截（不落 r9_score 规则台账）。
+- 多信号叠加到 ≥100 后，由中间件写入 score_gate 封禁台账并拦截；小时桶清空不提前解封。
 """
 from django.contrib.auth.models import AnonymousUser
 from django.core.cache import cache
@@ -57,11 +57,59 @@ class PureScoringRuleTests(TestCase):
         self.assertEqual(risk_score.score_of(risk.ip_prefix(IP)), 100)
         self.assertFalse(RiskBan.objects.exists())
 
-        # 下一次请求经过中间件评分档位直接 403（不落 RiskBan 台账）
+        # 下一次请求经过中间件评分档位：写入 score_gate 封禁台账并 403
         response = client.get("/version/", REMOTE_ADDR=IP)
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json()["reason"], "risk_banned")
-        self.assertFalse(RiskBan.objects.exists())
+        ban = RiskBan.objects.get(prefix=risk.ip_prefix(IP))
+        self.assertEqual(ban.rule, RiskBan.RULE_SCORE_GATE)
+        self.assertEqual(ban.status, RiskBan.STATUS_ACTIVE)
+
+    def test_score_ban_persists_after_hour_bucket_clear(self):
+        from unittest.mock import patch
+
+        set_policy(
+            risk_score_enabled=True,
+            risk_score_ban_enabled=True,
+            risk_ban_r2_enabled=False,
+        )
+        client = Client()
+        for _ in range(risk.SCAN_THRESHOLD):
+            client.get("/.env", REMOTE_ADDR=IP)
+        for index in range(risk.LOGIN_FAIL_THRESHOLD):
+            risk.note_login_failure(_req("/auth/login/"), f"persist-{index}")
+        self.assertEqual(client.get("/version/", REMOTE_ADDR=IP).status_code, 403)
+
+        # 模拟小时桶清空：分数读数为 0，但封禁台账/缓存仍在 → 仍拦截
+        with patch.object(risk_score, "score_of", return_value=0):
+            self.assertEqual(client.get("/version/", REMOTE_ADDR=IP).status_code, 403)
+        self.assertTrue(
+            RiskBan.objects.filter(prefix=risk.ip_prefix(IP), rule=RiskBan.RULE_SCORE_GATE).exists()
+        )
+
+    def test_create_score_ban_uses_ladder_and_expired_record_does_not_block_new_strike(self):
+        from datetime import timedelta
+
+        from django.core.cache import cache
+        from django.utils import timezone
+
+        prefix = risk.ip_prefix(IP)
+        first = risk.create_score_ban(prefix, score=100)
+        self.assertEqual(first.rule, RiskBan.RULE_SCORE_GATE)
+        self.assertGreaterEqual(first.expires_at - first.created_at, timedelta(minutes=59))
+        self.assertLessEqual(first.expires_at - first.created_at, timedelta(hours=1, seconds=1))
+        # 生效期内不重复创建
+        self.assertIsNone(risk.create_score_ban(prefix, score=100))
+
+        # 旧记录到期（缓存也清掉）→ 第二轮按阶梯升到 6 小时
+        RiskBan.objects.filter(pk=first.pk).update(
+            expires_at=timezone.now() - timedelta(minutes=1),
+            created_at=timezone.now() - timedelta(hours=2),
+        )
+        cache.delete(risk.BAN_KEY.format(prefix=prefix))
+        second = risk.create_score_ban(prefix, score=100)
+        self.assertEqual(second.strike, 2)
+        self.assertGreaterEqual(second.expires_at - second.created_at, timedelta(hours=5, minutes=59))
 
     def test_rules_do_not_call_create_ban_directly(self):
         from unittest.mock import patch
