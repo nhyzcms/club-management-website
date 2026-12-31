@@ -31,7 +31,7 @@ def prepare(directory, run_id):
         raise
     report = runner.initial_report(args, run_id)
     runner.save(directory, report)
-    browsers = [name for name in runner.plan(args) if name in runner.BROWSERS]
+    browsers = [name for name in runner.base_plan(args) if name in runner.BROWSERS]
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         print("browsers=" + " ".join(browsers), file=output)
 

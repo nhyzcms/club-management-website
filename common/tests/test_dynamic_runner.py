@@ -64,6 +64,29 @@ class RunnerTests(unittest.TestCase):
         args = runner.options(["--suite", "backend", "--database", "postgres"])
         self.assertEqual(runner.plan(args), ["backend-postgres"])
 
+    def test_browser_error_does_not_skip_later_engines(self):
+        outcomes = [{"status": "PASSED"}, OSError("startup"), {"status": "PASSED"}, {"status": "PASSED"}]
+        with patch.object(runner, "execute", side_effect=outcomes) as execute:
+            code, statuses = self.run_suite("--suite", "e2e", "--database", "postgres", "--browser", "all")
+        self.assertEqual(code, 1)
+        self.assertEqual(execute.call_count, 4)
+        self.assertEqual(statuses["chromium-postgres"], "ERROR")
+        self.assertEqual(statuses["firefox-postgres"], "PASSED")
+        self.assertEqual(statuses["webkit-postgres"], "PASSED")
+        self.assertEqual(statuses["chromium"], "SKIPPED")
+
+    def test_browser_login_state_is_private_and_removed_on_failure(self):
+        with patch.object(runner.subprocess, "run", side_effect=OSError) as proc:
+            for attempt in ("one", "retry"):
+                with self.assertRaises(OSError):
+                    runner.execute("webkit", None, self.root / attempt)
+        first, retry = [call.kwargs["env"] for call in proc.call_args_list]
+        self.assertNotEqual(first["CLUB_E2E_AUTH"], retry["CLUB_E2E_AUTH"])
+        for env in (first, retry):
+            self.assertFalse(Path(env["CLUB_E2E_AUTH"]).parent.exists())
+            self.assertEqual(Path(env["CLUB_E2E_AUTH"]).parent, Path(env["CLUB_DATA_DIR"]))
+            self.assertTrue(1024 <= int(env["CLUB_E2E_PORT"]) <= 65535)
+
     def test_browser_excludes_setup(self):
         output = self.root / "result"
         tests = [{"projectName": "setup", "status": "expected"}]

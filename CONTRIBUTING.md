@@ -199,7 +199,8 @@ cd frontend && npx playwright test        # 浏览器 E2E（首次需装 chromiu
 - `quick` 跑版本、主题和首页，`full` 跑全部。E2E 前自动构建，默认 Chromium，
   `full` 默认三内核。可用 `--browser chromium|firefox|webkit|all` 指定。
 - 仅在开发工作树运行。子进程使用临时 SQLite 和媒体目录，禁用 Django 的 dotenv 加载，
-  不接受远端目标。Playwright 共用本地 8010 端口、构建目录和登录态，请串行执行。
+  不接受远端目标。动态 E2E 为每次内核运行分配回环端口、临时登录态和媒体目录。
+  构建目录仍由当前工作树共用，请勿在同一工作树并发构建。直接运行 Playwright 仍默认使用 8010。
 - 每次在 `run/dynamic-tests/<运行编号>/` 生成 `report.json` 和 `report.md`。
   `--issue` 仅记录编号。未选项标记 SKIPPED，前置失败标记 BLOCKED，零用例或运行异常标记 ERROR。
   用例失败标记 FAILED，中断标记 CANCELLED。只有整体 PASSED 返回 0。诊断产物可能含会话信息，请勿直接公开。
@@ -213,7 +214,7 @@ cd frontend && npx playwright test        # 浏览器 E2E（首次需装 chromiu
 | 输入 | 选择方式 |
 | --- | --- |
 | suite | 默认 `quick`。也可选 `full`、`backend`、`frontend`、`e2e` |
-| database | 默认 `sqlite`。后端可选 `postgres` 或 `both`。本阶段浏览器仍用 SQLite |
+| database | 默认 `sqlite`。包含后端或 E2E 的套件可选 `postgres` 或 `both`。纯前端套件保留默认值 |
 | module | 仅单套件可填。例如 backend 填 `common.tests.test_dynamic_workflow`，frontend 填 `theme`，e2e 填 `home` |
 | browser | 默认 `auto` 沿用 CLI 规则。backend 和 frontend 保留 auto，包含 E2E 时可指定单内核或 all |
 | issue | 可选正整数（例如 `728`），仅写入报告，不发评论 |
@@ -229,6 +230,7 @@ cd frontend && npx playwright test        # 浏览器 E2E（首次需装 chromiu
 
 ```bash
 .venv/bin/python scripts/dynamic_test.py --suite backend --database both --module common.tests.test_database_regression
+.venv/bin/python scripts/dynamic_test.py --suite e2e --database postgres --browser all --module home
 .venv/bin/python scripts/dynamic_test.py --suite full --database both
 ```
 
@@ -240,6 +242,17 @@ SQLite 不需要 Docker。PostgreSQL 使用本地 Docker 引擎（默认 Unix so
 不得使用外部库或生产数据。
 双库模式分别记录 backend（SQLite）和 backend-postgres，不会因为一个失败而省略另一个。
 发布前用 full + both 复核，常规 PR 检查保持不变。
+
+E2E 每次只构建一次，再逐个运行所选浏览器和数据库组合。双库时，`chromium` 是 SQLite，
+`chromium-postgres` 是 PostgreSQL，其他内核同理。每项从空库迁移并运行 `seed_e2e`，
+登录准备步骤单独执行，不计入通过数。某项失败后仍尝试其余组合。切勿把既有数据库环境变量传给
+`scripts/e2e-server.sh`。PostgreSQL 必须由执行器创建，并通过临时容器标签与本地端口核验。
+
+可在本机有 Docker 时显式运行重叠集群、失败重试和清理验证：
+
+```bash
+CLUB_RUN_CONTAINER_TESTS=1 .venv/bin/python -m unittest common.tests.test_postgres_isolation.ContainerLifecycleTests
+```
 
 ---
 
