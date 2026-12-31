@@ -17,6 +17,7 @@ from .lifecycle import (
     ARCHIVED,
     CLOSED,
     COLLECTING,
+    ExhibitRatingError,
     OPEN,
     REVIEWING,
     SCHEDULED,
@@ -28,10 +29,23 @@ from .lifecycle import (
     can_respond,
     can_vote,
     initial_status,
+    toggle_exhibit_rating,
     transition_overdue,
 )
-from .models import Activity, QuestionnaireResponse
+from .models import Activity, Exhibit, ExhibitRating, QuestionnaireResponse
 from .testing import make_survey_activity
+
+
+class ExhibitRatingWriteGuardTest(TestCase):
+    def test_service_rechecks_activity_after_it_has_closed(self):
+        user = User.objects.create_user(username="rating-owner")
+        activity = Activity.objects.create(type="exhibition", title="展品", creator=user, status=OPEN)
+        exhibit = Exhibit.objects.create(activity=activity)
+        Activity.objects.filter(pk=activity.pk).update(status=CLOSED)
+
+        with self.assertRaises(ExhibitRatingError):
+            toggle_exhibit_rating(exhibit, user, "like")
+        self.assertFalse(ExhibitRating.objects.filter(exhibit=exhibit, user=user).exists())
 
 
 class InitialStatusTest(TestCase):
