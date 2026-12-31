@@ -207,12 +207,13 @@ cd frontend && npx playwright test        # 浏览器 E2E（首次需装 chromiu
 ### 在 GitHub Actions 手动回归（#728）
 
 工作流首次发布到默认分支 `main` 后，打开 **Actions → Dynamic Tests → Run workflow**，
-选择包含该工作流的待测分支。只运行隔离 SQLite 回归，不接收站点地址或部署凭据。
+选择包含该工作流的待测分支。只运行隔离回归，不接收站点地址或部署凭据。
 这个入口不会改变常规 CI 的触发范围、必需检查或发布流程。
 
 | 输入 | 选择方式 |
 | --- | --- |
 | suite | 默认 `quick`。也可选 `full`、`backend`、`frontend`、`e2e` |
+| database | 默认 `sqlite`。后端可选 `postgres` 或 `both`。本阶段浏览器仍用 SQLite |
 | module | 仅单套件可填。例如 backend 填 `common.tests.test_dynamic_workflow`，frontend 填 `theme`，e2e 填 `home` |
 | browser | 默认 `auto` 沿用 CLI 规则。backend 和 frontend 保留 auto，包含 E2E 时可指定单内核或 all |
 | issue | 可选正整数（例如 `728`），仅写入报告，不发评论 |
@@ -221,6 +222,24 @@ cd frontend && npx playwright test        # 浏览器 E2E（首次需装 chromiu
 可获得 JSON 与 Markdown（保留 30 天）。只归档汇总，原始日志、Trace、截图和登录态不打包。
 参数或依赖准备失败时检查失败步骤，未执行的选中项会显示 BLOCKED。强制取消或 runner
 失联时可能没有完整报告。手动任务不构建 Rust 原生扩展，相关专项检查仍以常规 backend CI 为准。
+
+### PostgreSQL 隔离回归（#729）
+
+本地示例：
+
+```bash
+.venv/bin/python scripts/dynamic_test.py --suite backend --database both --module common.tests.test_database_regression
+.venv/bin/python scripts/dynamic_test.py --suite full --database both
+```
+
+SQLite 不需要 Docker。PostgreSQL 使用本地 Docker 引擎（默认 Unix socket 或 Windows 命名管道，
+不设置 DOCKER_HOST），首次运行需拉取固定摘要的 PostgreSQL 17 Alpine。每次新建独立容器，
+随机生成凭据、库名和回环端口，只使用临时存储。先检查模型迁移漂移，再由 Django 从空库迁移并运行测试。
+仅新建的 PostgreSQL 容器内使用 `--keepdb`，避免异步连接退出前 Django 单独删库失败。
+执行器在任务退出时销毁整个临时集群，不跨运行复用数据。强制终止宿主进程可能残留容器。
+不得使用外部库或生产数据。
+双库模式分别记录 backend（SQLite）和 backend-postgres，不会因为一个失败而省略另一个。
+发布前用 full + both 复核，常规 PR 检查保持不变。
 
 ---
 

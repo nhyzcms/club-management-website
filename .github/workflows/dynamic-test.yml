@@ -5,11 +5,16 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: 测试套件（仅临时 SQLite 环境）
+        description: 测试套件（仅临时隔离环境）
         type: choice
         required: true
         default: quick
         options: [quick, full, backend, frontend, e2e]
+      database:
+        description: Django 后端数据库（frontend 和 e2e 保留 sqlite）
+        type: choice
+        default: sqlite
+        options: [sqlite, postgres, both]
       module:
         description: 可选，仅单套件支持 Django 点分标签或前端测试文件名片段
         type: string
@@ -31,6 +36,7 @@ jobs:
     timeout-minutes: 60
     env:
       TEST_SUITE: ${{ inputs.suite }}
+      TEST_DATABASE: ${{ inputs.database }}
       TEST_MODULE: ${{ inputs.module }}
       TEST_BROWSER: ${{ inputs.browser }}
       TEST_ISSUE: ${{ inputs.issue }}

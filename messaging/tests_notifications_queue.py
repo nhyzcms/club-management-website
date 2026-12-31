@@ -45,6 +45,8 @@ class NotificationQueueTest(TestCase):
     """队列核心路径。"""
 
     def setUp(self):
+        # 此处在 TestCase 主线程同步消费，不能让 worker 清理掉测试事务的连接。
+        self.enterContext(mock.patch.object(delivery_queue, "close_old_connections"))
         self.user = _make_user()
         NotificationSubscription.objects.create(
             user=self.user, source_key="comment", channel_key="email", enabled=True,

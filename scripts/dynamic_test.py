@@ -1,6 +1,7 @@
 """本地隔离回归入口。用项目虚拟环境的 Python 调用，详见 CONTRIBUTING.md。"""
 
 import argparse
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -10,8 +11,15 @@ import sys
 import tempfile
 import time
 
+if __package__:
+    from .test_postgres import postgres
+else:
+    from test_postgres import postgres
+
 ROOT = Path(__file__).resolve().parents[1]
 FRONT = ROOT / "frontend"
+PROJECT_PYTHON = ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+MANAGE = [str(PROJECT_PYTHON) if PROJECT_PYTHON.exists() else sys.executable, "manage.py"]
 BROWSERS = ("chromium", "firefox", "webkit")
 STEPS = ("backend", "frontend", "build", *BROWSERS)
 QUICK = {"backend": "common.tests.test_version", "frontend": "theme"}
@@ -23,7 +31,10 @@ def options(argv):
     parser.add_argument("--module", help="Django 点分标签，或前端测试文件名片段")
     parser.add_argument("--browser", choices=(*BROWSERS, "all"))
     parser.add_argument("--issue", type=int)
+    parser.add_argument("--database", choices=("sqlite", "postgres", "both"), default="sqlite")
     args = parser.parse_args(argv)
+    if args.database != "sqlite" and args.suite in ("frontend", "e2e"):
+        parser.error("该套件不支持 PostgreSQL")
     if args.module is not None and (args.suite not in ("backend", "frontend", "e2e")
                         or not re.fullmatch(r"[A-Za-z0-9_][\w-]*(?:\.\w+)*", args.module)):
         parser.error("--module 仅用于单套件，不能传入路径或命令")
@@ -34,12 +45,19 @@ def options(argv):
     return args
 
 
-def plan(args):
+def base_plan(args):
     if args.suite in ("backend", "frontend"):
         return [args.suite]
     browser = args.browser or ("all" if args.suite == "full" else "chromium")
     steps = [] if args.suite == "e2e" else ["backend", "frontend"]
     return steps + ["build"] + (list(BROWSERS) if browser == "all" else [browser])
+
+
+def plan(args):
+    steps = base_plan(args)
+    if args.database == "sqlite":
+        return steps
+    return (["backend"] if args.database == "both" else []) + ["backend-postgres"] + steps[1:]
 
 
 def environment(directory):
@@ -58,7 +76,7 @@ def environment(directory):
 def command(step, module, output):
     labels = [module] if module else []
     if step == "backend":
-        return [sys.executable, "manage.py", "test", "--noinput", *labels]
+        return [*MANAGE, "test", "--noinput", "--verbosity=2", *labels]
     if step == "build":
         return ["npm.cmd" if os.name == "nt" else "npm", "run", "build"]
     if step == "frontend":
@@ -96,8 +114,19 @@ def counts(step, output):
 
 def execute(step, module, directory):
     directory.mkdir()
-    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+    with ExitStack() as stack:
+        # 缩短 Windows 下嵌套测试上传文件的路径，同时保留每次调用的隔离。
+        scratch = ROOT / "run" if os.name == "nt" and step.startswith("backend") else directory
+        scratch.mkdir(exist_ok=True)
+        tmp = stack.enter_context(tempfile.TemporaryDirectory(dir=scratch))
         env = environment(Path(tmp))
+        disposable_cluster = step == "backend-postgres"
+        if disposable_cluster:
+            env.update(stack.enter_context(postgres()))
+            step = "backend"
+            check = [*MANAGE, "makemigrations", "--check", "--dry-run"]
+            if subprocess.run(check, cwd=ROOT, env={**env, "DJANGO_DEBUG": "1"}).returncode:
+                return {"status": "ERROR", "reason": "迁移漂移检查失败"}
         output = Path(tmp) / "result"
         if step in BROWSERS:
             env["PLAYWRIGHT_JSON_OUTPUT_FILE"] = str(output)
@@ -105,9 +134,13 @@ def execute(step, module, directory):
             env["CLUB_TEST_DIST_ONLY"] = "1"
         cmd = command(step, module, output)
         if step == "backend":
+            # 新容器每次都是空库。由外层销毁整个集群，避免异步连接尚在退出时 DROP DATABASE 失败。
+            if disposable_cluster:
+                cmd.append("--keepdb")
             with output.open("wb") as log:
                 code = subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
-            print(output.read_text(encoding="utf-8", errors="replace"), flush=True)
+            log_text = output.read_text(encoding="utf-8", errors="replace")
+            print(log_text, flush=True)
         else:
             if step in BROWSERS:
                 cmd.append(f"--output={directory / 'artifacts'}")
@@ -119,18 +152,22 @@ def execute(step, module, directory):
         except (OSError, ValueError, IndexError, KeyError, TypeError):
             return {"status": "ERROR", "reason": "未取得有效测试结果，请检查依赖与控制台输出"}
         result = dict(passed=passed, failed=failed, skipped=skipped)
+        if step == "backend" and skipped:
+            reasons = sorted(set(re.findall(r"\.\.\. skipped ['\"](.+)['\"]$", log_text, re.M)))
+            if reasons:
+                result["skip_reasons"] = reasons
         if failed:
             return dict(result, status="FAILED", reason="用例失败")
         if code:
             return dict(result, status="ERROR", reason=f"进程退出码 {code}")
         if not passed:
             return dict(result, status="ERROR", reason="没有实际执行的用例")
-        return dict(result, status="PASSED")
+        return dict(result, status="PASSED", reason="、".join(result.get("skip_reasons", [])))
 
 
 def save(directory, report):
     lines = [f"# Dynamic tests · {report['status']}", "",
-             f"Run `{report['run_id']}` · Commit `{report['commit']}` · SQLite",
+             f"Run `{report['run_id']}` · Commit `{report['commit']}` · DB `{report.get('database', '—')}`",
              f"Suite `{report['suite']}` · Module `{report['module'] or '—'}` · Issue {report['issue'] or '—'}",
              report.get("reason", ""),
              "", "| 项目 | 状态 | 通过 / 失败 / 跳过 | 秒 | 说明 |", "|---|---|---|---|---|"]
@@ -149,10 +186,10 @@ def initial_report(args, run_id):
         sha = "unknown"
     selected = plan(args)
     items = {}
-    for step in STEPS:
+    for step in (STEPS if args.database == "sqlite" else ("backend", "backend-postgres", *STEPS[1:])):
         items[step] = dict(name=step, status="BLOCKED", reason="未完成") if step in selected else dict(
             name=step, status="SKIPPED", reason="未选择")
-    return dict(schema_version=1, run_id=run_id, commit=sha, environment="isolated-sqlite",
+    return dict(schema_version=1, run_id=run_id, commit=sha, environment=f"isolated-{args.database}",
                 **vars(args), results=list(items.values()), status="BLOCKED")
 
 
@@ -170,9 +207,9 @@ def run(args, directory, report):
         try:
             module = args.module
             if args.suite == "quick":
-                module = QUICK.get(step, "home.spec" if step in BROWSERS else None)
+                module = QUICK.get(step.removesuffix("-postgres"), "home.spec" if step in BROWSERS else None)
             result = execute(step, module, directory / step)
-        except OSError as exc:
+        except (OSError, subprocess.SubprocessError) as exc:
             result = dict(status="ERROR", reason=f"执行失败 ({type(exc).__name__})")
         except KeyboardInterrupt:
             result = dict(status="CANCELLED", reason="用户中断")
