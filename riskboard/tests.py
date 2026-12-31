@@ -83,7 +83,7 @@ class OverviewTest(TestCase):
     def test_overview_shows_ban_counts(self):
         prefix = "203.0.113.9/32"
         RiskBan.objects.create(
-            prefix=prefix, rule="r9_score", status=RiskBan.STATUS_ACTIVE,
+            prefix=prefix, rule="r1_scan", status=RiskBan.STATUS_ACTIVE,
             scope="all", strike=1, expires_at=timezone.now() + timedelta(hours=1),
         )
         data = overview.collect(days=1)

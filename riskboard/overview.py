@@ -8,7 +8,6 @@ from django.urls import reverse
 from django.utils import timezone
 
 from accounts.risk import STAT_KEY
-from accounts.risk_rules import BAN_RULES
 
 #: 每日计数（与 manage.py risk_report 同源，key = ``rk:stat:<日子>:<名>``）。
 _BASE_METRICS = (
@@ -52,9 +51,8 @@ def collect(days: int = 7) -> dict:
     day_strs = [(today - timedelta(days=offset)).strftime("%Y%m%d") for offset in range(days)]
     today_str = today.strftime("%Y%m%d")
 
-    metrics_meta = list(_BASE_METRICS) + [
-        (rule.stat, f"封禁·{rule.label}") for rule in BAN_RULES.values()
-    ]
+    # 旧硬规则已改为纯计分信号；评分封禁由中间件直接处理（不落规则封禁台账）。
+    metrics_meta = list(_BASE_METRICS)
     metrics = []
     for key, label in metrics_meta:
         metrics.append({
@@ -113,7 +111,7 @@ def collect(days: int = 7) -> dict:
         {
             "name": "ban",
             "range": f"≥{risk_score.BAND_BAN}",
-            "action": "封禁（r9_score 阶梯）",
+            "action": "封禁（中间件直接返回 403）",
             "enabled": score_ban_on,
         },
     ]
@@ -179,7 +177,7 @@ def collect_scores(query: str = "", limit: int = 300) -> dict:
          "action": "PoW 挑战页"},
         {"name": "throttle", "range": f"{risk_score.BAND_THROTTLE}–{risk_score.BAND_BAN - 1}",
          "action": f"限流（每分钟 ≤{risk_score.throttle_rpm()} 次，超出 429）"},
-        {"name": "ban", "range": f"≥{risk_score.BAND_BAN}", "action": "封禁（r9_score）"},
+        {"name": "ban", "range": f"≥{risk_score.BAND_BAN}", "action": "封禁（中间件）"},
     ]
     signals_today = _safe(lambda: risk_score.day_signal_counts(), {}) or {}
     return {

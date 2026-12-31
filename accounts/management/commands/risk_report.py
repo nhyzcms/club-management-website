@@ -24,7 +24,6 @@ from django.utils import timezone
 
 from accounts.models import RiskBan
 from accounts.risk import STAT_KEY
-from accounts.risk_rules import BAN_RULES
 
 _BASE_METRICS = (
     ("requests", "请求"),
@@ -43,10 +42,8 @@ _BASE_METRICS = (
     ("intel_hit", "观察情报命中"),
     ("intel_fail", "观察情报失败"),
 )
-#: 封禁计数项从规则清单派生（加规则不用再来改这里）。
-METRICS = _BASE_METRICS + tuple(
-    (rule.stat, f"封禁·{rule.label}") for rule in BAN_RULES.values()
-)
+#: 评分档位 ≥100 的封禁由中间件直接处理，不再写入规则封禁台账。
+METRICS = _BASE_METRICS
 
 
 class Command(BaseCommand):
