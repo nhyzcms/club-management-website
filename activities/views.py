@@ -153,15 +153,9 @@ class ActivityViewSet(viewsets.ModelViewSet):
                 _review_status=Subquery(review.order_by().values("status")[:1]),
             )
         else:
-            qs = qs.select_related("questionnaire").prefetch_related(
-                "options", "options__selections",
-                "ballots", "ballots__selections", "ballots__voter__profile",
-                "submissions", "submissions__submitter__profile",
-                "submissions__moderated_by",
-                "exhibits",
-                "exhibits__vote_option", "exhibits__vote_option__selections",
-                "exhibits__ratings",
-            )
+            # 详情/写动作按需预取：_serialized / retrieve 会按活动类型补对应关联，
+            # 避免读写路径一次性把 ballots/submissions/exhibits 全量拉进内存。
+            qs = qs.select_related("questionnaire")
         user = self.request.user
         if not user.is_authenticated:
             # 访客：过审的公开调研 + 公开受众的众议/展示（公开投票入口；
@@ -273,8 +267,38 @@ class ActivityViewSet(viewsets.ModelViewSet):
             return self.get_paginated_response(serializer.data)
         return Response(serializer.data)
 
+    def retrieve(self, request, *args, **kwargs):
+        instance = self.get_object()
+        instance = self._detail_queryset(instance.type).get(pk=instance.pk)
+        return Response(
+            ActivityDetailSerializer(instance, context=self.get_serializer_context()).data
+        )
+
+    @staticmethod
+    def _detail_queryset(activity_type: str):
+        """按活动类型只预取实际需要的关联（详情读取与写后响应共用）。"""
+        qs = Activity.objects.select_related("creator", "creator__profile", "questionnaire")
+        if activity_type == "deliberation":
+            return qs.prefetch_related(
+                "options", "options__selections",
+                "ballots", "ballots__selections", "ballots__voter__profile",
+            )
+        if activity_type == "collection":
+            return qs.prefetch_related(
+                "submissions", "submissions__submitter__profile",
+                "submissions__moderated_by",
+            )
+        if activity_type == "exhibition":
+            return qs.prefetch_related(
+                "ballots", "ballots__selections", "ballots__voter__profile",
+                "exhibits",
+                "exhibits__vote_option", "exhibits__vote_option__selections",
+                "exhibits__ratings",
+            )
+        return qs
+
     def _serialized(self, activity, request, status_code=status.HTTP_200_OK):
-        activity = self.get_queryset().get(pk=activity.pk)
+        activity = self._detail_queryset(activity.type).get(pk=activity.pk)
         return Response(
             ActivityDetailSerializer(activity, context={"request": request}).data,
             status=status_code,
@@ -433,11 +457,7 @@ class ActivityViewSet(viewsets.ModelViewSet):
                 )
         except IntegrityError:
             return Response({"detail": "你已经提交过了"}, status=status.HTTP_400_BAD_REQUEST)
-        activity = self.get_queryset().get(pk=activity.pk)
-        return Response(
-            ActivityDetailSerializer(activity, context={"request": request}).data,
-            status=status.HTTP_201_CREATED,
-        )
+        return self._serialized(activity, request, status.HTTP_201_CREATED)
 
     # ── 问卷作答查看（发起人 / manage_activity → 全部；其他登录用户 → 自己的）──
     @action(detail=True, methods=["get"], url_path="responses")
@@ -674,8 +694,7 @@ class ActivityViewSet(viewsets.ModelViewSet):
         except (Exhibit.DoesNotExist, ValueError, TypeError):
             return Response({"detail": "展品不存在"}, status=status.HTTP_404_NOT_FOUND)
         toggle_exhibit_rating(exhibit, request.user, choice)
-        activity = self.get_queryset().get(pk=activity.pk)
-        return Response(ActivityDetailSerializer(activity, context={"request": request}).data)
+        return self._serialized(activity, request)
 
     @action(detail=False, methods=["post"], url_path="upload_image")
     def upload_image(self, request):
