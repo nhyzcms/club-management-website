@@ -23,7 +23,7 @@ class DynamicWorkflowTests(unittest.TestCase):
             "RUNNER_TEMP": str(self.root), "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2",
             "GITHUB_OUTPUT": str(self.output), "GITHUB_STEP_SUMMARY": str(self.summary),
             "GITHUB_SHA": "abc", "TEST_SUITE": "quick", "TEST_BROWSER": "auto",
-            "TEST_MODULE": "", "TEST_ISSUE": "728", "RUN_STATUS": "success",
+            "TEST_DATABASE": "sqlite", "TEST_MODULE": "", "TEST_ISSUE": "728", "RUN_STATUS": "success",
         }))
         self.enterContext(patch.object(workflow.runner.subprocess, "check_output", return_value="abc"))
         self.enterContext(redirect_stdout(io.StringIO()))
@@ -38,7 +38,7 @@ class DynamicWorkflowTests(unittest.TestCase):
         self.assertEqual(list(config["on"]), ["workflow_dispatch"])
         self.assertEqual(config["permissions"], {"contents": "read"})
         inputs = config["on"]["workflow_dispatch"]["inputs"]
-        self.assertEqual(set(inputs), {"suite", "browser", "module", "issue"})
+        self.assertEqual(set(inputs), {"suite", "browser", "module", "issue", "database"})
         self.assertEqual(inputs["browser"]["options"], ["auto", *workflow.runner.BROWSERS, "all"])
         for suite in inputs["suite"]["options"]:
             workflow.runner.options(["--suite", suite])
@@ -58,6 +58,13 @@ class DynamicWorkflowTests(unittest.TestCase):
         os.environ["TEST_SUITE"] = "full"
         workflow.main(["plan"])
         self.assertEqual(self.output.read_text(), "browsers=chromium firefox webkit\n")
+
+    def test_dual_backend(self):
+        os.environ.update(TEST_DATABASE="both", TEST_SUITE="backend")
+        self.assertEqual(workflow.runner.plan(workflow.selection()), ["backend", "backend-postgres"])
+        workflow.main(["plan"])
+        self.assertEqual(self.report()["database"], "both")
+        self.assertEqual(self.output.read_text(), "browsers=\n")
 
     def test_e2e_filter_and_browser(self):
         os.environ.update(TEST_SUITE="e2e", TEST_MODULE="home", TEST_BROWSER="webkit")

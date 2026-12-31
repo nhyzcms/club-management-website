@@ -10,7 +10,7 @@ from . import dynamic_test as runner
 
 def selection():
     argv = ["--suite=" + os.environ["TEST_SUITE"]]
-    for name in ("browser", "module", "issue"):
+    for name in ("browser", "module", "issue", "database"):
         value = os.environ.get("TEST_" + name.upper(), "").strip()
         if value and not (name == "browser" and value == "auto"):
             argv.append(f"--{name}={value}")

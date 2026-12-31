@@ -53,6 +53,17 @@ class RunnerTests(unittest.TestCase):
         log.write_text("Ran 4 tests in 0.3s\n\nFAILED (failures=1, skipped=1)\nDestroying test database\n")
         self.assertEqual(runner.counts("backend", log), (2, 1, 1))
 
+    def test_postgres_failure_does_not_hide_sqlite_result(self):
+        with patch.object(runner, "execute", side_effect=[{"status": "PASSED"}, OSError]):
+            code, statuses = self.run_suite("--suite", "backend", "--database", "both")
+        self.assertEqual(code, 1)
+        self.assertEqual(statuses["backend"], "PASSED")
+        self.assertEqual(statuses["backend-postgres"], "ERROR")
+
+    def test_postgres_only_does_not_start_sqlite(self):
+        args = runner.options(["--suite", "backend", "--database", "postgres"])
+        self.assertEqual(runner.plan(args), ["backend-postgres"])
+
     def test_browser_excludes_setup(self):
         output = self.root / "result"
         tests = [{"projectName": "setup", "status": "expected"}]
