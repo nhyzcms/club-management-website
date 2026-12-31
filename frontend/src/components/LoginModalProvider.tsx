@@ -9,8 +9,8 @@ interface LoginModalCtx {
   /** 登录或登出后自增；AppShell / HomePage / 受保护路由据此重新校验会话，
    *  避免「在同一页登出后不重挂导致本地 user 状态过期」的问题。 */
   authNonce: number;
-  /** 同一会话版本中，共享同时发起的个人资料请求。 */
-  loadSession: typeof api.me;
+  /** 同一会话版本中共享在途请求，短时复用匿名结果。 */
+  loadSession: (options?: { refresh?: boolean }) => ReturnType<typeof api.me>;
   /** 通知认证态发生变化（当前仅 AppShell 登出时调用；登录由 LoginModal 经 onLoggedIn 触发）。 */
   notifyAuthChange: () => void;
 }
@@ -44,7 +44,19 @@ export default function LoginModalProvider({ children }: { children: ReactNode }
   }, []);
   const loadSession = useMemo(() => {
     let pending: ReturnType<typeof api.me> | undefined;
-    return () => pending ??= api.me().finally(() => { pending = undefined; });
+    let anonymous: { error: unknown; until: number } | undefined;
+    return ({ refresh = false } = {}) => {
+      if (pending) return pending;
+      if (!refresh && anonymous && Date.now() < anonymous.until) {
+        return Promise.reject(anonymous.error);
+      }
+      anonymous = undefined;
+      pending = api.me().catch((error) => {
+        if (error?.status === 401) anonymous = { error, until: Date.now() + 5000 };
+        throw error;
+      }).finally(() => { pending = undefined; });
+      return pending;
+    };
   }, [authNonce]);
   // 登录成功信号：自增 authNonce（关闭弹窗与跳转仍由 LoginModal 自行处理）
   const onLoggedIn = notifyAuthChange;

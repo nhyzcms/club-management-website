@@ -31,7 +31,7 @@ from rest_framework.views import APIView
 from accounts.models import is_verified
 from common import ai_openai, ai_search
 from common.api_errors import PublicValueError
-from common.http_cache import revalidate_json
+from common.http_cache import revalidate_anonymous_json, revalidate_json
 
 from . import ai as ai_mod
 from . import announcements as announcement_mod
@@ -440,6 +440,17 @@ def _grades_payload(season, *, include_inactive: bool = False) -> list[dict]:
     return rows
 
 
+def _portal_grades(season, *, authenticated: bool) -> list[dict]:
+    if season is None or authenticated:
+        return _grades_payload(season)
+    # 访客只展示选项。已登录学生和管理端始终看到最新配置。
+    return cache.get_or_set(
+        f"songrequest:public-grades:v1:{season.pk}",
+        lambda: _grades_payload(season),
+        timeout=15,
+    )
+
+
 def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
     data = {
         "id": sub.pk,
@@ -634,7 +645,7 @@ class PortalView(APIView):
             "suspended": suspended,
             "suspend_reason": (season.suspend_reason or "") if suspended else "",
             "announcement": _announcement_payload(announcement, acknowledged=acknowledged, preview_only=True),
-            "grades": [] if suspended else _grades_payload(season),
+            "grades": [] if suspended else _portal_grades(season, authenticated=is_authenticated),
             "rule": None if suspended else _rule_payload(season),
             "me": None,
             "queue": [],
@@ -680,7 +691,7 @@ class PortalView(APIView):
                     and getattr(identity_record, "identity", "") in SONG_IDENTITIES
                 )
             )
-        return Response(payload)
+        return revalidate_anonymous_json(request, Response(payload))
 
 
 class ProfileView(APIView):

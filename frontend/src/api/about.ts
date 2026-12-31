@@ -1,6 +1,8 @@
 import { createRequest } from "./shared";
+import { cachedRequest, invalidateCachedRequest } from "./appShellData";
 
 const request = createRequest("/about");
+const overviewKey = "public:about-overview";
 
 export interface AboutBlock {
   key: string;
@@ -35,7 +37,10 @@ export const aboutApi = {
       body: isForm ? data : JSON.stringify(data),
     }) as Promise<AboutBlock>;
   },
-  getOverview: () => request("/overview/") as Promise<ClubOverview>,
-  updateOverview: (data: { founded: string; advisor: string; intro: string }) =>
-    request("/overview/", { method: "PUT", body: JSON.stringify(data) }) as Promise<ClubOverview>,
+  getOverview: () => cachedRequest(overviewKey, () => request<ClubOverview>("/overview/"), { ttlMs: 15_000 }),
+  updateOverview: async (data: { founded: string; advisor: string; intro: string }) => {
+    const updated = await request<ClubOverview>("/overview/", { method: "PUT", body: JSON.stringify(data) });
+    invalidateCachedRequest(overviewKey);
+    return updated;
+  },
 };

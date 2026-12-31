@@ -2,6 +2,14 @@
 from django.utils.cache import get_conditional_response, set_response_etag
 
 
+def revalidate_anonymous_json(request, response):
+    """同一路径也提供个性化结果时，只对匿名 JSON 启用条件请求。"""
+    if request.user.is_authenticated:
+        response["Cache-Control"] = "private, no-store"
+        return response
+    return revalidate_json(request, response)
+
+
 def revalidate_json(request, response):
     """按最终渲染内容协商，保留 DRF 鉴权、限流、内容协商及外层中间件。"""
     def validate(rendered):

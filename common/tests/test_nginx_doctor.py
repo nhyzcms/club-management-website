@@ -22,16 +22,18 @@ from common.management.commands.nginx_doctor import (
 )
 
 class MediaCacheTemplateTest(SimpleTestCase):
-    def test_extended_cache_is_limited_to_uuid_inline_images(self):
+    def test_extended_cache_is_limited_to_uuid_inline_images_and_original_covers(self):
         script = Path(__file__).resolve().parents[2] / "scripts" / "install.sh"
         config = script.read_text(encoding="utf8")
         block = config.split("location /media/ {", 1)[1].split("\n    }", 1)[0]
         pattern = re.search(r'location ~ "([^"]+)" \{\s*expires 30d;', block)
         self.assertIsNotNone(pattern)
         uuid = "abcd" * 8
-        for ext in ("jpg", "png", "gif", "webp"):
-            self.assertRegex(f"/media/news_content_images/{uuid}.{ext}", pattern[1])
-        for path in (f"attachments/{uuid}.jpg", f"news_covers/{uuid}.jpg",
+        for folder in ("news_content_images", "news_covers", "tutorial_covers"):
+            for ext in ("jpg", "jpeg", "png", "gif", "webp"):
+                self.assertRegex(f"/media/{folder}/{uuid}.{ext}", pattern[1])
+        for path in (f"attachments/{uuid}.jpg", f"news_covers/thumbs/{uuid}.jpg",
+                     f"tutorials/{uuid}.jpg", f"activity_content_images/{uuid}.jpg",
                      f"news_content_images/{uuid}.svg", "news_content_images/a.jpg",
                      f"avatars/{uuid}.png", f"news_content_images/{uuid}.jpg.html"):
             self.assertNotRegex("/media/" + path, pattern[1])
