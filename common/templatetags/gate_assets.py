@@ -75,7 +75,7 @@ def gate_bundle():
 
 @register.inclusion_tag("common/gate/satori.html")
 def satori_bubble(kind: str, state: str = "wait"):
-    """古明地觉的心声气泡：服务端先随机抽一句，并把整组台词池交给前端轮换。"""
+    """古明地觉的气泡：服务端先随机抽一句，并把整组台词池交给前端轮换。"""
     pools = satori.line_pools(kind)
     return {
         "satori_kind": kind,
