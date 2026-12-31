@@ -6,6 +6,8 @@
 import hashlib
 import json
 import time
+from datetime import date
+from unittest.mock import patch
 
 from django.core.cache import cache
 from django.test import RequestFactory, TestCase, override_settings
@@ -222,6 +224,10 @@ class SelfLearningTest(TestCase):
     def setUp(self):
         cache.clear()
         set_policy(risk_score_enabled=True)
+
+    def test_daily_bucket_uses_same_date_as_report(self):
+        with patch.object(risk_score.timezone, "localdate", return_value=date(2030, 1, 2)):
+            self.assertEqual(risk_score._day(), "20300102")
 
     def test_hints_need_min_samples(self):
         risk_score.note_signal("192.0.2.1/32", "r1_scan")

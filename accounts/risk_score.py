@@ -134,7 +134,8 @@ def _bucket(now: float | None = None) -> int:
 
 
 def _day() -> str:
-    return time.strftime("%Y%m%d")
+    # 与 risk_common 写入和 risk_report 聚合使用同一日界，避免宿主时区不同导致跨日漏计。
+    return timezone.localdate().strftime("%Y%m%d")
 
 
 def _max_key(bucket: int, prefix: str, cat: str) -> str:
