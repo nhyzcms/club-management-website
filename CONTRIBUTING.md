@@ -181,6 +181,29 @@ cd frontend && npx playwright test        # 浏览器 E2E（首次需装 chromiu
 
 跑测试用 `.venv/bin/python` 直调，不要用 `uv run`——`uv run` 每次都会重写 `uv.lock`，给 diff 添噪音。
 
+### 可选的本地动态回归（#728）
+
+在仓库根目录运行。Windows 将下方 Python 路径换成 `.venv\Scripts\python.exe`。
+前端先在 `frontend/` 运行 `npm ci`。E2E 还需要 PATH 上的 Bash、uv 和
+对应的 Playwright 浏览器（例如在前端目录运行 `npx playwright install chromium`）。
+
+```bash
+.venv/bin/python scripts/dynamic_test.py --suite backend --module common.tests.test_version
+.venv/bin/python scripts/dynamic_test.py --suite frontend --module theme
+.venv/bin/python scripts/dynamic_test.py --suite e2e --browser chromium --module home
+.venv/bin/python scripts/dynamic_test.py --suite quick --issue 728
+.venv/bin/python scripts/dynamic_test.py --suite full
+```
+
+- 单套件省略 `--module` 跑整个套件。后端接受 Django 点分标签，前端与 E2E 按文件名片段筛选。
+- `quick` 跑版本、主题和首页，`full` 跑全部。E2E 前自动构建，默认 Chromium，
+  `full` 默认三内核。可用 `--browser chromium|firefox|webkit|all` 指定。
+- 仅在开发工作树运行。子进程使用临时 SQLite 和媒体目录，禁用 Django 的 dotenv 加载，
+  不接受远端目标。Playwright 共用本地 8010 端口、构建目录和登录态，请串行执行。
+- 每次在 `run/dynamic-tests/<运行编号>/` 生成 `report.json` 和 `report.md`。
+  `--issue` 仅记录编号。未选项标记 SKIPPED，前置失败标记 BLOCKED，零用例或运行异常标记 ERROR。
+  用例失败标记 FAILED，中断标记 CANCELLED。只有整体 PASSED 返回 0。诊断产物可能含会话信息，请勿直接公开。
+
 ---
 
 ## 发布流程

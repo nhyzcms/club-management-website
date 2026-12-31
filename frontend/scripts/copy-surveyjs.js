@@ -19,10 +19,11 @@ const fs = require("fs");
 const path = require("path");
 
 const frontendRoot = path.join(__dirname, "..");
-const destDirs = [
-  path.join(frontendRoot, "..", "static", "surveyjs"),
-  path.join(frontendRoot, "dist", "surveyjs"),
-];
+const destDirs = [path.join(frontendRoot, "dist", "surveyjs")];
+// 本地动态回归只构建 dist，避免覆盖开发者工作树中受 Git 跟踪的静态资源。
+if (process.env.CLUB_TEST_DIST_ONLY !== "1") {
+  destDirs.push(path.join(frontendRoot, "..", "static", "surveyjs"));
+}
 
 const files = [
   ["node_modules/survey-core/survey.core.min.js", "survey.core.min.js"],
