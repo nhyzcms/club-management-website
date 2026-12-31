@@ -3,6 +3,7 @@ from datetime import timedelta
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 
 from attachments.serializers import AttachmentSerializer
 from attachments.queries import attachments_of, exhibit_files_by_id, submission_files_by_id
@@ -13,7 +14,7 @@ from tasks.serializers import CommentThreadHostMixin, SimpleUserSerializer  # �
 
 from .debt import owed_for
 from .device import device_id_from_request
-from .lifecycle import can_edit_schema, has_member_identity, initial_status
+from .lifecycle import can_edit, can_edit_schema, has_member_identity, initial_status
 from .models import (
     Activity,
     Ballot,
@@ -339,10 +340,16 @@ class ActivityDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializ
 
     @transaction.atomic
     def update(self, instance, validated_data):
-        # 视图层 gate：标题/正文/时间须 scheduled；调研 schema 可在开放且零作答时改。
+        # 用加锁后的原状态判断可编辑性，早于应用变更里的排期或选项。
+        instance = Activity.objects.select_for_update().get(pk=instance.pk)
+        comment_only = not validated_data and getattr(self, "_comment_thread_status", None)
+        needs_scheduled = (validated_data.keys() - {"schema", "audience"}) or (not validated_data and not comment_only)
+        if needs_scheduled and not can_edit(instance):
+            raise PermissionDenied("活动开放后不可修改，仅待开始期间可改")
+        if "schema" in validated_data and not can_edit_schema(instance):
+            raise PermissionDenied("当前不可修改问卷")
         texts = validated_data.pop("option_texts", None)
         schema = validated_data.pop("schema", None)
-        instance = Activity.objects.select_for_update().get(pk=instance.pk)
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         update_options = texts is not None and instance.type == "deliberation"
