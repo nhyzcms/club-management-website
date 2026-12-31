@@ -8,7 +8,7 @@
     ``risk_score_enabled``      — 评分总开关（关 = 信号不计分）
     ``risk_challenge_enabled``  — 分数到 challenge 档时出 PoW 挑战页
     ``risk_throttle_enabled``   — 分数到 throttle 档时回 429 + Retry-After
-    ``risk_score_ban_enabled``  — 分数到 ban 档时落 RiskBan（r9_score）
+    ``risk_score_ban_enabled``  — 分数到 ban 档时由中间件直接 403
 """
 from __future__ import annotations
 
@@ -46,6 +46,7 @@ SIGNALS: dict[str, tuple[str, int]] = {
     "new_token_burst": ("token", 20),
     "ip_hop": ("token", 30),
     "ua_mismatch": ("token", 60),
+    "r6_ua_mismatch": ("token", 40),
     "write_burst": ("behavior", 25),
     "ballot_abuse": ("ballot", 35),
 }
@@ -117,6 +118,12 @@ def throttle_allowed(prefix: str, now: float | None = None) -> bool:
     return count <= throttle_rpm()
 
 
+def bucket_remaining_seconds(now: float | None = None) -> int:
+    """当前 1 小时评分桶还剩多少秒（middleware 评分封禁的 Retry-After）。"""
+    t = time.time() if now is None else now
+    return max(1, int(BUCKET_SECONDS - (t % BUCKET_SECONDS)))
+
+
 def throttle_window_retry_after(now: float | None = None) -> int:
     """距离当前限流分钟窗口结束的秒数（1–60）。"""
     t = time.time() if now is None else now
@@ -124,7 +131,7 @@ def throttle_window_retry_after(now: float | None = None) -> int:
 
 
 def score_ban_enabled() -> bool:
-    """评分到 ban 档（≥100）真的落 RiskBan（r9_score 阶梯）。必须先开评分总开关。"""
+    """评分到 ban 档（≥100）启用中间件直接 403。必须先开评分总开关。"""
     return enabled() and bool(getattr(_policy(), "risk_score_ban_enabled", False))
 
 

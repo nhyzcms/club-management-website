@@ -1,11 +1,13 @@
 import logging
 import time
+from datetime import timedelta
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db.utils import DatabaseError
 from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.urls import reverse
+from django.utils import timezone
 
 from . import crawler, device_token
 from .devices import session_device_label, session_device_type, session_ip
@@ -492,7 +494,7 @@ class RiskGuardMiddleware:
         #   challenge（60–79）→ 无 risk_pass 时出 PoW 挑战页（仅导航请求）
         #   throttle（80–99）→ 真实限流：每分钟 ≤N 次（RiskPolicy.risk_throttle_rpm），
         #                       超出 429 + Retry-After 到下一分钟（登录用户/豁免路径不计）
-        #   ban（≥100）      → 落 r9_score 封禁台账（RiskBan 阶梯）并拦当前请求（仅匿名）
+        #   ban（≥100）      → 中间件直接返回 403（不落 RiskBan 规则台账；分数桶过期解除）
         try:
             decision = self._score_response(request, legacy)
             if decision is not None:
@@ -542,13 +544,19 @@ class RiskGuardMiddleware:
         score = risk_score.score_of(prefix)
         band = risk_score.band_of(score)
         if band == "ban":
-            if ban_enabled:
-                risk.create_ban(prefix, "r9_score", evidence={"score": score})
-                ban = risk.active_ban(request)
-                if ban and risk.should_block(request, ban):
-                    risk.note_stat("blocked")
-                    return self._blocked_response(request, ban, legacy)
-            return None
+            if not ban_enabled:
+                return None
+            # 评分封禁由中间件直接处理（不落 RiskBan 规则模板；分数桶过期自然解除）。
+            risk.note_stat("blocked")
+            retry = risk_score.bucket_remaining_seconds()
+            ban = {
+                "prefix": prefix,
+                "scope": "all",
+                "rule": "",
+                "ban_id": "",
+                "until": (timezone.now() + timedelta(seconds=retry)).isoformat(),
+            }
+            return self._blocked_response(request, ban, legacy)
 
         if band == "challenge":
             if not challenge_enabled:

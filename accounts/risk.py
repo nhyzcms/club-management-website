@@ -1,4 +1,4 @@
-"""IP 封禁（风控 R1–R4，ADR-0053）。
+"""IP 封禁与风控规则分发（ADR-0053）。
 
 这里的每一条约束都是对着**实测数据**定的，改之前先读：
 
@@ -9,86 +9,76 @@
 * **封禁不封认证入口**。``/auth/``、``/admin/``、``/static/``、``/media/`` 永远放行。
   否则误封的人连"登录自证"这条路都没有。
 * **IPv6 按 /64 封**。客户端可以随意改低 64 位，封单个地址等于没封。
-* **默认即生效**（2026-12-04 取消影子期）。``RISK_BAN=0`` 是唯一总闸；命中即封，
-  误杀由人工解除（后台动作 / ``manage.py lift_ban``）。
+* **规则只记分，不直接封禁**（2026-12-31 起）。R1/R2/R3/R6 命中只向
+  ``risk_score`` 发信号；评分档位 ≥100 的封禁由 ``middleware._score_response``
+  直接返回 403（不落 ``RiskBan`` 规则台账，分数桶过期自然解除）。
 * **失败即放行**。缓存故障一律当作"没有封禁"——宁可少拦，不可误伤。
 
-计分全部走缓存桶（按时间片取整的计数器），不依赖 Redis 专有数据结构：
-用的是 ``cache.incr``，locmem 与 Redis 都支持，测试里不用起真 Redis。
-
-规则怎么加（2026-12-19 起是声明式清单）：
-规则元数据（name/label/scope/ladder/开关）在 ``accounts/risk_rules.py`` 的
-``BAN_RULES``；本文件是「怎么判」——每条规则一个 handler 函数，登记在三张表之一：
-
-* ``RESPONSE_HANDLERS``：响应期（拿到 status_code 后）计分 → R1 / R2
-* ``LOGIN_FAILURE_HANDLERS``：登录失败入口 → R3
-* ``DEVICE_FLAG_HANDLERS``：设备令牌信号（flag → 处置）→ R4 / R5
-
-三张表都由 ``_run_handlers`` 逐个调用：**单条规则抛异常只记日志，不影响同一请求内
-其它规则**。加一条规则 = risk_rules.py 一行声明 + 这里一个 handler + 测试；
-``create_ban``/``should_block``/``RULE_CHOICES``/后台/``risk_report`` 都不用动。
+规则类是 ``accounts/risk_rules.py`` 的 ``RiskRule`` 子类，经显式 ``RULES`` 注册表
+按事件分发；本文件保留 dispatcher、封禁台账（create_ban/active_ban/should_block/
+lift/activate）与旧公共 API 兼容。
 """
 from __future__ import annotations
 
-import hashlib
-import ipaddress
 import logging
-import re
-import time
-from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Callable
+from typing import Callable
 
 from django.conf import settings
 from django.core.cache import cache
-from django.http import HttpRequest, HttpResponse, JsonResponse
+from django.http import HttpResponse, JsonResponse
 from django.utils import timezone
 
-from .risk_rules import BAN_RULES, SCOPE_ALL, SCOPE_LOGIN
+from .risk_common import (
+    STAT_KEY,
+    STAT_TTL,
+    bucket as _bucket,
+    get_cache as _get,
+    incr as _incr,
+    ip_prefix,
+    note_stat,
+    once as _once,
+)
+from .risk_rules import (
+    BAN_RULES,
+    DEVICE_RULES_BY_FLAG,
+    DISTINCT_404_THRESHOLD,
+    DISTINCT_404_WINDOW,
+    FLOOD_FAST_THRESHOLD,
+    FLOOD_FAST_WINDOW,
+    FLOOD_MIN_SAMPLES,
+    FLOOD_RATIO,
+    FLOOD_SLOW_THRESHOLD,
+    FLOOD_SLOW_WINDOW,
+    LOGIN_FAIL_THRESHOLD,
+    LOGIN_MULTI_IP_THRESHOLD,
+    LOGIN_MULTI_IP_WINDOW,
+    LOGIN_USERNAME_THRESHOLD,
+    LOGIN_WINDOW,
+    RULES_BY_EVENT,
+    SCAN_PATH_RE,
+    SCAN_THRESHOLD,
+    SCAN_WINDOW,
+    SCOPE_ALL,
+    SCOPE_LOGIN,
+    UA_MISMATCH_THRESHOLD,
+    UA_MISMATCH_WINDOW,
+    WRITE_BURST_READ_RATIO,
+    WRITE_BURST_THRESHOLD,
+    WRITE_BURST_WINDOW,
+    WRITE_METHODS,
+    DeviceFlagContext,
+    LoginFailureContext,
+    ResponseContext,
+    RuleEvent,
+)
 from .utils import get_client_ip
 
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# 阈值（秒 / 次）。改这里等于改产品行为，必须同步改测试。
+# 封禁台账常量与开关
 # ---------------------------------------------------------------------------
-
-#: R1：命中"扫描器才会请求的路径"
-SCAN_WINDOW = 600
-SCAN_THRESHOLD = 3
-
-#: R2：404 洪水（快窗口 / 慢窗口两档；慢窗口是对着真实的慢速扫描器加的）
-FLOOD_FAST_WINDOW = 300
-FLOOD_FAST_THRESHOLD = 20
-FLOOD_SLOW_WINDOW = 3600
-FLOOD_SLOW_THRESHOLD = 60
-#: 404 占比门槛：低于它说明是"正常浏览 + 偶尔死链"，不封。
-FLOOD_RATIO = 0.8
-#: 分母最小样本：只有 3 个请求且全是 404，不该判洪水。
-FLOOD_MIN_SAMPLES = 20
-
-#: R3：登录失败（撞库 / 喷洒）
-LOGIN_WINDOW = 900
-LOGIN_FAIL_THRESHOLD = 10
-LOGIN_USERNAME_THRESHOLD = 5
-
-#: 候选 #2：窗口内 404 的不同路径数（枚举扫描器 vs 正常死链）→ 只记分，不单独封
-DISTINCT_404_WINDOW = 600
-DISTINCT_404_THRESHOLD = 30
-
-#: 候选 #4：账号级登录失败跨 IP 聚合（账号被多 IP 试）→ 只记分，供 step-up/限流
-LOGIN_MULTI_IP_WINDOW = 3600
-LOGIN_MULTI_IP_THRESHOLD = 5
-
-#: 候选 #5：写操作突发且无前置读取（新 token/session 短时连续写且 GET 少）→ 只记分
-WRITE_BURST_WINDOW = 300
-WRITE_BURST_THRESHOLD = 25
-WRITE_BURST_READ_RATIO = 0.2
-WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
-
-#: R6：设备令牌 UA 家族不符（先吊销令牌）；同 IP 窗口内多枚令牌触发就封 IP
-UA_MISMATCH_WINDOW = 3600
-UA_MISMATCH_THRESHOLD = 5
 
 #: 阶梯时长从 ``risk_rules.BAN_RULES[name].ladder`` 取；这里保留一份只读派生供
 #: 排查/文档引用（历史名字，别往里写）。
@@ -105,27 +95,7 @@ BAN_DEDUPE_WINDOW = timedelta(hours=6)
 #: 封禁时必须一并挡住；被封时的提示页由 legacy 自己的模板渲染（见 middleware.RiskGuardMiddleware）。
 EXEMPT_PREFIXES = ("/auth/", "/admin/", "/static/", "/media/")
 
-#: 扫描器路径：正常用户永不请求。只做"计分"，真正的静态拒绝在 nginx。
-SCAN_PATH_RE = re.compile(
-    r"""(?ix)
-    ^/\.(?:(?:env|git|svn|hg|ds_store|aws|docker|npmrc)\b)
-    | ^/wp-(?:admin|content|login|includes|config|json|xmlrpc)
-    | ^/php(?:info|myadmin|admin)\b
-    | ^/(?:vendor|wordpress|thinkphp|zend|yii|laravel|drupal|joomla)/ 
-    | ^/etc/passwd
-    | \.php$
-    | ^/\.well-known/(?!pki-validation|acme-challenge|security\.txt)
-    """
-)
-
 BAN_KEY = "rk:ban:{prefix}"
-STAT_KEY = "rk:stat:{day}:{name}"
-STAT_TTL = 8 * 24 * 3600
-
-
-# ---------------------------------------------------------------------------
-# 开关与工具
-# ---------------------------------------------------------------------------
 
 
 def enabled() -> bool:
@@ -143,7 +113,7 @@ def enforce() -> bool:
 
 
 def rule_enabled(name: str) -> bool:
-    """该规则是否生效。
+    """该规则是否生效（历史封禁元数据 / 人工操作兼容）。
 
     没配 ``policy_switch`` 的规则恒为 True（跟全局总闸）；配了就读
     ``SitePolicy`` 里对应的布尔字段（如 R2 的 ``risk_ban_r2_enabled``）。
@@ -165,55 +135,8 @@ def r2_enabled() -> bool:
     return rule_enabled("r2_404_flood")
 
 
-def ip_prefix(ip: str | None) -> str:
-    """把 IP 归一成封禁粒度：IPv4 → /32，IPv6 → /64。非法值返回空串。"""
-    ip = (ip or "").strip()
-    if not ip:
-        return ""
-    try:
-        addr = ipaddress.ip_address(ip)
-    except ValueError:
-        return ""
-    length = 32 if addr.version == 4 else 64
-    return str(ipaddress.ip_network(f"{addr}/{length}", strict=False))
-
-
-def _bucket(seconds: int) -> int:
-    return int(time.time() // seconds)
-
-
-def _incr(key: str, ttl: int) -> int:
-    """自增并返回当前值；缓存不可用时返回 0（调用方按"未达阈值"处理）。"""
-    try:
-        cache.add(key, 0, timeout=ttl)
-        return int(cache.incr(key))
-    except Exception:  # pragma: no cover - 缓存故障只降级
-        return 0
-
-
-def _get(key: str, default=None):
-    try:
-        return cache.get(key, default)
-    except Exception:  # pragma: no cover
-        return default
-
-
-def _once(key: str, ttl: int) -> bool:
-    """缓存原子置位：该 key 第一次出现返回 True（「每个令牌只计一次」用）。"""
-    try:
-        return bool(cache.add(key, 1, timeout=ttl))
-    except Exception:  # pragma: no cover - 缓存故障按「已计过」处理
-        return False
-
-
-def note_stat(name: str, delta: int = 1) -> None:
-    """按天计数的观测指标（``manage.py risk_report`` 读它）。"""
-    day = timezone.localdate().strftime("%Y%m%d")
-    _incr(STAT_KEY.format(day=day, name=name), STAT_TTL)
-
-
 # ---------------------------------------------------------------------------
-# 计分：handler 表 + 上下文
+# 计分：dispatcher（规则类在 risk_rules.py）
 # ---------------------------------------------------------------------------
 
 
@@ -241,109 +164,9 @@ def should_apply_score(request) -> bool:
     return _scope_all(request.path) and _should_score(request)
 
 
-def _run_handlers(handlers, ctx: Any, event: str) -> None:
-    """逐个执行 handler；**单条规则抛异常只记日志**，不影响同一请求内其它规则。"""
-    for handler in handlers:
-        try:
-            handler(ctx)
-        except Exception:  # pragma: no cover - 规则故障隔离
-            logger.exception(
-                "risk handler 异常 event=%s handler=%s",
-                event, getattr(handler, "__name__", handler),
-            )
-
-
-@dataclass(frozen=True)
-class ResponseContext:
-    request: HttpRequest
-    status_code: int
-    ip: str
-    prefix: str
-    path: str
-
-
-def _rule_r1_scan(ctx: ResponseContext) -> None:
-    """R1：扫描敏感路径（``SCAN_PATH_RE`` 命中计次，够阈值封 IP）。"""
-    if not SCAN_PATH_RE.search(ctx.path):
-        return
-    note_stat("scan_hit")
-    hits = _incr(f"rk:sc:{ctx.prefix}:{_bucket(SCAN_WINDOW)}", SCAN_WINDOW * 2)
-    if hits >= SCAN_THRESHOLD:
-        create_ban(
-            ctx.prefix,
-            "r1_scan",
-            evidence={"hits": hits, "window_seconds": SCAN_WINDOW, "path": ctx.path[:80], "ip": ctx.ip},
-        )
-
-
-def _rule_r2_404_flood(ctx: ResponseContext) -> None:
-    """R2：404 洪水（快 / 慢双窗口 + 404 占比门槛）。"""
-    if ctx.status_code != 404:
-        return
-    # 已验证爬虫的公开抓取不参与 404 洪水计分（爬虫按链接抓，撞死链是常态）。
-    if getattr(ctx.request, "crawler_verified", ""):
-        from . import crawler
-
-        if crawler.exempt_active():
-            return
-    note_stat("not_found")
-    fast_404 = _incr(f"rk:r4:f:{ctx.prefix}:{_bucket(FLOOD_FAST_WINDOW)}", FLOOD_FAST_WINDOW * 2)
-    slow_404 = _incr(f"rk:r4:s:{ctx.prefix}:{_bucket(FLOOD_SLOW_WINDOW)}", FLOOD_SLOW_WINDOW * 2)
-    if fast_404 >= FLOOD_FAST_THRESHOLD and _ratio_ok(ctx.prefix, FLOOD_FAST_WINDOW, fast_404):
-        create_ban(
-            ctx.prefix, "r2_404_flood",
-            evidence={
-                "window": "fast", "seconds": FLOOD_FAST_WINDOW,
-                "not_found": fast_404, "ip": ctx.ip, "path": ctx.path[:80],
-            },
-        )
-    elif slow_404 >= FLOOD_SLOW_THRESHOLD and _ratio_ok(ctx.prefix, FLOOD_SLOW_WINDOW, slow_404):
-        create_ban(
-            ctx.prefix, "r2_404_flood",
-            evidence={
-                "window": "slow", "seconds": FLOOD_SLOW_WINDOW,
-                "not_found": slow_404, "ip": ctx.ip, "path": ctx.path[:80],
-            },
-        )
-
-
-def _rule_r404_distinct(ctx: ResponseContext) -> None:
-    """候选 #2（2026-12-25）：窗口内 404 的不同路径数 → 枚举扫描信号（只记分）。
-
-    正常站点的死链是零散、少量路径；扫描器是大量**不同**路径。只统计站内路径，
-    静态资源 404 不计。达阈只 ``note_signal``（probe 30），不直接封。
-    """
-    if ctx.status_code != 404:
-        return
-    path = ctx.path or ""
-    if path.startswith(("/static/", "/media/", "/favicon")):
-        return
-    try:
-        digest = hashlib.sha1(path.encode("utf-8", "replace")).hexdigest()[:16]
-        bucket = _bucket(DISTINCT_404_WINDOW)
-        seen = f"rk:r404p:{ctx.prefix}:{bucket}:{digest}"
-        if not cache.add(seen, 1, timeout=DISTINCT_404_WINDOW * 2):
-            return
-        n = _incr(f"rk:r404n:{ctx.prefix}:{bucket}", DISTINCT_404_WINDOW * 2)
-        if n >= DISTINCT_404_THRESHOLD:
-            from . import risk_score
-
-            risk_score.note_signal(ctx.prefix, "r404_distinct")
-    except Exception:  # pragma: no cover
-        logger.exception("r404_distinct 规则异常 prefix=%s", ctx.prefix)
-
-
-#: 响应期规则（拿到 status_code 之后跑）。加规则：写 handler + 加进这个元组。
-RESPONSE_HANDLERS: tuple[Callable[[ResponseContext], None], ...] = (
-    _rule_r1_scan,
-    _rule_r2_404_flood,
-    _rule_r404_distinct,
-)
-
-
 def note_response(request, status_code: int) -> None:
-    """响应后计分：把请求交给响应期各规则（R1 扫描路径 / R2 404 洪水）。"""
-    if not _should_score(request):
+    """响应后计分：把请求交给响应期规则类（R1 扫描 / R2 404 / R404 / WriteBurst）。"""
+    if not enabled() or not _should_score(request):
         return
     ip = get_client_ip(request) or ""
     prefix = ip_prefix(ip)
@@ -357,97 +180,11 @@ def note_response(request, status_code: int) -> None:
     _incr(f"rk:rq:f:{prefix}:{_bucket(FLOOD_FAST_WINDOW)}", FLOOD_FAST_WINDOW * 2)
     _incr(f"rk:rq:s:{prefix}:{_bucket(FLOOD_SLOW_WINDOW)}", FLOOD_SLOW_WINDOW * 2)
 
-    # 候选 #5：写操作突发且无前置读取 → 只记分（behavior 25）。
-    try:
-        b = _bucket(WRITE_BURST_WINDOW)
-        if request.method in WRITE_METHODS:
-            writes = _incr(f"rk:wr:{prefix}:{b}", WRITE_BURST_WINDOW * 2)
-            if writes == WRITE_BURST_THRESHOLD:
-                reads = int(_get(f"rk:rd:{prefix}:{b}") or 0)
-                if reads <= writes * WRITE_BURST_READ_RATIO:
-                    from . import risk_score
-
-                    note_stat("write_burst")
-                    risk_score.note_signal(prefix, "write_burst")
-        else:
-            _incr(f"rk:rd:{prefix}:{b}", WRITE_BURST_WINDOW * 2)
-    except Exception:  # pragma: no cover
-        logger.exception("write_burst 规则异常 prefix=%s", prefix)
-
     ctx = ResponseContext(
         request=request, status_code=status_code, ip=ip, prefix=prefix, path=path,
     )
-    _run_handlers(RESPONSE_HANDLERS, ctx, "response")
-
-
-def _ratio_ok(prefix: str, window: int, not_found: int) -> bool:
-    total = int(_get(f"rk:rq:{'f' if window == FLOOD_FAST_WINDOW else 's'}:{prefix}:{_bucket(window)}") or 0)
-    if total < FLOOD_MIN_SAMPLES:
-        return False
-    return (not_found / total) >= FLOOD_RATIO
-
-
-@dataclass(frozen=True)
-class LoginFailureContext:
-    request: HttpRequest
-    ip: str
-    prefix: str
-    username: str
-
-
-def _rule_r3_login_spray(ctx: LoginFailureContext) -> None:
-    """R3：同一 IP 在窗口内失败够多、且覆盖够多不同用户名 → 视为撞库/喷洒。"""
-    bucket = _bucket(LOGIN_WINDOW)
-    fails = _incr(f"rk:lf:{ctx.prefix}:{bucket}", LOGIN_WINDOW * 2)
-
-    # 用户名集合必须**每次都记**：只在达到失败阈值之后再记的话，集合里永远只有
-    # 最后一次的那个名字，"换着用户名试"这个特征就消失了（最初的实现就是错的）。
-    key = f"rk:lu:{ctx.prefix}:{bucket}"
-    names = _get(key, [])
-    if not isinstance(names, list):
-        names = []
-    username = (ctx.username or "")[:150]
-    if username and username not in names and len(names) < 50:
-        names.append(username)
-        try:
-            cache.set(key, names, LOGIN_WINDOW * 2)
-        except Exception:  # pragma: no cover
-            pass
-
-    # 候选 #4：账号级登录失败跨 IP 聚合（同账号短时间内被多个 IP 试）→ 只记分
-    if username:
-        try:
-            from . import risk_score
-
-            ub = _bucket(LOGIN_MULTI_IP_WINDOW)
-            ukey = f"rk:lfp:{username}:{ub}"
-            ips = _get(ukey, [])
-            if not isinstance(ips, list):
-                ips = []
-            if ctx.prefix not in ips and len(ips) < 50:
-                ips.append(ctx.prefix)
-                cache.set(ukey, ips, LOGIN_MULTI_IP_WINDOW * 2)
-            if len(ips) >= LOGIN_MULTI_IP_THRESHOLD:
-                risk_score.note_signal(ctx.prefix, "login_fail_multi_ip")
-        except Exception:  # pragma: no cover
-            logger.exception("login_fail_multi_ip 规则异常")
-
-    if fails < LOGIN_FAIL_THRESHOLD or len(names) < LOGIN_USERNAME_THRESHOLD:
-        return
-    note_stat("login_spray")
-    create_ban(
-        ctx.prefix, "r3_login_spray",
-        evidence={
-            "failures": fails, "usernames": len(names),
-            "window_seconds": LOGIN_WINDOW, "ip": ctx.ip,
-        },
-    )
-
-
-#: 登录失败期规则。加规则：写 handler + 加进这个元组。
-LOGIN_FAILURE_HANDLERS: tuple[Callable[[LoginFailureContext], None], ...] = (
-    _rule_r3_login_spray,
-)
+    for rule in RULES_BY_EVENT[RuleEvent.RESPONSE]:
+        rule.run(ctx)
 
 
 def note_login_failure(request, username: str = "") -> None:
@@ -461,121 +198,26 @@ def note_login_failure(request, username: str = "") -> None:
     ctx = LoginFailureContext(
         request=request, ip=ip, prefix=prefix, username=username or "",
     )
-    _run_handlers(LOGIN_FAILURE_HANDLERS, ctx, "login_failure")
-
-
-@dataclass(frozen=True)
-class DeviceFlagContext:
-    request: HttpRequest
-    token_id: str
-    issued: bool
-
-
-def _flag_new_token_burst(ctx: DeviceFlagContext) -> None:
-    """R5 信号：同 IP 新令牌爆发 → 只统计，不封 IP（校园 NAT 开学季会误伤）。"""
-    note_stat("flag_token_burst")
-    try:
-        from . import risk_score
-        from .utils import get_client_ip
-
-        risk_score.note_signal(ip_prefix(get_client_ip(ctx.request) or ""), "new_token_burst")
-    except Exception:  # pragma: no cover
-        pass
-
-
-def _flag_ip_hop(ctx: DeviceFlagContext) -> None:
-    """R4 信号：同 token 一天内跳 N 个 IP → **作废令牌**，不封 IP。"""
-    note_stat("flag_ip_hop")
-    try:
-        from . import risk_score
-        from .utils import get_client_ip
-
-        risk_score.note_signal(ip_prefix(get_client_ip(ctx.request) or ""), "ip_hop")
-    except Exception:  # pragma: no cover
-        pass
-    if not (enforce() and ctx.token_id):
-        return
-    from .device_token import mark_revoked
-
-    mark_revoked(ctx.token_id)
-    try:
-        from .models import DeviceToken
-
-        DeviceToken.objects.filter(token_id=ctx.token_id, revoked_at__isnull=True).update(
-            revoked_at=timezone.now(), risk_flags={"ip_hop": True},
-        )
-    except Exception:  # pragma: no cover - 台账缺失不影响主流程
-        logger.exception("device token ip_hop 落库失败 token=%s", ctx.token_id)
-
-
-def _flag_ua_mismatch(ctx: DeviceFlagContext) -> None:
-    """R6：同令牌 UA 家族不符 → **吊销该令牌**；同 IP 多次触发 → 封 IP。
-
-    * 吊销：缓存镜像 ``mark_revoked`` + 台账 ``revoked_at`` / ``risk_flags``。
-    * 计数：**每个令牌只在第一次被吊销时给 IP 计 1 次**（``rk:uari:`` 一次性键）。
-      否则吊销后客户端不会自动换令牌，同一个令牌下面每个请求都再触发一次，
-      几秒就能把阈值刷满（被浏览器升级误伤的恰恰会是这条路）。
-    * 够阈值（同 IP 60 分钟内 ``UA_MISMATCH_THRESHOLD`` 枚令牌）→ 封该 IP。
-    """
-    note_stat("flag_ua_mismatch")
-    try:
-        from . import risk_score
-        from .utils import get_client_ip
-
-        risk_score.note_signal(ip_prefix(get_client_ip(ctx.request) or ""), "ua_mismatch")
-    except Exception:  # pragma: no cover
-        pass
-    if not (enforce() and ctx.token_id):
-        return
-    from .device_token import mark_revoked
-
-    mark_revoked(ctx.token_id)
-    try:
-        from .models import DeviceToken
-
-        DeviceToken.objects.filter(token_id=ctx.token_id, revoked_at__isnull=True).update(
-            revoked_at=timezone.now(), risk_flags={"ua_mismatch": True},
-        )
-    except Exception:  # pragma: no cover - 台账缺失不影响主流程
-        logger.exception("device token ua_mismatch 落库失败 token=%s", ctx.token_id)
-
-    if not _once(f"rk:uari:{ctx.token_id}", UA_MISMATCH_WINDOW * 2):
-        return
-    ip = get_client_ip(ctx.request) or ""
-    prefix = ip_prefix(ip)
-    if not prefix:
-        return
-    hits = _incr(f"rk:ua:{prefix}:{_bucket(UA_MISMATCH_WINDOW)}", UA_MISMATCH_WINDOW * 2)
-    if hits >= UA_MISMATCH_THRESHOLD:
-        create_ban(
-            prefix, "r6_ua_mismatch",
-            scope="all",
-            evidence={
-                "tokens": hits, "window_seconds": UA_MISMATCH_WINDOW, "ip": ip,
-            },
-        )
-
-
-#: 设备信号 → 处置。加一种信号：在 device_token.assess_request 产 flag，
-#: 然后在这里登记一个 handler（key = flag 名）。
-DEVICE_FLAG_HANDLERS: dict[str, Callable[[DeviceFlagContext], None]] = {
-    "new_token_burst": _flag_new_token_burst,
-    "ip_hop": _flag_ip_hop,
-    "ua_mismatch": _flag_ua_mismatch,
-}
+    for rule in RULES_BY_EVENT[RuleEvent.LOGIN_FAILURE]:
+        rule.run(ctx)
 
 
 def note_device_flags(request, flags, token_id: str, issued: bool) -> None:
-    """把设备令牌侧的信号分发给对应处置（ADR-0047 的 R4 / R5）。"""
-    if not flags:
+    """把设备令牌侧的信号分发给对应规则（ADR-0047 的 R4 / R5）。"""
+    if not enabled() or not flags:
         return
-    ctx = DeviceFlagContext(request=request, token_id=token_id, issued=issued)
+    ip = get_client_ip(request) or ""
+    ctx = DeviceFlagContext(
+        request=request, token_id=token_id, issued=issued,
+        ip=ip, prefix=ip_prefix(ip),
+    )
     for flag in flags:
-        handler = DEVICE_FLAG_HANDLERS.get(flag)
-        if handler is None:
+        rules = DEVICE_RULES_BY_FLAG.get(flag)
+        if not rules:
             logger.warning("未知 device risk flag=%r", flag)
             continue
-        _run_handlers((handler,), ctx, f"device_flag:{flag}")
+        for rule in rules:
+            rule.run(ctx)
 
 
 # ---------------------------------------------------------------------------
@@ -617,15 +259,12 @@ def create_ban(prefix: str, rule: str, *, scope: str | None = None, evidence: di
 
     规则元数据全部查 ``BAN_RULES``（阶梯 / 默认 scope / 开关 / 计数名）。
     去重：同网段同规则 6 小时内只记一条。扫描器一秒一个 404，不去重这张表会被灌满。
+
+    2026-12-31 起规则类只发信号、评分档位由中间件直接拦截，均不再调用这里；
+    保留给历史/人工操作与后台兼容。
     """
     if not enabled() or not prefix:
         return None
-    try:
-        from . import risk_score
-
-        risk_score.note_signal(prefix, rule)  # 影子分：硬规则命中同样记进评分层
-    except Exception:  # pragma: no cover
-        pass
     from .models import RiskBan
     from common.transaction_locks import transaction_key_lock
 
