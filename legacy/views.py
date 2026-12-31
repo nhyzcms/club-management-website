@@ -611,9 +611,11 @@ def banned_response(request, ban):
     minutes = max(1, retry // 60)
     message = (
         "当前网络（%s）触发了站点的访问保护，约 %d 分钟后自动解除。"
-        "如果是误判，请在解除后重试；仍然不行请联系社团管理员，附上这个编号：%s。"
-        % (ban.get("prefix", ""), minutes, ban.get("ban_id", ""))
+        "如果是误判，请在解除后重试；仍然不行请联系社团管理员。"
+        % (ban.get("prefix", ""), minutes)
     )
+    if ban.get("ban_id"):
+        message += "附上这个编号：%s。" % ban["ban_id"]
     response = _risk_notice(request, 403, "访问被临时限制", message)
     if retry:
         response["Retry-After"] = str(retry)
