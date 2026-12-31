@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
+import { cachedRequest, peekCached } from "../api/appShellData";
 import { messagingApi } from "../api/messaging";
 import { onMessagingEvent, onMessagingOpen } from "../api/messagingSocket";
 import { useSitePolicy } from "../api/sitePolicy";
@@ -127,38 +128,62 @@ export default function AppShell({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!showInbox) { setInboxCount(0); return; }
-    const controller = new AbortController();
-    api.inboxCount(controller.signal)
-      .then(({ count }) => {
-        if (!controller.signal.aborted) setInboxCount(count);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setInboxCount(0);
-      });
-    return () => controller.abort();
+    const key = `appshell:inbox:${authNonce}`;
+    const cached = peekCached<number>(key);
+    if (cached !== undefined) setInboxCount(cached);
+    let active = true;
+    cachedRequest(key, async () => (await api.inboxCount()).count)
+      .then((count) => { if (active) setInboxCount(count); })
+      .catch(() => { if (active && cached === undefined) setInboxCount(0); });
+    return () => { active = false; };
   }, [showInbox, authNonce]);
 
   useEffect(() => {
     if (!showDm) { setDmCount(0); return; }
-    messagingApi.unreadCount()
-      .then((d) => setDmCount(Number(d?.total) || 0))
-      .catch(() => setDmCount(0));
+    const key = `appshell:dm:${authNonce}`;
+    const cached = peekCached<number>(key);
+    if (cached !== undefined) setDmCount(cached);
+    let active = true;
+    cachedRequest(key, async () => Number((await messagingApi.unreadCount())?.total) || 0)
+      .then((count) => { if (active) setDmCount(count); })
+      .catch(() => { if (active && cached === undefined) setDmCount(0); });
+    return () => { active = false; };
   }, [showDm, authNonce]);
 
   useEffect(() => {
     if (!showNotif) { setNotifCount(0); return; }
-    messagingApi.notificationUnreadCount()
-      .then((d) => setNotifCount(Number(d?.total) || 0))
-      .catch(() => setNotifCount(0));
+    const key = `appshell:notif:${authNonce}`;
+    const cached = peekCached<number>(key);
+    if (cached !== undefined) setNotifCount(cached);
+    let active = true;
+    cachedRequest(key, async () => Number((await messagingApi.notificationUnreadCount())?.total) || 0)
+      .then((count) => { if (active) setNotifCount(count); })
+      .catch(() => { if (active && cached === undefined) setNotifCount(0); });
+    return () => { active = false; };
   }, [showNotif, authNonce]);
 
   useEffect(() => {
     if (!user) return;
+    let active = true;
     const refreshBadges = () => {
       if (showDm) {
-        messagingApi.unreadCount().then((d) => setDmCount(Number(d?.total) || 0)).catch(() => {});
+        cachedRequest(
+          `appshell:dm:${authNonce}`,
+          async () => Number((await messagingApi.unreadCount())?.total) || 0,
+          { force: true },
+        )
+          .then((count) => { if (active) setDmCount(count); })
+          .catch(() => {});
       }
-      messagingApi.notificationUnreadCount().then((d) => setNotifCount(Number(d?.total) || 0)).catch(() => {});
+      if (showNotif) {
+        cachedRequest(
+          `appshell:notif:${authNonce}`,
+          async () => Number((await messagingApi.notificationUnreadCount())?.total) || 0,
+          { force: true },
+        )
+          .then((count) => { if (active) setNotifCount(count); })
+          .catch(() => {});
+      }
     };
     const offOpen = onMessagingOpen(refreshBadges);
     // 读私信会在服务端把该会话的未读通知一并标已读（见 mark_conversation_read），
@@ -169,18 +194,25 @@ export default function AppShell({ children }: { children: ReactNode }) {
       }
     });
     return () => {
+      active = false;
       offOpen();
       offEv();
     };
-  }, [user, showDm]);
+  }, [user, showDm, showNotif, authNonce]);
 
-  const loadBanner = () => {
-    messagingApi.currentBanner()
+  const loadBanner = (force = false) => {
+    const key = `appshell:banner:${authNonce}`;
+    const cached = peekCached<Banner | null>(key);
+    if (cached !== undefined) {
+      setBanner(cached);
+      setBannerDismissed(cached ? isBannerDismissed(cached.id) : false);
+    }
+    cachedRequest<Banner | null>(key, () => messagingApi.currentBanner(), { force })
       .then((b) => {
         setBanner(b);
         setBannerDismissed(b ? isBannerDismissed(b.id) : false);
       })
-      .catch(() => { setBanner(null); });
+      .catch(() => { if (cached === undefined) setBanner(null); });
   };
 
   useEffect(() => {
@@ -191,7 +223,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
     const onFocus = () => loadBanner();
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, []);
+  }, [authNonce]);
 
   // 用 body.is-authed 驱动 cobalt 的 .act-guest/.act-user 显隐
   useEffect(() => {
