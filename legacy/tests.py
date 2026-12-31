@@ -2999,6 +2999,35 @@ class PruneSweepThrottleTest(_FastpathTempDirTestCase):
             images._prune()
             self.assertFalse(other_file.exists(), "另一个缓存目录不能被前一个目录的节流连坐")
 
+    def test_schedule_prune_does_not_block_caller(self):
+        import threading
+
+        from . import images
+
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        def slow_prune():
+            started.set()
+            release.wait(2)
+            finished.set()
+
+        with mock.patch.object(images, "_prune", side_effect=slow_prune):
+            before = time.monotonic()
+            images._schedule_prune()
+            self.assertLess(time.monotonic() - before, 0.5, "请求线程不应等待清理完成")
+            self.assertTrue(started.wait(1), "清理应在后台线程启动")
+            release.set()
+            self.assertTrue(finished.wait(1))
+        for _ in range(100):
+            if images._PRUNE_LOCK.acquire(blocking=False):
+                images._PRUNE_LOCK.release()
+                break
+            time.sleep(0.01)
+        else:
+            self.fail("后台线程结束后应释放清理锁")
+
 
 def _reference_retro_break_images(html):
     """优化前的 O(K×N) 实现原样保留作测试 oracle：用于逐字节差分证明新实现等价。"""

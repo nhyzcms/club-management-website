@@ -5,7 +5,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from attachments.serializers import AttachmentSerializer
-from attachments.queries import attachments_of, exhibit_files_by_id
+from attachments.queries import attachments_of, exhibit_files_by_id, submission_files_by_id
 from common.rich_text import sanitize_html
 from common.survey_schema import InvalidSurveySchema, validate_schema_dict
 from reviews.visibility import comment_for, status_of
@@ -36,7 +36,8 @@ class VoteOptionSerializer(serializers.ModelSerializer):
         fields = ["id", "text", "order", "vote_count"]
 
     def get_vote_count(self, obj):
-        return obj.selections.count()
+        # 详情查询已 prefetch options__selections；用内存计数避免逐选项 COUNT。
+        return len(obj.selections.all())
 
 
 class BallotSerializer(serializers.ModelSerializer):
@@ -70,7 +71,9 @@ class SubmissionSerializer(serializers.ModelSerializer):
         ]
 
     def get_files(self, obj):
-        return AttachmentSerializer(attachments_of(obj), many=True, context=self.context).data
+        grouped = self.context.get("submission_files")
+        files = grouped.get(obj.pk, []) if grouped is not None else attachments_of(obj)
+        return AttachmentSerializer(files, many=True, context=self.context).data
 
 
 class ExhibitSerializer(serializers.ModelSerializer):
@@ -380,14 +383,15 @@ class ActivityDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializ
         if request is None:
             return None
         user = getattr(request, "user", None)
+        ballots = list(obj.ballots.all())
         if user and user.is_authenticated:
-            ballot = obj.ballots.filter(voter=user).first()
+            ballot = next((b for b in ballots if b.voter_id == user.pk), None)
         else:
             # 公开受众的游客：按设备标识回显自己的票（与 get_my_response 同思路）
             device_id = device_id_from_request(request)
             if not device_id:
                 return None
-            ballot = obj.ballots.filter(voter__isnull=True, device_id=device_id).first()
+            ballot = next((b for b in ballots if b.voter_id is None and b.device_id == device_id), None)
         if ballot is None:
             return None
         return [selection.option_id for selection in ballot.selections.all()]
@@ -395,9 +399,19 @@ class ActivityDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializ
     def get_total_ballots(self, obj):
         if not voting_active(obj):
             return None
-        return obj.ballots.count()
+        # 详情/写后响应已 prefetch ballots；用内存长度，避免额外 COUNT。
+        return len(obj.ballots.all())
 
     # ---- 征集读侧 ----
+
+    def _submission_files(self, obj):
+        """一次查出本活动所有投稿的附件；同一响应里 my_submission 与 submissions 共享。"""
+        cached = getattr(self, "_submission_files_cache", None)
+        if cached is not None and cached[0] == obj.pk:
+            return cached[1]
+        files = submission_files_by_id(list(obj.submissions.all()))
+        self._submission_files_cache = (obj.pk, files)
+        return files
 
     def get_my_submission(self, obj):
         if obj.type != "collection":
@@ -406,8 +420,12 @@ class ActivityDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializ
         user = getattr(request, "user", None)
         if not user or not user.is_authenticated:
             return None
-        sub = obj.submissions.filter(submitter=user).first()
-        return SubmissionSerializer(sub, context=self.context).data if sub else None
+        # 使用 prefetch 的 submissions（避免再发一次 filter 查询）
+        sub = next((s for s in obj.submissions.all() if s.submitter_id == user.pk), None)
+        if sub is None:
+            return None
+        context = {**self.context, "submission_files": self._submission_files(obj)}
+        return SubmissionSerializer(sub, context=context).data
 
     def get_submissions(self, obj):
         # 复审者见全部作品；其余只见录用作品（公开展示）。自己的作品另走 my_submission。
@@ -418,10 +436,11 @@ class ActivityDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializ
         user = getattr(request, "user", None)
         if not user or not user.is_authenticated:
             return []
-        qs = obj.submissions.all()
+        submissions = list(obj.submissions.all())
         if obj.review_enabled and not _is_reviewer(obj, user):
-            qs = qs.filter(review_status="accepted")
-        return SubmissionSerializer(qs, many=True, context=self.context).data
+            submissions = [s for s in submissions if s.review_status == "accepted"]
+        context = {**self.context, "submission_files": self._submission_files(obj)}
+        return SubmissionSerializer(submissions, many=True, context=context).data
 
     def get_exhibits(self, obj):
         # 展示读侧：全部展品（含文件、赞踩计数、我的评分）。非展示类型返回 None。

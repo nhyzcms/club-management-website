@@ -494,6 +494,23 @@ def _prune():
         return
 
 
+def _schedule_prune():
+    """把缓存清理扫尾从请求线程挪到后台；只做非阻塞触发，不拖慢响应。"""
+    if not _PRUNE_LOCK.acquire(blocking=False):
+        return
+
+    def run():
+        try:
+            _prune()
+        finally:
+            _PRUNE_LOCK.release()
+
+    try:
+        threading.Thread(target=run, name="legacy-image-prune", daemon=True).start()
+    except Exception:  # pragma: no cover - 线程创建失败时释放锁，下个请求再试
+        _PRUNE_LOCK.release()
+
+
 def _convert(source, target, size=None, fit_width=0):
     """优先尝试原生 Rust 图像内核；未启用、不支持格式或失败时原样回退 Pillow。
 
@@ -676,11 +693,7 @@ def _prepare(url_path, width=0, height=0):
         if not _source_token_matches(token, rel, source, width, height):
             _discard(target)
             return ""
-    if _PRUNE_LOCK.acquire(blocking=False):
-        try:
-            _prune()
-        finally:
-            _PRUNE_LOCK.release()
+    _schedule_prune()
     return variant_url(token, rel, width, height)
 
 
@@ -732,11 +745,7 @@ def regenerate_variant(token, rel, width=0, height=0):
         if not _source_token_matches(token, rel, source, width, height):
             _discard(target)
             return None
-    if _PRUNE_LOCK.acquire(blocking=False):
-        try:
-            _prune()
-        finally:
-            _PRUNE_LOCK.release()
+    _schedule_prune()
     return target
 
 
