@@ -4,7 +4,7 @@
  * 访问门禁：仅持 `panorama.manage_panoramas`（前端能力键 `can_manage_panoramas`）者可用；
  * 这里只是 UI 预判，真正的门禁在服务端 `CanManagePanorama`（无权限会拿到 403）。
  */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Link } from "react-router-dom";
 import AppShell from "../components/AppShell";
@@ -36,6 +36,7 @@ export default function PanoramaManagePage() {
   const [notice, setNotice] = useState("");
   const [busyId, setBusyId] = useState(0);
   const [editingId, setEditingId] = useState(0);
+  const listRequest = useRef(0);
 
   // 上传表单
   const [file, setFile] = useState<File | null>(null);
@@ -65,23 +66,38 @@ export default function PanoramaManagePage() {
       .catch(() => setAllowed(false));
   }, []);
 
-  const reload = () => {
-    setLoading(true);
+  const reload = useCallback((showLoading = true) => {
+    const requestId = ++listRequest.current;
+    if (showLoading) setLoading(true);
     panoramaApi
       .listAll()
       .then((list) => {
+        if (requestId !== listRequest.current) return;
         setItems(list);
-        setError("");
+        if (showLoading) setError("");
       })
-      .catch(() => setError("全景图列表加载失败，请稍后重试。"))
-      .finally(() => setLoading(false));
-  };
+      .catch(() => {
+        if (showLoading && requestId === listRequest.current) {
+          setError("全景图列表加载失败，请稍后重试。");
+        }
+      })
+      .finally(() => {
+        if (requestId === listRequest.current) setLoading(false);
+      });
+  }, []);
 
   useEffect(() => {
     if (allowed) reload();
     else if (allowed === false) setLoading(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [allowed]);
+    return () => { listRequest.current += 1; };
+  }, [allowed, reload]);
+
+  const hasQueuedTiling = items.some((item) => item.tiling_queued);
+  useEffect(() => {
+    if (!allowed || !hasQueuedTiling) return;
+    const timer = window.setInterval(() => reload(false), 15_000);
+    return () => window.clearInterval(timer);
+  }, [allowed, hasQueuedTiling, reload]);
 
   /** 把接口的 `detail` 文案透出来（比通用文案更有用，如「这不是一张可用的球面全景图…」）。 */
   const fail = (err: any, fallback: string) => {
@@ -112,7 +128,9 @@ export default function PanoramaManagePage() {
     setUploading(true);
     try {
       const created = await panoramaApi.create(form);
-      if (created.status === "failed") {
+      if (created.tiling_queued) {
+        setNotice(`「${created.title}」原图已上传，正在等待后台切片。`);
+      } else if (created.status === "failed") {
         setNotice(
           `已导入「${created.title}」，但切片失败：${created.error || "原因未知"}。可点「重新切片」重试。`,
         );
@@ -197,11 +215,7 @@ export default function PanoramaManagePage() {
     setNotice("");
     try {
       const updated = await panoramaApi.reprocess(item.id);
-      setNotice(
-        updated.status === "ready"
-          ? `「${updated.title}」已重新切片。`
-          : `重新切片未成功：${updated.error || "原因未知"}`,
-      );
+      setNotice(`「${updated.title}」已提交后台重新切片。`);
       reload();
     } catch (err: any) {
       fail(err, "重新切片失败。");
@@ -337,6 +351,7 @@ export default function PanoramaManagePage() {
                     <span className={statusBadge(item.status)}>
                       {PANORAMA_STATUS_LABELS[item.status] ?? item.status}
                     </span>
+                    {item.tiling_queued && item.status === "ready" && <span className="badge">重新切片中</span>}
                     {!item.is_published && <span className="badge">未公开</span>}
                     <span className="badge">{PANORAMA_ORIGIN_LABELS[item.origin] ?? item.origin}</span>
                     {item.device_model && <span className="badge">{item.device_model}</span>}
@@ -352,6 +367,9 @@ export default function PanoramaManagePage() {
                     <p className="pano-note pano-note-error">
                       切片失败：点「重新切片」可重试（不需重传原图）；若反复失败，请核对原图是否完整。
                     </p>
+                  )}
+                  {item.status === "ready" && item.tiling_failed && (
+                    <p className="pano-note pano-note-error">重新切片失败，上一版仍可浏览。可以再试一次。</p>
                   )}
 
                   {editingId === item.id ? (
@@ -459,7 +477,7 @@ export default function PanoramaManagePage() {
                         className="btn btn-ghost"
                         type="button"
                         onClick={() => reprocess(item)}
-                        disabled={busyId === item.id}
+                        disabled={busyId === item.id || item.tiling_queued}
                       >
                         重新切片
                       </button>

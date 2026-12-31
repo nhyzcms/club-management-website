@@ -1,9 +1,15 @@
+from django.db.models import Case, CharField, Count, IntegerField, OuterRef, Subquery, Value, When
+from django.db.models.functions import Coalesce
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from accounts.turnstile import passes_turnstile, turnstile_error_response
+from attachments.models import Attachment
+from common.targets import model_for
+
+from common.api_errors import PublicValueError
 
 from .feedback_lifecycle import FeedbackDenied, close as close_feedback, submit as submit_feedback
 from .lifecycle import APPROVE, REJECT, REMOVE, TransitionDenied, apply
@@ -35,7 +41,7 @@ def _parse_bool(raw, *, field="disclose_identity"):
             return True
         if value in _FALSE_STRINGS:
             return False
-    raise ValueError(f"{field} 须为布尔值")
+    raise PublicValueError(f"{field} 须为布尔值")
 
 
 class ReviewViewSet(viewsets.ReadOnlyModelViewSet):
@@ -47,9 +53,14 @@ class ReviewViewSet(viewsets.ReadOnlyModelViewSet):
     ordering = ["-created_at"]
 
     def get_queryset(self):
-        return Review.objects.select_related(
-            "target", "moderated_by__profile",
-        )
+        queryset = Review.objects.select_related("target", "moderated_by__profile")
+        if self.action != "list":
+            return queryset
+        return queryset.annotate(host_title=Case(*[
+            When(target__kind=kind, then=Subquery(
+                model_for(kind).objects.filter(pk=OuterRef("target__object_id")).values("title")[:1],
+            )) for kind in ("news", "activity", "tutorial")
+        ], output_field=CharField()))
 
     def get_permissions(self):
         return [IsAuthenticated(), CanModerateReview()]
@@ -59,7 +70,7 @@ class ReviewViewSet(viewsets.ReadOnlyModelViewSet):
         try:
             apply(action, review, request.user, comment=comment)
         except TransitionDenied as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(exc.payload(), status=status.HTTP_400_BAD_REQUEST)
         return Response(ReviewSerializer(review, context={"request": request}).data)
 
     @action(detail=True, methods=["post"])
@@ -84,12 +95,15 @@ class FeedbackViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
     ordering = ["-created_at"]
 
     def get_queryset(self):
-        # B9：Feedback 不是 ContentTarget 的宿主之一（附件从没挂过它），
-        # 所以这里没有可 prefetch 的反向关系——序列化器按需查。
         qs = Feedback.objects.select_related(
             "creator", "creator__profile",
             "moderated_by__profile",
         )
+        if self.action == "list":
+            counts = Attachment.objects.filter(
+                target__kind="feedback", target__object_id=OuterRef("pk"),
+            ).order_by().values("target_id").annotate(total=Count("pk")).values("total")
+            qs = qs.annotate(file_count=Coalesce(Subquery(counts, output_field=IntegerField()), Value(0)))
         user = self.request.user
         if not user.is_authenticated:
             return qs.none()
@@ -119,8 +133,8 @@ class FeedbackViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
             if isinstance(raw_disclose, (list, tuple)):  # QueryDict.pop 返回列表
                 raw_disclose = raw_disclose[-1] if raw_disclose else False
             disclose_identity = _parse_bool(raw_disclose)
-        except ValueError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except PublicValueError as exc:
+            return Response(exc.payload(), status=status.HTTP_400_BAD_REQUEST)
         token = data.pop("turnstile_token", "") or ""
         if not request.user.is_authenticated and not passes_turnstile(request, token):
             return turnstile_error_response(drf=True)
@@ -152,5 +166,5 @@ class FeedbackViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
         try:
             close_feedback(feedback, request.user, note=request.data.get("note", ""))
         except FeedbackDenied as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(exc.payload(), status=status.HTTP_400_BAD_REQUEST)
         return Response(FeedbackDetailSerializer(feedback, context={"request": request}).data)

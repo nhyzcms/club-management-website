@@ -255,7 +255,7 @@ if REDIS_URL:
         "default": {
             "BACKEND": "channels_redis.core.RedisChannelLayer",
             "CONFIG": {
-                "hosts": [REDIS_URL],
+                "hosts": [{"address": REDIS_URL, "socket_connect_timeout": 1}],
                 "prefix": "club",
             },
         }
@@ -265,6 +265,7 @@ if REDIS_URL:
             "BACKEND": "django.core.cache.backends.redis.RedisCache",
             "LOCATION": REDIS_URL,
             "KEY_PREFIX": "club",
+            "OPTIONS": {"socket_connect_timeout": 1, "socket_timeout": 1},
         }
     }
 else:
@@ -346,6 +347,7 @@ USE_TZ = True
 
 STATIC_URL = 'static/'
 STATIC_ROOT = BASE_DIR / 'staticfiles'
+DOMAIN_MAINTENANCE_SCHEDULED = os.environ.get("CLUB_DOMAIN_MAINTENANCE_SCHEDULED") == "1"
 # webpack 单文件产物目录（站内直出页：挑战 / 拦截 / 限流 / 下线）；
 # 由 common.templatetags.gate_assets 内联进模板，测试可用 override_settings 指向临时目录。
 GATE_BUNDLE_DIR = BASE_DIR / 'frontend' / 'dist' / 'gate'
@@ -378,6 +380,7 @@ SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 _https = _https_security(DEBUG)
 SECURE_HSTS_SECONDS = _https["SECURE_HSTS_SECONDS"]
 SESSION_COOKIE_SECURE = _https["SESSION_COOKIE_SECURE"]
+SESSION_ENGINE = "accounts.session_store"
 CSRF_COOKIE_SECURE = _https["CSRF_COOKIE_SECURE"]
 
 # test 环境与生产同主机名 → Cookie 名隔离（issue #415）；生产保持原生名。
@@ -401,9 +404,6 @@ SURVEY_UPLOAD_DEVICE_DAILY_BYTES = int(
 SURVEY_UPLOAD_IP_DAILY_BYTES = int(
     os.environ.get("SURVEY_UPLOAD_IP_DAILY_BYTES", 100 * 1024 * 1024)
 )
-
-# IP → 城市定位（离线 ip2region xdb，魏 11MB，不入库；缺失时自动降级为只记 IP）。
-IP2REGION_DB = os.environ.get("IP2REGION_DB", str(BASE_DIR / "data" / "ip2region_v4.xdb"))
 
 # 陌生设备二次验证（P3）。测试环境默认关闭：数百个既有登录用例不必被迫走挑战流程，
 # P3 自己的测试用 override_settings 打开。生产可置 LOGIN_CHALLENGE=0 应急回滚。
@@ -470,6 +470,9 @@ DATA_DIR = Path(os.environ.get("CLUB_DATA_DIR") or BASE_DIR)
 if not DATA_DIR.is_absolute():
     DATA_DIR = BASE_DIR / DATA_DIR
 
+# 离线 IP 定位数据库与其他持久数据使用同一目录根。
+IP2REGION_DB = os.environ.get("IP2REGION_DB", str(DATA_DIR / "data" / "ip2region_v4.xdb"))
+
 # Media files (公开用户上传：头像等)
 MEDIA_URL = "/media/"
 MEDIA_ROOT = DATA_DIR / "media"
@@ -499,6 +502,7 @@ UPDATE_GITHUB_REPO = (
 
 # Django REST Framework
 REST_FRAMEWORK = {
+    'EXCEPTION_HANDLER': 'common.api_errors.handle_api_exception',
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'rest_framework.authentication.SessionAuthentication',
     ],

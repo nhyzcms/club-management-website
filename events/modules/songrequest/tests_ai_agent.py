@@ -80,16 +80,17 @@ class SongAgentReviewTests(SongFixture):
 
     def test_failure_falls_back_to_manual_and_records_failed_trace(self):
         sub = self.make_submission(self.student, status=SongSubmission.STATUS_AI_PENDING)
-        with mock.patch.object(ai, "call_agent", side_effect=AgentError("网络不可达", retryable=False)), \
+        internal_error = "sqlite: /media/internal/provider.json"
+        with mock.patch.object(ai, "call_agent", side_effect=AgentError(internal_error, retryable=False)), \
                 mock.patch.object(ai, "_sleep", lambda *_a: None):
             out = ai.review_submission(sub.pk)
         sub.refresh_from_db()
         self.assertFalse(out["ok"])
         self.assertEqual(sub.status, SongSubmission.STATUS_MANUAL_PENDING)
-        self.assertIn("网络不可达", sub.ai_comment)
+        self.assertEqual(sub.ai_comment, ai.REVIEW_UNAVAILABLE)
         trace = AIReviewTrace.objects.get(kind="songrequest", target_id=sub.pk)
         self.assertEqual(trace.status, AIReviewTrace.STATUS_FAILED)
-        self.assertIn("网络不可达", trace.error)
+        self.assertEqual(trace.error, internal_error)
 
     def test_retry_then_manual(self):
         sub = self.make_submission(self.student, status=SongSubmission.STATUS_AI_PENDING)

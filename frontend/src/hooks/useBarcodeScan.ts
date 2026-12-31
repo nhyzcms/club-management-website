@@ -65,13 +65,14 @@ export function useBarcodeScan({ onCode, label, appDeniedHint }: BarcodeScanOpti
   const detectorRef = useRef<Detector | null>(null);
   const timerRef = useRef<number | null>(null);
   const focusTimerRef = useRef<number | null>(null);
-  const aliveRef = useRef(false);
-  const busyRef = useRef(false);
+  const generationRef = useRef(0);
+  const activeRef = useRef(false);
   const videoAspectRef = useRef<number | null>(null);
   videoAspectRef.current = videoAspect;
 
   const stop = useCallback(() => {
-    aliveRef.current = false;
+    generationRef.current++;
+    activeRef.current = false;
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
@@ -80,7 +81,6 @@ export function useBarcodeScan({ onCode, label, appDeniedHint }: BarcodeScanOpti
       window.clearTimeout(focusTimerRef.current);
       focusTimerRef.current = null;
     }
-    busyRef.current = false;
     detectorRef.current = null;
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
@@ -92,83 +92,84 @@ export function useBarcodeScan({ onCode, label, appDeniedHint }: BarcodeScanOpti
   useEffect(() => stop, [stop]);
 
   const start = useCallback(async () => {
+    if (activeRef.current) return;
     setError("");
     setFocusPoint(null);
     if (!navigator.mediaDevices?.getUserMedia) {
       setError(`当前浏览器不支持调用摄像头，请手动输入${label}。`);
       return;
     }
+    const generation = ++generationRef.current;
+    const isCurrent = () => generationRef.current === generation;
+    activeRef.current = true;
     setScanning(true);
     try {
       const [{ BarcodeDetector, prepareZXingModule }, wasmModule] = await Promise.all([
         import("barcode-detector"),
         import("zxing-wasm/reader/zxing_reader.wasm"),
       ]);
+      if (!isCurrent()) return;
       await prepareZXingModule({
         overrides: { locateFile: () => wasmModule.default },
         fireImmediately: true,
       });
+      if (!isCurrent()) return;
       detectorRef.current = new BarcodeDetector({ formats: ["code_128"] }) as unknown as Detector;
 
       const stream = await navigator.mediaDevices.getUserMedia({
         video: buildVideoConstraints(),
         audio: false,
       });
+      if (!isCurrent()) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      streamRef.current = stream;
       // 对焦/曝光/变焦归位：不能因为机型不支持就挡掉取景，失败就保持默认。
       await tuneTrack(stream.getVideoTracks()[0]);
+      if (!isCurrent()) return;
 
       const video = videoRef.current;
       if (!video) {
-        stream.getTracks().forEach((track) => track.stop());
-        setScanning(false);
+        stop();
         return;
       }
       const canvas = canvasRef.current || document.createElement("canvas");
       canvasRef.current = canvas;
-      streamRef.current = stream;
       video.srcObject = stream;
       video.onloadedmetadata = () => {
-        if (video.videoWidth && video.videoHeight) setVideoAspect(video.videoWidth / video.videoHeight);
+        if (isCurrent() && video.videoWidth && video.videoHeight) setVideoAspect(video.videoWidth / video.videoHeight);
       };
       await video.play();
+      if (!isCurrent()) return;
       // loadedmetadata 可能在挂监听前就烧掉了，这里兜一下，保证取景框比例正确。
       if (video.videoWidth && video.videoHeight) setVideoAspect(video.videoWidth / video.videoHeight);
       // 等 play() 期间组件被卸载：ref 已被 React 置空，别把摄像头留在后台。
       if (!videoRef.current) {
-        stream.getTracks().forEach((track) => track.stop());
-        setScanning(false);
+        stop();
         return;
       }
-      aliveRef.current = true;
 
       function schedule() {
-        if (!aliveRef.current) return;
+        if (!isCurrent()) return;
         timerRef.current = window.setTimeout(() => void frame(), DECODE_INTERVAL_MS);
       }
 
       async function frame(): Promise<void> {
-        if (!aliveRef.current) return;
+        if (!isCurrent()) return;
         const detector = detectorRef.current;
         const current = videoRef.current;
         if (!detector || !current || current.readyState < 2 || !current.videoWidth) {
           schedule();
           return;
         }
-        // 上一拍还没解完就跳过这一拍：低端机上叠帧只会越解越慢。
-        if (busyRef.current) {
-          schedule();
-          return;
-        }
-        busyRef.current = true;
         let code = "";
         try {
           code = await decodeFrame(current, detector, canvasRef.current);
         } catch {
           // 单帧解不出（对焦中 / 角度偏）不打断取景，下一拍再试。
-        } finally {
-          busyRef.current = false;
         }
-        if (!aliveRef.current) return;
+        if (!isCurrent()) return;
         if (code) {
           stop();
           onCodeRef.current(code);
@@ -179,6 +180,7 @@ export function useBarcodeScan({ onCode, label, appDeniedHint }: BarcodeScanOpti
 
       void frame();
     } catch (e: any) {
+      if (!isCurrent()) return;
       stop();
       const name = e?.name || "";
       if (name === "NotAllowedError") {

@@ -14,12 +14,37 @@ from datetime import timedelta
 from django.db import IntegrityError, transaction
 from django.test import TestCase
 from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied
 
 from accounts.models import AccountDevice, UserSession
 from django.contrib.auth.models import User
 
-from .models import Activity, Questionnaire, QuestionnaireResponse, default_survey_schema
+from .models import Activity, Questionnaire, QuestionnaireResponse, VoteOption, default_survey_schema
+from .serializers import ActivityDetailSerializer
 from .testing import make_survey_activity
+
+
+class ActivityOptionsWriteGuardTest(TestCase):
+    def test_rescheduling_cannot_unlock_options_on_an_open_deliberation(self):
+        user = User.objects.create_user(username="deliberation-owner")
+        now = timezone.now()
+        original_start = now - timedelta(days=1)
+        activity = Activity.objects.create(
+            type="deliberation", title="众议", creator=user, status="open",
+            start_at=original_start, end_at=now + timedelta(days=3),
+        )
+        option = VoteOption.objects.create(activity=activity, text="原选项", order=0)
+        serializer = ActivityDetailSerializer(activity, data={
+            "start_at": (now + timedelta(days=1)).isoformat(),
+            "option_texts": ["新选项一", "新选项二"],
+        }, partial=True)
+        serializer.is_valid(raise_exception=True)
+
+        with self.assertRaises(PermissionDenied):
+            serializer.save()
+        activity.refresh_from_db()
+        self.assertEqual(activity.start_at, original_start)
+        self.assertEqual(list(activity.options.values_list("pk", flat=True)), [option.pk])
 
 
 class ActivityDeleteKeepsQuestionnaireTest(TestCase):

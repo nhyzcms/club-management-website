@@ -4,7 +4,7 @@
 排序：已结束（closed / archived）的活动整体沉底，其余按 timestamp 降序，
 同一优先级内按发布时间（活动=created_at）倒序；再类型打散（避免连续 3 同类），截断到 limit。
 """
-from django.utils import timezone
+from django.db.models.functions import Coalesce
 
 from activities.lifecycle import ARCHIVED, CLOSED
 from activities.models import Activity
@@ -113,22 +113,25 @@ def build_feed(*, request, limit=6):
     candidates = []  # [(priority, timestamp, dict), ...] —— priority 越小越靠前
 
     news_qs = published.exclude(pk=featured_obj.pk) if featured_obj else published
-    for n in news_qs:
+    news_qs = news_qs.order_by(Coalesce("published_at", "created_at").desc(), "-pk")
+    for n in news_qs[:limit]:
         candidates.append((0, (n.published_at or n.created_at), _news_dict(n, request)))
 
     activities = Activity.objects.filter(public_q("activity")).exclude(status=ARCHIVED)
     if not is_authed:
         # 访客不可见仅成员调研；众议/征集/展示标题泄漏保持原样
         activities = activities.exclude(type="survey", audience="members")
-    for a in activities:
-        rank = 1 if a.status in _ENDED_ACTIVITY_STATUSES else 0
-        candidates.append((rank, a.created_at, _activity_dict(a, request)))
+    activities = activities.order_by("-created_at", "-pk")
+    for rank, subset in enumerate((activities.exclude(status__in=_ENDED_ACTIVITY_STATUSES),
+                                   activities.filter(status__in=_ENDED_ACTIVITY_STATUSES))):
+        for activity in subset[:limit]:
+            candidates.append((rank, activity.created_at, _activity_dict(activity, request)))
 
     if is_authed:
         tasks_qs = Task.objects.select_related("assignee", "assignee__profile").filter(
             status__in=_ACTIVE_TASK_STATUSES
-        )
-        for t in tasks_qs:
+        ).order_by(Coalesce("updated_at", "created_at").desc(), "-created_at", "-pk")
+        for t in tasks_qs[:limit]:
             candidates.append((0, (t.updated_at or t.created_at), _task_dict(t, request)))
 
     # 先按发布时间倒序，再按优先级稳定排序（priority 小=靠前；同级内保持时间倒序）

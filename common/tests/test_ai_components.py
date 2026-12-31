@@ -1,7 +1,9 @@
 """通用 AI agent 组件测试：搜索预设 / 网页抓取 / 队列 / LangGraph 运行器。"""
 from __future__ import annotations
 
+import asyncio
 import json
+import socket
 import threading
 import time
 import urllib.error
@@ -11,9 +13,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from unittest import mock
 
+from asgiref.sync import async_to_sync
 from django.test import SimpleTestCase, TestCase
 
-from common import ai_agent, ai_queue, ai_search, ai_web
+from common import ai_agent, ai_egress, ai_openai, ai_queue, ai_search, ai_web
 
 
 class _FakeResp:
@@ -293,6 +296,60 @@ def _tool_call(name: str, args: dict, call_id: str = "call_1") -> dict:
     }
 
 
+class AIProviderEgressTests(SimpleTestCase):
+    def test_dns_must_only_return_public_addresses(self):
+        addresses = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 443)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443)),
+        ]
+        with mock.patch.object(socket, "getaddrinfo", return_value=addresses), \
+                mock.patch.object(socket, "create_connection") as connect:
+            req = urllib.request.Request("https://provider.example/v1")
+            with self.assertRaises(urllib.error.URLError):
+                ai_egress.open_provider_request(req, timeout=1)
+            connect.assert_not_called()
+
+    def test_provider_redirect_is_returned_without_following_it(self):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", "https://other.example/v1")
+                self.end_headers()
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                req = urllib.request.Request(f"http://provider.example:{server.server_port}/v1")
+                with mock.patch.object(ai_egress, "public_addresses", return_value=("127.0.0.1",)) as resolve:
+                    with self.assertRaises(urllib.error.HTTPError) as error:
+                        ai_egress.open_provider_request(req, timeout=1)
+                    resolve.assert_called_once_with("provider.example", server.server_port)
+                self.assertEqual(error.exception.code, 302)
+                error.exception.close()
+            finally:
+                server.shutdown()
+
+    def test_agent_connection_uses_resolved_ip_with_original_tls_identity(self):
+        import httpx
+
+        req = httpx.Request("POST", "https://provider.example:8443/v1")
+        with mock.patch.object(ai_egress, "public_addresses", return_value=("2606:4700:4700::1111",)) as resolve:
+            ai_egress.pin_provider_request(req)
+        resolve.assert_called_once_with("provider.example", 8443)
+        self.assertEqual(req.url.host, "2606:4700:4700::1111")
+        self.assertEqual(req.headers["Host"], "provider.example:8443")
+        self.assertEqual(req.extensions["sni_hostname"], "provider.example")
+
+    def test_provider_response_size_is_bounded(self):
+        with self.assertRaises(ai_openai.AIClientError) as error:
+            ai_openai.read_chat_response(_FakeResp(b"x" * (ai_openai.CHAT_MAX_BYTES + 1)))
+        self.assertFalse(error.exception.retryable)
+
+
 class _MockLLMServer:
     """按脚本回复的 OpenAI 兼容 /chat/completions 假服务（记录每次请求）。"""
 
@@ -336,7 +393,7 @@ class _MockLLMServer:
 
     def cfg(self, **overrides):
         values = dict(
-            base_url=f"http://127.0.0.1:{self.port}/v1",
+            base_url=f"http://provider.example:{self.port}/v1",
             api_key="test-key", model="mock-model", timeout_seconds=10,
             temperature=0, prompt_prefix="", extra_headers={"x-test-header": "1"},
             search_provider="", search_api_key="", search_base_url="",
@@ -347,6 +404,22 @@ class _MockLLMServer:
 
 
 class AIAgentRuntimeTests(SimpleTestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.object(ai_egress, "public_addresses", return_value=("127.0.0.1",)))
+
+    def test_deadline_cancels_in_flight_agent(self):
+        agent = mock.Mock()
+        pending = threading.Event()
+
+        async def invoke(*args, **kwargs):
+            pending.set()
+            await asyncio.sleep(30)
+
+        agent.ainvoke.side_effect = invoke
+        with self.assertRaises(TimeoutError):
+            async_to_sync(ai_agent._invoke_with_deadline)(agent, {}, {}, time.monotonic() + 0.25)
+        self.assertTrue(pending.is_set())
+
     def test_tool_loop_then_structured_verdict(self):
         from pydantic import BaseModel
 
@@ -415,7 +488,7 @@ class AIAgentRuntimeTests(SimpleTestCase):
                     {"type": "text", "text": "看图"},
                     {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AAAA"}},
                 ],
-                tools=[], verdict_schema=DemoVerdict,
+                tools=[], verdict_schema=DemoVerdict, deadline=time.monotonic() + 15,
             )
         finally:
             llm.close()
@@ -442,41 +515,16 @@ class AIAgentRuntimeTests(SimpleTestCase):
         self.assertIn("未提交判定", str(ctx.exception))
 
     def test_http_auth_error_is_friendly_and_not_retryable(self):
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
+        import httpx
+        import openai
 
-            def do_POST(self):
-                body = json.dumps({"error": {"message": "invalid api key sk-secret"}}).encode()
-                self.send_response(401)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        try:
-            from pydantic import BaseModel
-
-            class DemoVerdict(BaseModel):
-                x: str
-
-            cfg = SimpleNamespace(
-                base_url=f"http://127.0.0.1:{server.server_address[1]}/v1",
-                api_key="sk-secret", model="m", timeout_seconds=5, temperature=0,
-                prompt_prefix="", extra_headers={},
-            )
-            with self.assertRaises(ai_agent.AgentError) as ctx:
-                ai_agent.run_agent(
-                    cfg=cfg, system_prompt="s", user_content="u",
-                    tools=[], verdict_schema=DemoVerdict,
-                )
-        finally:
-            server.shutdown()
-        self.assertIn("鉴权失败", str(ctx.exception))
-        self.assertFalse(ctx.exception.retryable)
-        self.assertNotIn("sk-secret", str(ctx.exception))
+        request = httpx.Request("POST", "https://provider.example/v1/chat/completions")
+        response = httpx.Response(401, request=request)
+        cause = openai.AuthenticationError("invalid api key sk-secret", response=response, body=None)
+        error = ai_agent._friendly_error(cause)
+        self.assertIn("鉴权失败", str(error))
+        self.assertFalse(error.retryable)
+        self.assertNotIn("sk-secret", str(error))
 
     def test_web_tool_budgets_and_errors(self):
         cfg = SimpleNamespace(

@@ -177,7 +177,9 @@ class CrawlerR2Test(TestCase):
             request=req, status_code=404, ip="66.249.66.1",
             prefix="66.249.66.1/32", path="/missing/",
         )
-        risk._rule_r2_404_flood(ctx)
+        from .risk_rules import R2FloodRule
+
+        R2FloodRule().run(ctx)
         key = f"rk:r4:f:66.249.66.1/32:{risk._bucket(risk.FLOOD_FAST_WINDOW)}"
         return cache.get(key)
 

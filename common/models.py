@@ -1,5 +1,5 @@
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.db import models
+from django.db import models, transaction
 
 from .policy import (
     DEFAULT_ADMIN_VALID_DAYS,
@@ -282,7 +282,7 @@ class SiteSettings(models.Model):
     def save(self, *args, **kwargs):
         self.pk = 1
         super().save(*args, **kwargs)
-        invalidate_policy_cache()
+        transaction.on_commit(invalidate_policy_cache, using=self._state.db)
 
     def delete(self, *args, **kwargs):
         return 0, {}
@@ -307,7 +307,7 @@ class _SingletonPolicy(models.Model):
     def save(self, *args, **kwargs):
         self.pk = 1
         super().save(*args, **kwargs)
-        invalidate_policy_cache()
+        transaction.on_commit(invalidate_policy_cache, using=self._state.db)
 
     def delete(self, *args, **kwargs):
         # 策略表永远保留一行，删掉会让 get_policy() 静默回落默认值

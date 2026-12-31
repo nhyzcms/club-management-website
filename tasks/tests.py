@@ -37,6 +37,15 @@ class TaskActionSmokeTest(TestCase):
         task.refresh_from_db()
         self.assertEqual(task.status, "review")  # 首个认领 → 认领审核
 
+    def test_general_task_update_cannot_assign(self):
+        task = Task.objects.create(title="t", creator=self.creator, status="pending")
+        self.client.force_authenticate(self.creator)
+        response = self.client.patch(f"/tasks/tasks/{task.pk}/", {"assignee_id": self.member.pk}, format="json")
+        self.assertEqual(response.status_code, 400)
+        task.refresh_from_db()
+        self.assertIsNone(task.assignee_id)
+        self.assertEqual(task.status, "pending")
+
     def test_approve_claim_assigns_claimant(self):
         task = Task.objects.create(title="t", creator=self.creator, status="review")
         claim = TaskClaimRequest.objects.create(task=task, claimant=self.member)

@@ -267,6 +267,22 @@ describe("createRequest", () => {
     });
   });
 
+  it("请求未返回时超时并取消底层 fetch", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("fetch", vi.fn((_url: string, { signal }: RequestInit) => new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      })));
+      const result = expect(createRequest("/auth")("/me/")).rejects.toMatchObject({
+        apiError: { kind: "network" },
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await result;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("错误响应 → 抛带 status / apiError 的错误；挤号触发已注册的处理器", async () => {
     const fetchMock = vi.fn(async () => ({
       status: 409,

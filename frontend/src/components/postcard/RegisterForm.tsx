@@ -13,6 +13,16 @@ import {
   type RegisterFormValues,
 } from "./pure";
 
+function PhotoPreview({ file, alt }: { file: File; alt: string }) {
+  const [preview, setPreview] = useState<{ file: File; url: string }>();
+  useEffect(() => {
+    const url = URL.createObjectURL(file);
+    setPreview({ file, url });
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  return preview?.file === file ? <img src={preview.url} alt={alt} /> : null;
+}
+
 interface Props {
   portal: PostcardPortal;
   fingerprint: string;
@@ -262,7 +272,7 @@ export default function RegisterForm({ portal, fingerprint, isMobile, onRegister
                       onChange={(e) => setPhoto(i, side, e.target.files?.[0] || null)}
                     />
                     {file ? (
-                      <img src={URL.createObjectURL(file)} alt={`${side === "front" ? "正面" : "反面"}照片预览`} />
+                      <PhotoPreview file={file} alt={`${side === "front" ? "正面" : "反面"}照片预览`} />
                     ) : (
                       <span>{side === "front" ? "＋ 正面照片" : "＋ 反面照片"}</span>
                     )}

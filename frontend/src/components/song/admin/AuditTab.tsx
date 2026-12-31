@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { songApi, type SongAuditLog, type SongAuditPage } from "../../../api/song";
 import AuditDetailModal from "./AuditDetailModal";
-import { errMessage, fmtTime, jsonPreview } from "./pure";
+import { errMessage, fmtTime } from "./pure";
 
 const ACTIONS = [
   ["", "全部动作"],
@@ -14,6 +14,7 @@ const ACTIONS = [
   ["ai_rereview_finish", "AI 重审完成"],
   ["approve", "人工通过"],
   ["reject", "人工驳回"],
+  ["review_changed", "更改人工审核结果"],
   ["appeal", "申请复核"],
   ["withdraw", "学生撤回"],
   ["played", "标记已播放"],
@@ -54,28 +55,35 @@ export default function AuditTab({
   const [loading, setLoading] = useState(false);
   const [selected, setSelected] = useState<SongAuditLog | null>(null);
 
+  const loadVersion = useRef(0);
+
   const load = useCallback(
     async (page: number) => {
+      const version = ++loadVersion.current;
       setLoading(true);
       onError("");
       try {
-        setData(await songApi.audit({
+        const result = await songApi.audit({
           season: seasonId,
           action,
           page,
           page_size: PAGE_SIZE,
-        }));
+        });
+        if (version === loadVersion.current) setData(result);
       } catch (err) {
-        onError(errMessage(err));
+        if (version === loadVersion.current) onError(errMessage(err));
       } finally {
-        setLoading(false);
+        if (version === loadVersion.current) setLoading(false);
       }
     },
     [action, onError, seasonId],
   );
 
   useEffect(() => {
+    setSelected(null);
+    setData(null);
     void load(1);
+    return () => { loadVersion.current += 1; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [seasonId, action]);
 
@@ -96,7 +104,7 @@ export default function AuditTab({
         </select>
       </div>
       <p className="muted">
-        审核、重抽、广播、配置与导出都会留痕；日志只增不改。点击任意条目可查看完整详情。
+        审核、重抽、广播、配置与导出都会留痕；日志只增不改。选择「查看」可查看操作详情或更改当前审核结果。
       </p>
       {loading && <p className="muted">加载中…</p>}
       {!loading && data && (
@@ -125,15 +133,19 @@ export default function AuditTab({
                       {row.target_type || "—"}
                       {row.target_id ? ` #${row.target_id}` : ""}
                     </td>
-                    <td className="song-cell-clip" title={jsonPreview(row.detail, 500)}>
-                      {Object.keys(row.detail || {}).length ? jsonPreview(row.detail) : "—"}
+                    <td>
+                      {[row.song?.song_name, row.song?.student_name, row.decision,
+                        ...Object.values(row.summary)].filter(Boolean).join(" · ") || "—"}
                     </td>
                     <td>
                       <button
                         className="btn btn-ghost btn-sm"
                         type="button"
                         aria-label={`查看「${row.action_label}」审计详情`}
-                        onClick={() => setSelected(row)}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setSelected(row);
+                        }}
                       >
                         查看
                       </button>
@@ -168,7 +180,17 @@ export default function AuditTab({
         </>
       )}
       {selected && (
-        <AuditDetailModal row={selected} onClose={() => setSelected(null)} />
+        <AuditDetailModal
+          key={selected.id}
+          row={selected}
+          seasonId={seasonId}
+          onClose={() => setSelected(null)}
+          onChanged={() => {
+            setSelected(null);
+            setAction("");
+            if (!action) void load(1);
+          }}
+        />
       )}
     </div>
   );

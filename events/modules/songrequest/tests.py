@@ -949,31 +949,108 @@ class AdminConsoleTests(SongFixture):
         self.assertEqual(resp.data["results"][0]["action_label"], "人工通过")
         self.assertEqual(resp.data["results"][0]["actor"], "李老师")
 
-    def test_audit_list_includes_submission_ai_comment_and_review_note(self):
-        self.submission.ai_comment = "完整 AI 审核意见：" + "歌词内容需复核。" * 40
-        self.submission.ai_verdict = {"reasons": ["理由一", "理由二", "理由三", "理由四"]}
-        self.submission.review_note = "完整教师不通过原因：" + "与跑操主题不符。" * 40
-        self.submission.status = SongSubmission.STATUS_REJECTED
-        self.submission.save(update_fields=[
-            "ai_comment", "ai_verdict", "review_note", "status", "updated_at",
-        ])
+    def test_audit_shows_historical_result_and_song_without_raw_fields(self):
         SongAuditLog.objects.create(
             season=self.season, actor=self.teacher, action="reject",
             target_type="submission", target_id=self.submission.pk,
-            detail={"title": self.submission.title, "note": "旧记录截断"},
+            detail={"title": "当时的歌名", "artist": "演唱者", "note": "内部审核备注"},
         )
         SongAuditLog.objects.create(
             season=self.season, actor=self.teacher, action="ai_test",
-            target_type="", target_id=None, detail={},
         )
         resp = self.client.get("/events/song/admin/audit/")
         self.assertEqual(resp.status_code, 200)
         rows = {row["action"]: row for row in resp.data["results"]}
-        sub = rows["reject"]["submission"]
-        self.assertEqual(sub["ai_comment"], self.submission.ai_comment)
-        self.assertEqual(sub["ai_reasons"], ["理由一", "理由二", "理由三", "理由四"])
-        self.assertEqual(sub["review_note"], self.submission.review_note)
-        self.assertIsNone(rows["ai_test"]["submission"])
+        self.assertEqual(rows["reject"]["song"], {
+            "song_name": "当时的歌名", "student_name": "小明",
+            "grade": self.grades[0].label, "class_name": self.klass.name,
+        })
+        self.assertEqual(rows["reject"]["decision"], "不通过")
+        self.assertEqual(rows["reject"]["review_change"]["status_label"], "待人工审核")
+        self.assertIsNone(rows["reject"]["review_change"]["action"])
+        self.assertIsNone(rows["ai_test"]["song"])
+        self.assertNotIn("detail", rows["reject"])
+        self.assertNotContains(resp, "内部审核备注")
+        self.assertNotContains(resp, "演唱者")
+
+    def test_manual_approved_search_and_excel_share_filters(self):
+        from openpyxl import load_workbook
+
+        included = set()
+        statuses = (
+            SongSubmission.STATUS_APPROVED, SongSubmission.STATUS_SCHEDULED,
+            SongSubmission.STATUS_PLAYED, SongSubmission.STATUS_MANUAL_PENDING,
+            SongSubmission.STATUS_REJECTED, SongSubmission.STATUS_INVALID,
+            SongSubmission.STATUS_WITHDRAWN,
+        )
+        for index, status in enumerate(statuses * 4):
+            student = self.make_student(f"甲{index}", self.grades[0], self.klass)
+            sub = self.make_submission(student, title=f"筛选歌曲{index}", status=status)
+            SongSubmission.objects.filter(pk=sub.pk).update(reviewed_at=timezone.now())
+            if status in (*SongSubmission.POOL_STATUSES, SongSubmission.STATUS_PLAYED):
+                included.add(sub.title)
+        self.make_submission(self.student, title="筛选歌曲无人工记录")
+        params = {
+            "status": "manual_approved", "grade": self.grades[0].key,
+            "klass": self.klass.name, "q": "筛选歌曲", "page_size": 10,
+        }
+        first = self.client.get("/events/song/admin/submissions/", params)
+        second = self.client.get("/events/song/admin/submissions/", {**params, "page": 2})
+        self.assertEqual(first.data["total"], len(included))
+        self.assertEqual(len(first.data["results"]), 10)
+        self.assertEqual({r["title"] for r in first.data["results"] + second.data["results"]}, included)
+        export = self.client.get("/events/song/admin/export/submissions.xlsx", params)
+        self.assertEqual(export.status_code, 200)
+        sheet = load_workbook(io.BytesIO(export.content)).active
+        self.assertEqual({row[4] for row in sheet.iter_rows(min_row=2, values_only=True)}, included)
+
+    def test_review_change_tracks_both_directions_and_rejects_stale_request(self):
+        lifecycle.apply_review(self.submission.pk, "reject", "第一次不通过", self.teacher)
+        self.submission.refresh_from_db()
+        version = self.submission.updated_at.isoformat()
+        url = f"/events/song/admin/review/{self.submission.pk}/change/?season={self.season.pk}"
+        payload = {"action": "approve", "version": version}
+        response = self.client.post(url, payload, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self.client.post(url, payload, format="json").status_code, 400)
+        self.submission.refresh_from_db()
+        data = {"action": "reject", "version": self.submission.updated_at.isoformat()}
+        self.assertEqual(self.client.post(url, data, format="json").status_code, 400)
+        response = self.client.post(url, {**data, "note": "再次驳回"}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.submission.refresh_from_db()
+        self.assertEqual(self.submission.status, SongSubmission.STATUS_REJECTED)
+        self.assertEqual(self.submission.review_note, "再次驳回")
+        resp = self.client.get("/events/song/admin/audit/")
+        rows = resp.data["results"]
+        self.assertEqual([row["decision"] for row in rows], [
+            "通过 → 不通过", "不通过 → 通过", "不通过",
+        ])
+        self.assertIsNone(rows[-1]["review_change"]["action"])
+        self.assertEqual(rows[-1]["song"]["student_name"], "小明")
+        new_version = self.submission.updated_at.isoformat()
+        self.assertEqual(self.client.post(
+            url, {"action": "approve", "version": new_version}, format="json",
+        ).status_code, 400)
+
+    def test_review_change_requires_matching_season_and_permission(self):
+        lifecycle.apply_review(self.submission.pk, "reject", "第一次不通过", self.teacher)
+        self.submission.refresh_from_db()
+        other = SongSeason.objects.create(
+            name="其他学期", start_date=self.season.end_date + timedelta(days=1),
+            end_date=self.season.end_date + timedelta(days=20),
+        )
+        url = f"/events/song/admin/review/{self.submission.pk}/change/"
+        data = {"action": "approve", "version": self.submission.updated_at.isoformat()}
+        self.assertEqual(self.client.post(f"{url}?season={other.pk}", data, format="json").status_code, 404)
+        self.client.force_authenticate(user=self.student.user)
+        self.assertEqual(self.client.post(url, data, format="json").status_code, 403)
+        self.client.force_authenticate(user=self.teacher)
+        self.season.status = SongSeason.STATUS_ARCHIVED
+        self.season.save(update_fields=["status"])
+        archived = self.client.post(f"{url}?season={self.season.pk}", data, format="json")
+        self.assertEqual(archived.status_code, 400)
+        self.assertFalse(self.season.audit_logs.filter(action="review_changed").exists())
 
     def test_reject_audit_detail_keeps_full_note(self):
         note = "不通过原因说明：" + "歌词不适合作跑操曲目。" * 25
@@ -1228,7 +1305,7 @@ class AISafetyTests(SongFixture):
 
     def test_chat_http_error_is_actionable_and_not_retryable(self):
         with mock.patch(
-            "common.ai_openai.urllib.request.urlopen",
+            "common.ai_openai.open_provider_request",
             side_effect=urllib.error.HTTPError("https://x", 401, "Unauthorized", {}, None),
         ):
             with self.assertRaises(ai_openai.AIClientError) as ctx:
@@ -1238,7 +1315,7 @@ class AISafetyTests(SongFixture):
 
     def test_chat_server_error_is_retryable(self):
         with mock.patch(
-            "common.ai_openai.urllib.request.urlopen",
+            "common.ai_openai.open_provider_request",
             side_effect=urllib.error.HTTPError("https://x", 503, "Unavailable", {}, None),
         ):
             with self.assertRaises(ai_openai.AIClientError) as ctx:
@@ -1258,7 +1335,7 @@ class AISafetyTests(SongFixture):
         reader.read.return_value = json.dumps(body).encode()
         response = mock.MagicMock()
         response.__enter__.return_value = reader
-        with mock.patch("common.ai_openai.urllib.request.urlopen", return_value=response):
+        with mock.patch("common.ai_openai.open_provider_request", return_value=response):
             models = ai_openai.list_models(self.Cfg)
         self.assertEqual(models, ["chat-1"])
 

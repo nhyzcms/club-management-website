@@ -264,13 +264,24 @@ export function getCSRFToken(): string {
 
 
 // ---- 适配器：独占 fetch / 头 / CSRF / 响应映射 ----
+const REQUEST_TIMEOUT_MS = 30_000;
+const UPLOAD_TIMEOUT_MS = 300_000;
+
 export function createRequest(base: string) {
   return async function request<T = any>(path: string, options: RequestInit = {}): Promise<T> {
     const isFormData = options.body instanceof FormData;
+    const controller = new AbortController();
+    const callerSignal = options.signal;
+    const abort = () => controller.abort();
+    if (callerSignal?.aborted) abort();
+    callerSignal?.addEventListener("abort", abort, { once: true });
+    const timer = window.setTimeout(abort, isFormData ? UPLOAD_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
     let res: Response;
+    let result: ResponseOutcome<T>;
     try {
       res = await fetch(`${base}${path}`, {
         ...options,
+        signal: controller.signal,
         headers: {
           ...(isFormData ? {} : { "Content-Type": "application/json" }),
           "X-CSRFToken": getCSRFToken(),
@@ -278,14 +289,18 @@ export function createRequest(base: string) {
         },
         credentials: "include",
       });
+      result = await readResponse<T>(res);
+      if (controller.signal.aborted) throw new Error("Request aborted");
     } catch {
       // 断网/超时：统一成网络错误（#7 故事 11）。message 沿用旧值，过渡期消费方不受影响。
       const err = new Error("Failed to fetch") as Error & { status: number; apiError: ApiError };
       err.status = 0;
       err.apiError = { kind: "network" };
       throw err;
+    } finally {
+      window.clearTimeout(timer);
+      callerSignal?.removeEventListener("abort", abort);
     }
-    const result = await readResponse<T>(res);
     if (result.ok) return result.data;
     const { error: apiError, message } = result;
     // 挤号：把类型化「会话被挤下线」结果交给守卫（幂等由 SessionGuard 保证），随后照常抛错。

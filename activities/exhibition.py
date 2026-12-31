@@ -3,17 +3,25 @@
 视图 ``add_exhibit`` / ``update_exhibit`` / ``delete_exhibit`` / ``import_from_collection``
 是 HTTP 适配器；附件写入走 ``create_attachment`` / ``copy_attachment``。
 """
+import logging
+from collections import defaultdict
+
 from django.db import transaction
 
 from attachments.create import AttachmentCreateError, copy_attachment, create_attachment
+from attachments.models import Attachment
 from attachments.queries import attachments_of
 from attachments.validation import upload_error
+from common.api_errors import PublicError
 
 from .lifecycle import can_curate, can_edit_exhibit
 from .models import Activity, Exhibit, VoteOption
 
 
-class ExhibitionError(Exception):
+logger = logging.getLogger(__name__)
+
+
+class ExhibitionError(PublicError):
     """布展拒绝写入；``detail`` / ``http_status`` 给适配器当响应。"""
 
     def __init__(self, detail, http_status=400):
@@ -29,11 +37,11 @@ def _validate_files(files):
             raise ExhibitionError(err)
 
 
-def _build_exhibit(activity, user, title, files):
+def _build_exhibit(activity, user, title, files, *, option_order=None):
     """建一个展品；启用投票时另建 VoteOption 并绑定。files 已校验。"""
     option = None
     if activity.voting_enabled:
-        order = activity.options.count()
+        order = activity.options.count() if option_order is None else option_order
         option = VoteOption.objects.create(activity=activity, text=title or "", order=order)
     exhibit = Exhibit.objects.create(activity=activity, title=title, vote_option=option)
     for f in files:
@@ -132,14 +140,32 @@ def import_submissions(*, activity, user, collection_id, submission_ids):
         subs = subs.filter(review_status="accepted")
     if not subs:
         raise ExhibitionError("未选择任何作品（或作品尚未通过复审）")
+    attachments = defaultdict(list)
+    source_attachments = Attachment.objects.filter(
+        target__kind="submission", target__object_id__in=[sub.pk for sub in subs],
+    ).select_related("target")
+    for attachment in source_attachments:
+        attachments[attachment.target.object_id].append(attachment)
     created = []
-    with transaction.atomic():
-        for sub in subs:
-            exhibit = _build_exhibit(activity, user, "", [])
-            for att in attachments_of(sub):
-                try:
-                    copy_attachment(user=user, parent=exhibit, source=att)
-                except AttachmentCreateError as exc:
-                    raise ExhibitionError(exc.detail) from exc
-            created.append(exhibit)
+    copies = []
+    try:
+        with transaction.atomic():
+            activity = Activity.objects.select_for_update().get(pk=activity.pk)
+            if not can_curate(activity, user):
+                raise ExhibitionError("仅展示可在待开始/展示中导入展品")
+            first_order = activity.options.count() if activity.voting_enabled else 0
+            for offset, sub in enumerate(subs):
+                exhibit = _build_exhibit(activity, user, "", [], option_order=first_order + offset)
+                for attachment in attachments[sub.pk]:
+                    copies.append(copy_attachment(user=user, parent=exhibit, source=attachment))
+                created.append(exhibit)
+    except Exception as exc:
+        for attachment in copies:
+            try:
+                attachment.file.delete(save=False)
+            except OSError:
+                logger.exception("无法清理导入失败的展品附件")
+        if isinstance(exc, AttachmentCreateError):
+            raise ExhibitionError(exc.detail) from exc
+        raise
     return created

@@ -3,17 +3,15 @@
 创建（已认证成员）+ 列表/详情（成员可读；访客仅公开调研）+ 正文图片上传。
 众议投票 / 征集投稿复审 / 展示布展 / 调研作答。
 """
-import hashlib
 import logging
 import os
 import uuid
-from datetime import timedelta
 
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.core.files.storage import default_storage
 from django.db import IntegrityError, transaction
-from django.db.models import OuterRef, Q, Subquery, Sum
+from django.db.models import OuterRef, Q, Subquery
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -23,27 +21,23 @@ from rest_framework.response import Response
 from accounts.models import is_verified
 from accounts.permissions import IsVerified
 from common.survey_answers import InvalidSurveyAnswers, validate_answers
-from common.policy import get_policy
 from accounts.turnstile import passes_turnstile, turnstile_error_response
 
 from attachments.create import create_attachment
 from attachments.validation import upload_error
-from common.uploads import rename_upload, sniff_image_extension, sniff_pdf
+from common.uploads import rename_upload, sniff_image_extension
 from messaging.services import thread_for
 from reviews.lifecycle import open_review, reopen
 from reviews.models import Review
 from reviews.visibility import status_of, visible_queryset
-from . import exhibition, survey_search, voting
+from . import exhibition, survey_search, survey_uploads, voting
 from .debt import annotate_activity_debt
 from .device import client_ip_from_request, device_id_from_request
 from .lifecycle import (
     CLOSED,
     COLLECTING,
     OPEN,
-    REVIEWING,
     can_close,
-    can_edit,
-    can_edit_schema,
     can_rate,
     can_respond,
     can_submit,
@@ -57,10 +51,14 @@ from .lifecycle import (
     transition_due_starts,
     transition_overdue,
     transition_overdue_collections,
+    review_submission,
+    SubmissionReviewError,
+    ExhibitRatingError,
+    toggle_exhibit_rating,
 )
 from .models import (
-    Activity, Exhibit, ExhibitRating,
-    QuestionnaireResponse, Submission, SurveyUpload,
+    Activity, Exhibit,
+    QuestionnaireResponse, Submission,
 )
 from .permissions import (
     CanCreateActivity,
@@ -85,14 +83,6 @@ _CONTENT_IMAGE_MAX_SIZE = 5 * 1024 * 1024
 def _content_image_path(filename):
     ext = os.path.splitext(filename)[1]
     return f"activity_content_images/{uuid.uuid4().hex}{ext}"
-
-
-# 问卷文件题：上传类型按**真实内容**判定（见 common.uploads），这里不再白名单 content_type。
-
-
-def _survey_upload_path(filename):
-    ext = os.path.splitext(filename)[1].lower()
-    return f"survey_uploads/{uuid.uuid4().hex}{ext}"
 
 
 def _parse_extensions(raw):
@@ -151,9 +141,10 @@ class ActivityViewSet(viewsets.ModelViewSet):
         # 到 start_at 的待开始活动自动开放；到 end_at 的众议/展示/调研自动结算；
         # 到 end_at 的征集自动结束收件（→ 复审 / 归档）。
         # 审核轴只门控可见性，不阻断上述状态机。
-        transition_due_starts()
-        transition_overdue()
-        transition_overdue_collections()
+        if not settings.DOMAIN_MAINTENANCE_SCHEDULED or self.request.method not in ("GET", "HEAD", "OPTIONS"):
+            transition_due_starts()
+            transition_overdue()
+            transition_overdue_collections()
         qs = Activity.objects.select_related("creator", "creator__profile")
         if self.action in ("list", "mine"):
             review = Review.objects.filter(target__kind="activity", target__object_id=OuterRef("pk"))
@@ -161,15 +152,9 @@ class ActivityViewSet(viewsets.ModelViewSet):
                 _review_status=Subquery(review.order_by().values("status")[:1]),
             )
         else:
-            qs = qs.select_related("questionnaire").prefetch_related(
-                "options", "options__selections",
-                "ballots", "ballots__selections", "ballots__voter__profile",
-                "submissions", "submissions__submitter__profile",
-                "submissions__moderated_by",
-                "exhibits",
-                "exhibits__vote_option", "exhibits__vote_option__selections",
-                "exhibits__ratings",
-            )
+            # 详情/写动作按需预取：_serialized / retrieve 会按活动类型补对应关联，
+            # 避免读写路径一次性把 ballots/submissions/exhibits 全量拉进内存。
+            qs = qs.select_related("questionnaire")
         user = self.request.user
         if not user.is_authenticated:
             # 访客：过审的公开调研 + 公开受众的众议/展示（公开投票入口；
@@ -281,8 +266,38 @@ class ActivityViewSet(viewsets.ModelViewSet):
             return self.get_paginated_response(serializer.data)
         return Response(serializer.data)
 
+    def retrieve(self, request, *args, **kwargs):
+        instance = self.get_object()
+        instance = self._detail_queryset(instance.type).get(pk=instance.pk)
+        return Response(
+            ActivityDetailSerializer(instance, context=self.get_serializer_context()).data
+        )
+
+    @staticmethod
+    def _detail_queryset(activity_type: str):
+        """按活动类型只预取实际需要的关联（详情读取与写后响应共用）。"""
+        qs = Activity.objects.select_related("creator", "creator__profile", "questionnaire")
+        if activity_type == "deliberation":
+            return qs.prefetch_related(
+                "options", "options__selections",
+                "ballots", "ballots__selections", "ballots__voter__profile",
+            )
+        if activity_type == "collection":
+            return qs.prefetch_related(
+                "submissions", "submissions__submitter__profile",
+                "submissions__moderated_by",
+            )
+        if activity_type == "exhibition":
+            return qs.prefetch_related(
+                "ballots", "ballots__selections", "ballots__voter__profile",
+                "exhibits",
+                "exhibits__vote_option", "exhibits__vote_option__selections",
+                "exhibits__ratings",
+            )
+        return qs
+
     def _serialized(self, activity, request, status_code=status.HTTP_200_OK):
-        activity = self.get_queryset().get(pk=activity.pk)
+        activity = self._detail_queryset(activity.type).get(pk=activity.pk)
         return Response(
             ActivityDetailSerializer(activity, context={"request": request}).data,
             status=status_code,
@@ -292,30 +307,14 @@ class ActivityViewSet(viewsets.ModelViewSet):
         # 展示:展品在详情页布展(待开始期),创建只收标量——0 展品可建,走 JSON 通用路径。
         return super().create(request, *args, **kwargs)
 
+    @transaction.atomic
     def perform_update(self, serializer):
-        # 标题/正文/时间：仅待开始（scheduled）可改。
-        # 调研 schema：待开始，或开放且尚无作答。受众不可改（序列化器已拦）。
-        from rest_framework.exceptions import PermissionDenied
-
-        instance = serializer.instance
-        incoming = serializer.validated_data
-        general_keys = [k for k in incoming if k not in ("schema", "audience")]
-        if general_keys and not can_edit(instance):
-            raise PermissionDenied("活动开放后不可修改，仅待开始期间可改")
-        if "schema" in incoming:
-            if instance.type == "survey":
-                if not can_edit_schema(instance):
-                    raise PermissionDenied("当前不可修改问卷")
-            elif not can_edit(instance):
-                raise PermissionDenied("活动开放后不可修改，仅待开始期间可改")
-        elif not incoming and not can_edit(instance) and not getattr(serializer, "_comment_thread_status", None):
-            raise PermissionDenied("活动开放后不可修改，仅待开始期间可改")
         super().perform_update(serializer)
         # 已过审的调研改了 schema → 退回待审（审计 S-4）。
         # 不加这一步就是「先交正常问卷骗过审核，开放且零作答时再换成恶意 schema」，
         # 审核环节彻底形同虚设；退回后公开页暂时不可见，审核通过再恢复。
-        if "schema" in incoming and status_of(instance) == Review.STATUS_APPROVED:
-            reopen(activity=instance, actor=self.request.user)
+        if "schema" in serializer.validated_data and status_of(serializer.instance) == Review.STATUS_APPROVED:
+            reopen(activity=serializer.instance, actor=self.request.user)
 
     # ── 众议投票（公开受众任何人；仅成员须登录 + 已认证）──
     @action(detail=True, methods=["post"], throttle_classes=[PublicVoteThrottle])
@@ -354,7 +353,7 @@ class ActivityViewSet(viewsets.ModelViewSet):
                 device_id=device_id_from_request(request),
             )
         except voting.BallotError as exc:
-            return Response({"detail": exc.detail}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(exc.payload(), status=status.HTTP_400_BAD_REQUEST)
         return self._serialized(activity, request)
 
     # ── 调研作答（公开受众任何人；仅成员须登录；已登录一人一次；访客按设备一次）──
@@ -402,7 +401,7 @@ class ActivityViewSet(viewsets.ModelViewSet):
                 activity.pk, questionnaire.pk,
                 request.user.pk if request.user.is_authenticated else "anon", exc,
             )
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(exc.payload(), status=status.HTTP_400_BAD_REQUEST)
         user = request.user if request.user.is_authenticated else None
         device_id = device_id_from_request(request)
         # 去重口径（2026-12 调整）：登录行也记设备号。
@@ -441,11 +440,7 @@ class ActivityViewSet(viewsets.ModelViewSet):
                 )
         except IntegrityError:
             return Response({"detail": "你已经提交过了"}, status=status.HTTP_400_BAD_REQUEST)
-        activity = self.get_queryset().get(pk=activity.pk)
-        return Response(
-            ActivityDetailSerializer(activity, context={"request": request}).data,
-            status=status.HTTP_201_CREATED,
-        )
+        return self._serialized(activity, request, status.HTTP_201_CREATED)
 
     # ── 问卷作答查看（发起人 / manage_activity → 全部；其他登录用户 → 自己的）──
     @action(detail=True, methods=["get"], url_path="responses")
@@ -584,32 +579,16 @@ class ActivityViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="review_submission")
     def review_submission(self, request, pk=None):
         activity = self.get_object()
-        if activity.type != "collection":
-            return Response({"detail": "仅征集作品可复审"}, status=status.HTTP_400_BAD_REQUEST)
-        if not activity.review_enabled:
-            return Response({"detail": "本征集未启用复审"}, status=status.HTTP_400_BAD_REQUEST)
-        if activity.status not in (COLLECTING, REVIEWING):
-            return Response({"detail": "当前不可复审"}, status=status.HTTP_400_BAD_REQUEST)
-        decision = request.data.get("decision")
-        if decision not in ("accepted", "rejected"):
-            return Response(
-                {"detail": "decision 须为 accepted 或 rejected"},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        comment = (request.data.get("comment") or "").strip()
         try:
-            submission = activity.submissions.get(pk=request.data.get("submission_id"))
-        except (Submission.DoesNotExist, ValueError, TypeError):
+            review_submission(
+                activity, request.data.get("submission_id"), request.user,
+                request.data.get("decision"), (request.data.get("comment") or "").strip(),
+            )
+        except SubmissionReviewError as exc:
+            return Response(exc.payload(), status=status.HTTP_400_BAD_REQUEST)
+        except (Activity.DoesNotExist, Submission.DoesNotExist, ValueError, TypeError):
             return Response({"detail": "作品不存在"}, status=status.HTTP_404_NOT_FOUND)
-        submission.review_status = decision
-        submission.moderation_note = comment
-        submission.moderated_by = request.user
-        submission.moderated_at = timezone.now()
-        submission.save(update_fields=[
-            "review_status", "moderation_note", "moderated_by", "moderated_at",
-        ])
-        activity = self.get_queryset().get(pk=activity.pk)
-        return Response(ActivityDetailSerializer(activity, context={"request": request}).data)
+        return self._serialized(activity, request)
 
     # ── 提前关闭（众议立即结算 / 征集结束收件进入复审）──
     @action(detail=True, methods=["post"])
@@ -697,16 +676,13 @@ class ActivityViewSet(viewsets.ModelViewSet):
             exhibit = activity.exhibits.get(pk=request.data.get("exhibit_id"))
         except (Exhibit.DoesNotExist, ValueError, TypeError):
             return Response({"detail": "展品不存在"}, status=status.HTTP_404_NOT_FOUND)
-        existing = ExhibitRating.objects.filter(exhibit=exhibit, user=request.user).first()
-        if existing and existing.choice == choice:
-            existing.delete()  # 再点当前态 → none
-        elif existing:
-            existing.choice = choice
-            existing.save(update_fields=["choice"])
-        else:
-            ExhibitRating.objects.create(exhibit=exhibit, user=request.user, choice=choice)
-        activity = self.get_queryset().get(pk=activity.pk)
-        return Response(ActivityDetailSerializer(activity, context={"request": request}).data)
+        try:
+            toggle_exhibit_rating(exhibit, request.user, choice)
+        except ExhibitRatingError as exc:
+            return Response(exc.payload(), status=status.HTTP_400_BAD_REQUEST)
+        except (Activity.DoesNotExist, Exhibit.DoesNotExist):
+            return Response({"detail": "展品不存在"}, status=status.HTTP_404_NOT_FOUND)
+        return self._serialized(activity, request)
 
     @action(detail=False, methods=["post"], url_path="upload_image")
     def upload_image(self, request):
@@ -743,83 +719,13 @@ class ActivityViewSet(viewsets.ModelViewSet):
         # 令牌绕过节流配额。
         if not request.user.is_authenticated and getattr(request, "device_token_issued", False):
             return Response({"detail": "请刷新页面后重试。"}, status=status.HTTP_400_BAD_REQUEST)
-        file = request.FILES.get("file")
-        if not file:
-            return Response({"detail": "请选择文件。"}, status=status.HTTP_400_BAD_REQUEST)
-        err = upload_error(file)  # 站点同步上限 + 禁止扩展名
-        if err:
-            return Response({"detail": err}, status=status.HTTP_400_BAD_REQUEST)
-        # 按真实内容判定类型：图片走 Pillow 解码，PDF 校验 %PDF- magic；
-        # 落盘扩展名一律由服务端给出（游客也能上传，绝不能留下 .html/.svg）。
         try:
-            ext = sniff_image_extension(file)
-        except ValidationError:
-            if sniff_pdf(file):
-                ext = ".pdf"
-            else:
-                return Response(
-                    {"detail": "仅支持图片（JPG / PNG / GIF / WebP）或 PDF。"},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-
-        # 每日字节配额：必须在落盘**之前**判断——拒绝时文件若已进 MEDIA_ROOT，
-        # 就成了没人记账、也不会被 sweep 认领的孤儿。
-        policy = get_policy()
-        used = (
-            SurveyUpload.objects.filter(
-                created_at__gte=timezone.now() - timedelta(hours=24)
-            ).aggregate(total=Sum("size"))["total"]
-            or 0
-        )
-        size = file.size or 0
-        if used + size > policy.survey_upload_daily_bytes:
-            return Response(
-                {"detail": "今日问卷附件上传总量已达上限，请明天再试或联系管理员。"},
-                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            url = survey_uploads.store_survey_upload(
+                request.FILES.get("file"),
+                device_id=device_id_from_request(request),
+                owner_ip=client_ip_from_request(request) or None,
+                user=request.user if request.user.is_authenticated else None,
             )
-        # 分源配额（issue #381）：全局额度是全站共享的，单个来源不该能一次耗尽。
-        # 设备维度优先（设备号可轮换，但轮换本身有发号限流）；IP 维度作高水位兜底。
-        since = timezone.now() - timedelta(hours=24)
-        device_id = device_id_from_request(request) or ""
-        if device_id:
-            used_device = (
-                SurveyUpload.objects.filter(
-                    created_at__gte=since, device_id=device_id,
-                ).aggregate(total=Sum("size"))["total"]
-                or 0
-            )
-            if used_device + size > settings.SURVEY_UPLOAD_DEVICE_DAILY_BYTES:
-                return Response(
-                    {"detail": "当前设备的问卷附件上传量已达今日上限，请明天再试。"},
-                    status=status.HTTP_429_TOO_MANY_REQUESTS,
-                )
-        owner_ip = client_ip_from_request(request) or ""
-        if owner_ip:
-            used_ip = (
-                SurveyUpload.objects.filter(
-                    created_at__gte=since, owner_ip=owner_ip,
-                ).aggregate(total=Sum("size"))["total"]
-                or 0
-            )
-            if used_ip + size > settings.SURVEY_UPLOAD_IP_DAILY_BYTES:
-                return Response(
-                    {"detail": "当前网络的问卷附件上传量已达今日上限，请明天再试。"},
-                    status=status.HTTP_429_TOO_MANY_REQUESTS,
-                )
-
-        # 摘要要在 storage 消费文件前算；chunks() 读完把指针拨回起点。
-        digest = hashlib.sha256()
-        for chunk in file.chunks():
-            digest.update(chunk)
-        file.seek(0)
-
-        path = default_storage.save(_survey_upload_path(rename_upload(file, ext).name), file)
-        SurveyUpload.objects.create(
-            path=path,
-            owner_ip=client_ip_from_request(request) or None,
-            device_id=device_id_from_request(request),
-            user=request.user if request.user.is_authenticated else None,
-            size=size,
-            sha256=digest.hexdigest(),
-        )
-        return Response({"url": request.build_absolute_uri(default_storage.url(path))})
+        except survey_uploads.SurveyUploadError as exc:
+            return Response(exc.payload(), status=exc.status)
+        return Response({"url": request.build_absolute_uri(url)})

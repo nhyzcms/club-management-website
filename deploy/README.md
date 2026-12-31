@@ -157,7 +157,17 @@ sudo -u clubdeploy /opt/club/scripts/deploy.sh rollback
 sudo -u clubdeploy /opt/club/scripts/deploy.sh rollback sha-<旧sha> --restore-db=/opt/club/backups/db/club-20261120-020001.sql.gz
 ```
 
+数据库恢复要求目标是仅使用 `public` schema 的项目专用 PostgreSQL 数据库。
+脚本会在恢复前保存一份 `pre-restore-*.sql.gz`，清理旧 schema 和导入快照在同一个事务内完成。
+如果导入失败，事务会回滚，脚本会尝试启动停机前的应用容器。
+
 每次 apply 之前都会自动 `pg_dump` 一份（保留最近 5 份）。
+如果切换失败或中断，`backups/db/pre-sha-*.sql.gz` 保留该目标首次尝试前的副本。
+部署状态会记录未完成版本，定时器不会重复应用该次尝试。维护者核实运行版本与数据库状态后，再决定是否重试和何时清理保留备份。
+
+`club-db-backup.timer` 每天上海时间 04:15 做独立 PostgreSQL 备份，保留最近 14 份本机日备份。
+配置 `CLUB_DEPLOY_OFFSITE_DIR` 可将日备份写到维护者提供的异机挂载点，目的地未挂载时保留本机副本并记录失败。
+异机保留策略由存储端管理。定期将副本恢复到隔离数据库并记录最近可恢复时间与恢复用时。
 
 ## 已知取舍
 
@@ -186,3 +196,20 @@ sudo systemctl list-timers club-songrequest-weekly.timer
 可用 `journalctl -u club-songrequest-weekly.service` 查看调度结果，用
 `docker exec club-app /app/.venv/bin/python /app/manage.py songrequest_weekly --dry-run` 查看积压。
 回滚到旧应用镜像前先执行 `sudo systemctl disable --now club-songrequest-weekly.timer`。
+
+## 明信片照片清理调度
+
+容器宿主安装脚本会安装照片清理单元。已有容器主机可在测试环境确认照片状态与留存策略后单独更新该单元。
+
+```sh
+sudo install -m 0644 deploy/systemd/club-postcard-gc.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now club-postcard-gc.timer
+sudo systemctl list-timers club-postcard-gc.timer
+```
+
+使用 `journalctl -u club-postcard-gc.service` 查看清理结果。已有旧裸机版单元的主机会将其替换为容器版。
+
+## 活动和点歌维护调度
+
+容器配置启用 `CLUB_DOMAIN_MAINTENANCE_SCHEDULED` 时，读接口将到期状态推进、队列补充和审核超时回收交给 `club-domain-maintenance.timer`。更新宿主机 compose 文件时同时安装该单元，使用 `systemctl list-timers club-domain-maintenance.timer` 核对下次运行时间。

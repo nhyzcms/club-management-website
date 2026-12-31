@@ -834,8 +834,12 @@ class RiskBan(models.Model):
     RULE_SCAN = "r1_scan"
     RULE_FLOOD = "r2_404_flood"
     RULE_LOGIN = "r3_login_spray"
+    # 评分档位 ≥100 的封禁由中间件写入台账；它不是规则类/规则清单成员，单独列在此处供后台展示。
+    RULE_SCORE_GATE = "score_gate"
     # 规则清单在 accounts/risk_rules.py 的 BAN_RULES（加规则改那里，不动这里）。
-    RULE_CHOICES = RISK_RULE_CHOICES
+    RULE_CHOICES = RISK_RULE_CHOICES + (
+        (RULE_SCORE_GATE, "评分阈值（中间件）"),
+    )
 
     STATUS_CANDIDATE = "candidate"
     STATUS_ACTIVE = "active"
@@ -883,6 +887,20 @@ class RiskBan(models.Model):
 
     def __str__(self):
         return f"{self.prefix} {self.rule} {self.status}"
+
+    @property
+    def effective_status(self) -> str:
+        """后台展示用派生状态：active 且已过期 → expired（不改写库里的历史 status）。"""
+        if (
+            self.status == self.STATUS_ACTIVE
+            and self.expires_at is not None
+            and self.expires_at <= timezone.now()
+        ):
+            return self.STATUS_EXPIRED
+        return self.status
+
+    def get_effective_status_display(self) -> str:
+        return dict(self.STATUS_CHOICES).get(self.effective_status, self.effective_status)
 
 
 class UserSession(models.Model):

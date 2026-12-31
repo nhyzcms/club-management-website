@@ -427,14 +427,21 @@ class PostcardAIConfig(models.Model):
         app_label = "events"
         verbose_name = "明信片 AI 审核配置"
         verbose_name_plural = "明信片 AI 审核配置"
+        constraints = [models.CheckConstraint(condition=models.Q(id=1), name="postcard_ai_config_singleton")]
 
     def __str__(self):
         return "明信片 AI 审核配置"
 
+    def save(self, *args, **kwargs):
+        if self.pk is None:
+            self.pk = 1
+            kwargs["force_insert"] = True
+        return super().save(*args, **kwargs)
+
     @classmethod
     def load(cls):
         """取单例（无则 None——未配置 = AI 关闭，照片直接走人工复核）。"""
-        return cls.objects.order_by("pk").first()
+        return cls.objects.filter(pk=1).first()
 
     @property
     def ready(self) -> bool:

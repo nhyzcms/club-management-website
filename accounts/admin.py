@@ -1351,6 +1351,29 @@ class MemberEquipmentAdmin(admin.ModelAdmin):
         return identity.cohort if identity else "—"
 
 
+class RiskBanStatusFilter(admin.SimpleListFilter):
+    """按「原始 status + expires_at」派生状态筛选（不改写历史 status）。"""
+
+    title = "状态"
+    parameter_name = "state"
+
+    def lookups(self, request, model_admin):
+        return RiskBan.STATUS_CHOICES
+
+    def queryset(self, request, qs):
+        value = self.value()
+        if not value:
+            return qs
+        now = timezone.now()
+        if value == RiskBan.STATUS_ACTIVE:
+            return qs.filter(status=RiskBan.STATUS_ACTIVE).filter(
+                Q(expires_at__isnull=True) | Q(expires_at__gt=now)
+            )
+        if value == RiskBan.STATUS_EXPIRED:
+            return qs.filter(status=RiskBan.STATUS_ACTIVE, expires_at__lte=now)
+        return qs.filter(status=value)
+
+
 @admin.register(RiskBan)
 class RiskBanAdmin(admin.ModelAdmin):
     """风控封禁台账（ADR-0053）：只读 + 两个动作（解除 / 候选转正式）。
@@ -1361,19 +1384,52 @@ class RiskBanAdmin(admin.ModelAdmin):
     """
 
     list_display = (
-        "created_at", "prefix", "rule", "status", "strike", "expires_at", "lifted_by",
+        "created_at", "prefix", "rule", "effective_status_display", "strike",
+        "expires_at", "lifted_by",
     )
-    list_filter = ("status", "rule")
+    list_filter = (RiskBanStatusFilter, "rule")
     search_fields = ("prefix",)
     date_hierarchy = "created_at"
     ordering = ("-created_at", "-id")
     list_per_page = 50
     actions = ("lift_bans", "activate_bans")
     readonly_fields = (
-        "prefix", "rule", "status", "scope", "strike", "evidence",
-        "created_at", "expires_at", "lifted_at", "lifted_by",
+        "prefix", "rule", "effective_status_display", "scope", "strike", "evidence",
+        "created_at", "expires_at", "lifted_at", "lifted_by", "score_events_display",
     )
     fields = readonly_fields
+
+    @admin.display(description="状态", ordering="status")
+    def effective_status_display(self, obj):
+        return obj.get_effective_status_display()
+
+    @admin.display(description="加分记录（最近 30 条）")
+    def score_events_display(self, obj):
+        from riskboard.models import ScoreEvent
+
+        events = list(
+            ScoreEvent.objects.filter(prefix=obj.prefix).order_by("-created_at", "-id")[:30]
+        )
+        if not events:
+            return "暂无逐条加分记录（旧封禁或未开启评分）"
+        rows = format_html_join(
+            "",
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            (
+                (
+                    timezone.localtime(e.created_at).strftime("%m-%d %H:%M:%S"),
+                    e.signal, e.category, e.points,
+                    f"{e.score_after}（{e.band}）",
+                )
+                for e in events
+            ),
+        )
+        return format_html(
+            '<table style="border-collapse:collapse"><thead><tr>'
+            "<th>时间</th><th>信号</th><th>类别</th><th>加分</th><th>加分后</th>"
+            "</tr></thead><tbody>{}</tbody></table>",
+            rows,
+        )
 
     def has_add_permission(self, request):
         return False

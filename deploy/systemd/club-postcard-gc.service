@@ -1,0 +1,9 @@
+[Unit]
+Description=Clean expired club postcard photos
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker exec club-app /app/.venv/bin/python /app/manage.py postcard_photo_gc
+TimeoutStartSec=10min

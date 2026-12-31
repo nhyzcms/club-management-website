@@ -22,8 +22,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from common.api_errors import PublicError, PublicValueError
+from common.ai_egress import is_public_address, open_provider_request
+
 #: `/models` 响应读取上限（防异常大响应吃内存）。
 MODELS_MAX_BYTES = 512 * 1024
+CHAT_MAX_BYTES = 512 * 1024
+CHAT_TOO_LARGE = "模型响应过大"
 MODELS_LIMIT = 300
 #: 合法模型 ID：字母数字开头，含 . _ : / @ + -（兼容 openai/xxx、厂商前缀）。
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,127}$")
@@ -41,8 +46,34 @@ class AIClientError(Exception):
         self.retryable = retryable
 
 
-class AIModelsError(Exception):
-    """拉取服务商模型列表失败；``str(exc)`` 是可直接展示的中文结论。"""
+class AIModelsError(PublicError):
+    """拉取服务商模型列表失败；公开文案是可直接展示的中文结论。"""
+
+    code = "ai_models_unavailable"
+
+
+class InvalidProviderURL(PublicValueError):
+    code = "invalid_base_url"
+
+
+HEADER_MASK = "••••"
+
+
+def mask_headers(headers) -> dict:
+    sensitive = ("authorization", "api-key", "api_key", "token", "secret", "cookie")
+    return {
+        str(key): HEADER_MASK if any(hint in str(key).lower() for hint in sensitive) else str(value)
+        for key, value in (headers or {}).items() if str(key or "").strip()
+    }
+
+
+def restore_masked_headers(headers, saved) -> dict:
+    previous = {str(key).strip().lower(): str(value) for key, value in (saved or {}).items()}
+    return {
+        key: previous[key.lower()] if value == HEADER_MASK else value
+        for name, value in headers.items()
+        if (key := str(name).strip()) and (value != HEADER_MASK or key.lower() in previous)
+    }
 
 
 def validate_base_url(raw: str) -> str:
@@ -55,26 +86,29 @@ def validate_base_url(raw: str) -> str:
     value = str(raw or "").strip()
     if not value:
         return ""
-    parts = urllib.parse.urlsplit(value)
+    try:
+        parts = urllib.parse.urlsplit(value)
+    except ValueError as exc:
+        raise InvalidProviderURL("Base URL 格式不正确") from exc
     if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ValueError("Base URL 必须是 http(s) 地址")
-    host = parts.hostname.lower()
+        raise InvalidProviderURL("Base URL 必须是 http(s) 地址")
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+        raise InvalidProviderURL("Base URL 不能包含凭证、查询参数或片段")
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise InvalidProviderURL("Base URL 端口无效") from exc
+    if port == 0:
+        raise InvalidProviderURL("Base URL 端口无效")
+    host = parts.hostname.lower().rstrip(".")
     if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
-        raise ValueError("Base URL 不能指向本机或内网地址")
+        raise InvalidProviderURL("Base URL 不能指向本机或内网地址")
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return value
-    if (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_reserved
-        or ip.is_multicast
-        or ip.is_unspecified
-        or ip in ipaddress.ip_network("100.64.0.0/10")
-    ):
-        raise ValueError("Base URL 不能指向内网 / 本机地址")
+    if not is_public_address(ip):
+        raise InvalidProviderURL("Base URL 不能指向内网 / 本机地址")
     return value
 
 
@@ -117,8 +151,8 @@ def chat(cfg, messages: list, max_tokens: int | None = None) -> str:
     """单次对话调用，返回模型回复正文。任何失败 raise AIClientError。"""
     try:
         base = validate_base_url(str(getattr(cfg, "base_url", "") or "")).rstrip("/")
-    except ValueError as exc:
-        raise AIClientError(f"config: {exc}") from exc
+    except InvalidProviderURL as exc:
+        raise AIClientError(f"config: {exc.public_message}", retryable=False) from exc
     if not base:
         raise AIClientError("config: base_url empty")
     model = str(getattr(cfg, "model", "") or "").strip()
@@ -139,10 +173,10 @@ def chat(cfg, messages: list, max_tokens: int | None = None) -> str:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(
+        with open_provider_request(
             request, timeout=int(getattr(cfg, "timeout_seconds", 20) or 20)
         ) as resp:
-            body = json.loads(resp.read().decode("utf-8", "replace"))
+            body = read_chat_response(resp)
     except urllib.error.HTTPError as exc:
         retryable = exc.code in (408, 425, 429) or 500 <= exc.code < 600
         raise AIClientError(http_error_text(exc.code), retryable=retryable) from exc
@@ -167,6 +201,8 @@ def http_error_text(code: int) -> str:
         return "接口不存在：请检查 Base URL 是否包含 /v1"
     if code == 429:
         return "被上游限流：请稍后重试或检查额度"
+    if 300 <= code < 400:
+        return "AI 服务返回跳转，请填写最终服务地址"
     if 500 <= code < 600:
         return f"上游服务错误（HTTP {code}），请稍后重试"
     return f"请求被拒绝（HTTP {code}）"
@@ -176,8 +212,8 @@ def list_models(cfg) -> list[str]:
     """拉取服务商模型列表（``GET {base_url}/models``）。失败 raise AIModelsError。"""
     try:
         base = validate_base_url(str(getattr(cfg, "base_url", "") or "")).rstrip("/")
-    except ValueError as exc:
-        raise AIModelsError(str(exc)) from exc
+    except InvalidProviderURL as exc:
+        raise AIModelsError(exc.public_message) from exc
     if not base:
         raise AIModelsError("请先填写 Base URL")
     headers = request_headers(cfg)
@@ -185,7 +221,7 @@ def list_models(cfg) -> list[str]:
     timeout = max(5, min(int(getattr(cfg, "timeout_seconds", 20) or 20), 120))
     request = urllib.request.Request(base + "/models", headers=headers, method="GET")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
+        with open_provider_request(request, timeout=timeout) as resp:
             raw = resp.read(MODELS_MAX_BYTES + 1)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
@@ -234,14 +270,21 @@ def list_models(cfg) -> list[str]:
     return models
 
 
+def read_chat_response(response):
+    raw = response.read(CHAT_MAX_BYTES + 1)
+    if len(raw) > CHAT_MAX_BYTES:
+        raise AIClientError(CHAT_TOO_LARGE, retryable=False)
+    return json.loads(raw.decode("utf-8", "replace"))
+
+
 def test_connection(cfg) -> dict:
     """发一次最小对话请求，验证 URL / Key / 模型。返回 {ok, ...}，绝不回显 key。"""
     import time
 
     try:
         base = validate_base_url(str(getattr(cfg, "base_url", "") or "")).rstrip("/")
-    except ValueError as exc:
-        return {"ok": False, "error": str(exc)}
+    except InvalidProviderURL as exc:
+        return exc.payload(message_key="error", ok=False)
     model = str(getattr(cfg, "model", "") or "").strip()
     payload = {
         "model": model,
@@ -257,10 +300,10 @@ def test_connection(cfg) -> dict:
     )
     started = time.monotonic()
     try:
-        with urllib.request.urlopen(
+        with open_provider_request(
             request, timeout=max(5, min(int(getattr(cfg, "timeout_seconds", 20) or 20), 120))
         ) as resp:
-            body = json.loads(resp.read().decode("utf-8", "replace"))
+            body = read_chat_response(resp)
         text = body["choices"][0]["message"]["content"]
         return {
             "ok": True,
@@ -268,6 +311,8 @@ def test_connection(cfg) -> dict:
             "model": model,
             "reply": str(text or "").strip()[:120],
         }
+    except AIClientError:
+        return {"ok": False, "error": CHAT_TOO_LARGE}
     except urllib.error.HTTPError as exc:
         return {"ok": False, "error": http_error_text(exc.code)}
     except (urllib.error.URLError, TimeoutError, OSError):

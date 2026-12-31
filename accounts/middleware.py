@@ -269,7 +269,11 @@ class MultiDeviceSessionMiddleware:
         session_key = request.session.session_key
         if not session_key:
             return None
-        row = UserSession.objects.filter(session_key=session_key).first()
+        snapshot = getattr(request.session, "device_session_snapshot", None)
+        if snapshot is not None and snapshot[0] == session_key:
+            row = snapshot[1]
+        else:
+            row = UserSession.objects.filter(session_key=session_key).first()
         if row is None or row.user_id != user.id:
             # 老会话 / 会话与设备记录不一致 → 按未登记处理，补一条在线记录。
             record_user_session(request, user, session_key)
@@ -279,8 +283,7 @@ class MultiDeviceSessionMiddleware:
         if not row.device_id:
             cookie = device_id_from_request(request)
             if cookie:
-                row.device_id = cookie
-                row.save(update_fields=["device_id"])
+                UserSession.objects.filter(pk=row.pk, device_id="").update(device_id=cookie)
         touch_user_session(request, row)
         return None
 
@@ -489,7 +492,7 @@ class RiskGuardMiddleware:
         #   challenge（60–79）→ 无 risk_pass 时出 PoW 挑战页（仅导航请求）
         #   throttle（80–99）→ 真实限流：每分钟 ≤N 次（RiskPolicy.risk_throttle_rpm），
         #                       超出 429 + Retry-After 到下一分钟（登录用户/豁免路径不计）
-        #   ban（≥100）      → 落 r9_score 封禁台账（RiskBan 阶梯）并拦当前请求（仅匿名）
+        #   ban（≥100）      → 中间件写封禁台账（score_gate，1h→6h→1d）并拦当前请求
         try:
             decision = self._score_response(request, legacy)
             if decision is not None:
@@ -530,7 +533,8 @@ class RiskGuardMiddleware:
         from . import challenge, risk, risk_score
         from .utils import get_client_ip
 
-        if legacy and not risk_score.enabled():
+        challenge_enabled, throttle_enabled, ban_enabled = risk_score.request_actions()
+        if not any((challenge_enabled, throttle_enabled, ban_enabled)) or not risk.should_apply_score(request):
             return None
         prefix = risk.ip_prefix(get_client_ip(request) or "")
         if not prefix:
@@ -538,16 +542,19 @@ class RiskGuardMiddleware:
         score = risk_score.score_of(prefix)
         band = risk_score.band_of(score)
         if band == "ban":
-            if risk_score.score_ban_enabled() and risk._should_score(request):
-                risk.create_ban(prefix, "r9_score", evidence={"score": score})
-                ban = risk.active_ban(request)
-                if ban and risk.should_block(request, ban):
+            if not ban_enabled:
+                return None
+            # 评分封禁由中间件直接写入封禁台账（score_gate，1h→6h→1d），是否拦截看台账缓存 TTL。
+            ban = risk.create_score_ban(prefix, score=score)
+            if ban is not None:
+                current = risk.active_ban(request)
+                if current and risk.should_block(request, current):
                     risk.note_stat("blocked")
-                    return self._blocked_response(request, ban, legacy)
+                    return self._blocked_response(request, current, legacy)
             return None
 
         if band == "challenge":
-            if not risk_score.challenge_enabled():
+            if not challenge_enabled:
                 return None
             if not legacy:
                 if challenge.wants_challenge_html(request) and not challenge.has_pass(request):
@@ -555,11 +562,9 @@ class RiskGuardMiddleware:
                     return challenge.challenge_response(request)
                 return None
             # 只读版不运行 PoW、不读通行 Cookie。挑战开关独立控制此替代限流。
-        elif band != "throttle" or not risk_score.throttle_enabled():
+        elif band != "throttle" or not throttle_enabled:
             return None
 
-        if request.path.startswith(risk.EXEMPT_PREFIXES) or not risk._should_score(request):
-            return None
         if risk_score.throttle_allowed(prefix):
             return None
         risk.note_stat("throttled")

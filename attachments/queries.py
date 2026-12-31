@@ -20,12 +20,24 @@ def attachments_of(obj):
     return Attachment.objects.filter(target=target_of(obj))
 
 
-def exhibit_files_by_id(exhibits):
-    """按展品分组，沿用附件默认排序。没有附件的展品无需创建 ContentTarget。"""
+def _files_by_target_kind(kind: str, objects) -> dict:
+    ids = [item.pk for item in objects if getattr(item, "pk", None)]
+    if not ids:
+        return {}
     rows = Attachment.objects.filter(
-        target__kind="exhibit", target__object_id__in=[item.pk for item in exhibits],
+        target__kind=kind, target__object_id__in=ids,
     ).select_related("target", "uploaded_by__profile", "uploaded_by__lifecycle")
     files = defaultdict(list)
     for row in rows:
         files[row.target.object_id].append(row)
     return files
+
+
+def submission_files_by_id(submissions) -> dict:
+    """按投稿分组，沿用附件默认排序；一次查询避免逐投稿 N+1。"""
+    return _files_by_target_kind("submission", submissions)
+
+
+def exhibit_files_by_id(exhibits) -> dict:
+    """按展品分组，沿用附件默认排序。没有附件的展品无需创建 ContentTarget。"""
+    return _files_by_target_kind("exhibit", exhibits)

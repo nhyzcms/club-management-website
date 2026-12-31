@@ -16,7 +16,11 @@ transition」这条纪律兜着。现在时间窗判定全部改走 ``calc_state
 这类既有写法可用。
 """
 
+from django.db import transaction
 from django.utils import timezone
+
+from common.api_errors import PublicError
+from common.transaction_locks import transaction_key_lock
 
 from .state import (  # noqa: F401  （常量在此再导出，历史导入点仍有效）
     ARCHIVED,
@@ -397,7 +401,53 @@ def maybe_close_collection_on_cap(activity):
 
 
 # 延迟导入打破 activities 内部循环（lifecycle ↔ models 同 app，无环；保留供未来跨引用）。
-from .models import Activity, QuestionnaireResponse, Submission  # noqa: E402
+from .models import Activity, Exhibit, ExhibitRating, QuestionnaireResponse, Submission  # noqa: E402
+
+
+class SubmissionReviewError(PublicError):
+    code = "submission_review_rejected"
+
+
+@transaction.atomic
+def review_submission(activity, submission_id, actor, decision, comment):
+    activity = Activity.objects.select_for_update().get(pk=activity.pk)
+    if activity.type != "collection":
+        raise SubmissionReviewError("仅征集作品可复审")
+    if not activity.review_enabled:
+        raise SubmissionReviewError("本征集未启用复审")
+    if calc_state(activity) not in (COLLECTING, REVIEWING):
+        raise SubmissionReviewError("当前不可复审")
+    if decision not in ("accepted", "rejected"):
+        raise SubmissionReviewError("decision 须为 accepted 或 rejected")
+    submission = activity.submissions.select_for_update().get(pk=submission_id)
+    submission.review_status = decision
+    submission.moderation_note = comment
+    submission.moderated_by = actor
+    submission.moderated_at = timezone.now()
+    submission.save(update_fields=["review_status", "moderation_note", "moderated_by", "moderated_at"])
+
+
+class ExhibitRatingError(PublicError):
+    code = "exhibit_rating_rejected"
+
+
+def toggle_exhibit_rating(exhibit, user, choice):
+    """Serialize the vote toggle for this user and exhibit, including the first vote."""
+    with transaction_key_lock(f"activities.rating:{exhibit.pk}:{user.pk}"):
+        activity = Activity.objects.select_for_update().get(pk=exhibit.activity_id)
+        if not can_rate(activity, user):
+            raise ExhibitRatingError("当前不可评分（展示未开放或已结束）")
+        if choice not in ("like", "dislike"):
+            raise ExhibitRatingError("choice 须为 like 或 dislike")
+        exhibit = Exhibit.objects.select_for_update().get(pk=exhibit.pk, activity=activity)
+        rating = ExhibitRating.objects.filter(exhibit=exhibit, user=user).first()
+        if rating is None:
+            ExhibitRating.objects.create(exhibit=exhibit, user=user, choice=choice)
+        elif rating.choice == choice:
+            rating.delete()
+        else:
+            rating.choice = choice
+            rating.save(update_fields=["choice"])
 
 # 「已结束」的档位：closed（众议/调研截止、手动终结）/ archived（征集归档）。
 # 列表与首页 feed 共用同一条规则：未结束的活动排前面，已结束的沉底；

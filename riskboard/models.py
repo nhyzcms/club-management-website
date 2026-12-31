@@ -57,7 +57,7 @@ class RiskPolicy(_SingletonPolicy):
         "启用评分封禁（≥100 分）",
         default=False,
         help_text=(
-            "分数落 ban 档时落一条 RiskBan（规则 r9_score，阶梯 1h → 6h → 1d）并返回 403。"
+            "分数落 ban 档时由中间件写入封禁台账（score_gate，阶梯 1h → 6h → 1d）并返回 403。"
             "只作用于匿名请求（已登录用户豁免）。需先启用评分系统。"
         ),
     )
@@ -225,3 +225,31 @@ class ScoreSnapshot(models.Model):
 
     def __str__(self):
         return f"{self.prefix} @ {self.bucket_start:%Y-%m-%d %H} ({self.score})"
+
+
+class ScoreEvent(models.Model):
+    """逐条加分记录：每次 ``note_signal`` 实际入账时写一条（同小时内重复信号不写）。
+
+    用于封禁台账详情/后台排查「这个 IP 为什么分数涨上来了」，与小时桶快照互补：
+    快照只留每桶最终结果，这里保留每次加分的时间、信号、类别、加分和加分后总分。
+    """
+
+    prefix = models.CharField("IP 前缀", max_length=80, db_index=True)
+    signal = models.CharField("信号", max_length=48)
+    category = models.CharField("类别", max_length=24)
+    points = models.PositiveSmallIntegerField("加分")
+    score_after = models.PositiveSmallIntegerField("加分后分数", default=0)
+    band = models.CharField("加分后档位", max_length=16, default="allow")
+    created_at = models.DateTimeField("时间", auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ("-created_at", "-id")
+        indexes = [
+            models.Index(fields=["prefix", "-created_at"], name="riskboard_se_prefix_time_idx"),
+            models.Index(fields=["signal", "-created_at"], name="riskboard_se_signal_time_idx"),
+        ]
+        verbose_name = "加分记录"
+        verbose_name_plural = "加分记录"
+
+    def __str__(self):
+        return f"{self.prefix} +{self.points} {self.signal} -> {self.score_after}"

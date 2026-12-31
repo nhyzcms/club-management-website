@@ -112,16 +112,18 @@ def consume(request) -> tuple[bool, dict]:
     if limit is None:
         return True, _snapshot(None, [], time.time())
 
-    now = time.time()
-    key = _cache_key(request, user)
-    history = _window_history(key, now)
-    if len(history) >= limit:
-        return False, _snapshot(limit, history, now)
+    from common.transaction_locks import transaction_key_lock
 
-    history.append(now)
-    # 缓存 TTL 取「最早一条过期」的剩余时长，避免无限增长
-    cache.set(key, history, WINDOW_SECONDS)
-    return True, _snapshot(limit, history, now)
+    key = _cache_key(request, user)
+    with transaction_key_lock(key):
+        now = time.time()
+        history = _window_history(key, now)
+        if len(history) >= limit:
+            return False, _snapshot(limit, history, now)
+
+        history.append(now)
+        cache.set(key, history, WINDOW_SECONDS)
+        return True, _snapshot(limit, history, now)
 
 
 def retry_after(snapshot: dict) -> int:
