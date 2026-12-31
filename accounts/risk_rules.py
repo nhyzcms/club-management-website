@@ -3,7 +3,7 @@
 两层分离：
 * **规则层（本文件）**：``RiskRule`` ABC + 各类 ``evaluate``，只判断与发信号，**不封禁**；
 * **执行层（risk.py / middleware.py）**：规则类不封禁；评分档位 gate 由 middleware
-  直接处理（≥100 直接返回 403，不落 RiskBan 规则台账）。
+  调用 ``create_score_ban()`` 写入 ``RiskBan``（score_gate，1h→6h→1d）并拦截。
 
 旧 ``BanRule`` / ``BAN_RULES`` 仍保留：给历史 ``RiskBan`` 记录 / 后台 choices /
 人工操作做兼容元数据；新规则不再直接使用其 ladder/scope。

@@ -10,8 +10,9 @@
   否则误封的人连"登录自证"这条路都没有。
 * **IPv6 按 /64 封**。客户端可以随意改低 64 位，封单个地址等于没封。
 * **规则只记分，不直接封禁**（2026-12-31 起）。R1/R2/R3/R6 命中只向
-  ``risk_score`` 发信号；评分档位 ≥100 的封禁由 ``middleware._score_response``
-  直接返回 403（不落 ``RiskBan`` 规则台账，分数桶过期自然解除）。
+  ``risk_score`` 发信号；评分档位 ≥100 时由 ``middleware._score_response``
+  调用 ``create_score_ban()`` 写入 ``RiskBan``（score_gate）并拦截，按 1h/6h/1d
+  阶梯到期解除，**不随小时桶清空而解除**。
 * **失败即放行**。缓存故障一律当作"没有封禁"——宁可少拦，不可误伤。
 
 规则类是 ``accounts/risk_rules.py`` 的 ``RiskRule`` 子类，经显式 ``RULES`` 注册表
@@ -89,6 +90,8 @@ BAN_LADDER: dict[str, tuple[timedelta, ...]] = {
 STRIKE_WINDOW = timedelta(days=30)
 #: 同一网段同规则的记录间隔：扫描器一秒一个 404，不去重会把表灌满。
 BAN_DEDUPE_WINDOW = timedelta(hours=6)
+#: 评分档位封禁（中间件专用，不属于 BAN_RULES 规则清单）：30 天内第 N 次落档 → 第 N 档时长。
+SCORE_BAN_LADDER = (timedelta(hours=1), timedelta(hours=6), timedelta(days=1))
 
 #: 被封时仍然放行的前缀（认证入口 / 后台 / 静态资源）。
 #: /legacy/ 不再豁免：只读页同样会被扫描器打出大量 404、也同样是匿名可打的 CPU 入口，
@@ -260,8 +263,8 @@ def create_ban(prefix: str, rule: str, *, scope: str | None = None, evidence: di
     规则元数据全部查 ``BAN_RULES``（阶梯 / 默认 scope / 开关 / 计数名）。
     去重：同网段同规则 6 小时内只记一条。扫描器一秒一个 404，不去重这张表会被灌满。
 
-    2026-12-31 起规则类只发信号、评分档位由中间件直接拦截，均不再调用这里；
-    保留给历史/人工操作与后台兼容。
+    2026-12-31 起规则类只发信号、评分档位由中间件经 ``create_score_ban`` 落台账，
+    不再走这里；保留给历史/人工操作与后台兼容。
     """
     if not enabled() or not prefix:
         return None
@@ -293,6 +296,48 @@ def create_ban(prefix: str, rule: str, *, scope: str | None = None, evidence: di
         return obj
     except Exception:  # pragma: no cover - 台账写失败不能影响请求
         logger.exception("risk ban 写入失败 prefix=%s rule=%s", prefix, rule)
+        return None
+
+
+def create_score_ban(prefix: str, *, score: int):
+    """评分档位 ≥100 时由中间件调用：写入封禁台账并缓存，按阶梯时长等到期解除。
+
+    不走 ``BAN_RULES`` / ``create_ban``（中间件处置不是规则类）；历史 status 仍用 active，
+    到期由缓存 TTL 与派生显示处理。
+    """
+    if not enabled() or not prefix:
+        return None
+    from .models import RiskBan
+    from common.transaction_locks import transaction_key_lock
+
+    try:
+        live = enforce()
+        with transaction_key_lock(f"accounts.risk_score_ban:{prefix}"):
+            now = timezone.now()
+            # 只在同规则「仍在生效期内」时去重；到期后的旧记录不再挡新一次落档（否则阶梯不会升级）。
+            if RiskBan.objects.filter(
+                prefix=prefix, rule=RiskBan.RULE_SCORE_GATE,
+                status=RiskBan.STATUS_ACTIVE, expires_at__gt=now,
+            ).exists():
+                return None
+            strike = _strike(prefix, RiskBan.RULE_SCORE_GATE)
+            duration = SCORE_BAN_LADDER[min(strike - 1, len(SCORE_BAN_LADDER) - 1)]
+            obj = RiskBan.objects.create(
+                prefix=prefix,
+                rule=RiskBan.RULE_SCORE_GATE,
+                status=RiskBan.STATUS_ACTIVE if live else RiskBan.STATUS_CANDIDATE,
+                scope="all",
+                strike=strike,
+                evidence={"score": score},
+                expires_at=now + duration if live else None,
+            )
+        if live:
+            _cache_ban(prefix, obj)
+        if live:
+            note_stat("score_ban")
+        return obj
+    except Exception:  # pragma: no cover - 台账写失败不能影响请求
+        logger.exception("risk score ban 写入失败 prefix=%s", prefix)
         return None
 
 

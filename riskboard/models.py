@@ -57,7 +57,7 @@ class RiskPolicy(_SingletonPolicy):
         "启用评分封禁（≥100 分）",
         default=False,
         help_text=(
-            "分数落 ban 档时由中间件直接返回 403（不写封禁台账；分数桶过期解除）。"
+            "分数落 ban 档时由中间件写入封禁台账（score_gate，阶梯 1h → 6h → 1d）并返回 403。"
             "只作用于匿名请求（已登录用户豁免）。需先启用评分系统。"
         ),
     )

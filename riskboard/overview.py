@@ -111,7 +111,7 @@ def collect(days: int = 7) -> dict:
         {
             "name": "ban",
             "range": f"≥{risk_score.BAND_BAN}",
-            "action": "封禁（中间件直接返回 403）",
+            "action": "封禁（中间件写台账：1h → 6h → 1d）",
             "enabled": score_ban_on,
         },
     ]
@@ -177,7 +177,7 @@ def collect_scores(query: str = "", limit: int = 300) -> dict:
          "action": "PoW 挑战页"},
         {"name": "throttle", "range": f"{risk_score.BAND_THROTTLE}–{risk_score.BAND_BAN - 1}",
          "action": f"限流（每分钟 ≤{risk_score.throttle_rpm()} 次，超出 429）"},
-        {"name": "ban", "range": f"≥{risk_score.BAND_BAN}", "action": "封禁（中间件）"},
+        {"name": "ban", "range": f"≥{risk_score.BAND_BAN}", "action": "封禁（score_gate 台账）"},
     ]
     signals_today = _safe(lambda: risk_score.day_signal_counts(), {}) or {}
     return {

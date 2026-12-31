@@ -116,16 +116,20 @@ class ScoreBanGateTest(TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertIn("legacy-retro.css", response.content.decode())
         self.assertEqual(self.client.get("/version/").status_code, 403)
-        # 评分封禁由中间件直接返回 403，不写入 RiskBan 规则台账
-        self.assertFalse(RiskBan.objects.exists())
+        # 评分封禁由中间件写入 score_gate 台账并拦截
+        self.assertEqual(
+            RiskBan.objects.filter(rule=RiskBan.RULE_SCORE_GATE, prefix=PREFIX).count(), 1
+        )
 
-    def test_ban_gate_blocks_without_creating_riskban(self):
+    def test_ban_gate_creates_score_gate_ban_and_blocks(self):
         resp = self.client.get(
             "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
         )
         self.assertEqual(resp.status_code, 403)
         self.assertEqual(resp.json()["reason"], "risk_banned")
-        self.assertFalse(RiskBan.objects.exists())
+        self.assertTrue(
+            RiskBan.objects.filter(rule=RiskBan.RULE_SCORE_GATE, prefix=PREFIX).exists()
+        )
 
     def test_off_by_default(self):
         set_policy(risk_score_ban_enabled=False)
@@ -281,15 +285,19 @@ class LegacyBandTest(TestCase):
             self.assertEqual(response.status_code, 403)
             self.assert_private(response)
             self.assertIn("访问被临时限制", response.content.decode())
-        self.assertFalse(RiskBan.objects.exists())
+        self.assertEqual(
+            RiskBan.objects.filter(rule=RiskBan.RULE_SCORE_GATE, prefix=PREFIX).count(), 1
+        )
 
-    def test_score_ban_clears_when_score_drops(self):
+    def test_score_ban_persists_after_score_drops_until_lift(self):
         self.score.return_value = 100
         self.assertEqual(self.client.get("/legacy/").status_code, 403)
         self.assertEqual(self.client.get("/legacy-retro/").status_code, 403)
+        # 小时桶清空/分数归零：封禁仍按台账 TTL 持续，等时间到或人工解除
         self.score.return_value = 0
+        self.assertEqual(self.client.get("/legacy-retro/").status_code, 403)
+        self.assertEqual(risk.lift(PREFIX), 1)
         self.assertEqual(self.client.get("/legacy-retro/").status_code, 200)
-        self.assertFalse(RiskBan.objects.exists())
 
     def test_switches(self):
         for score, switch in ((0, None), (40, None), (60, "risk_challenge_enabled"),
