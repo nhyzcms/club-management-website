@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { cachedRequest, clearAppShellDataCache, peekCached } from "../appShellData";
+import { cachedRequest, clearAppShellDataCache, invalidateCachedRequest, peekCached } from "../appShellData";
 
 beforeEach(() => {
   clearAppShellDataCache();
@@ -31,6 +31,16 @@ describe("appShellData", () => {
     expect(await cachedRequest("notif", load, { ttlMs: 60_000, force: true })).toBe(9);
     expect(peekCached<number>("notif", 60_000)).toBe(9);
     expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("编辑使旧请求失效，即使它比编辑后的请求更晚返回", async () => {
+    let resolve!: (text: string) => void;
+    const old = cachedRequest("public:about-overview", () => new Promise<string>((done) => { resolve = done; }));
+    invalidateCachedRequest("public:about-overview");
+    await cachedRequest("public:about-overview", async () => "已编辑");
+    resolve("旧内容");
+    await old;
+    expect(peekCached("public:about-overview")).toBe("已编辑");
   });
 
   it("null 也能缓存（横幅无内容）", async () => {

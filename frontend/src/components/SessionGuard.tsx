@@ -30,7 +30,7 @@ export default function SessionGuard({ children }: { children: ReactNode }) {
 
     function check() {
       if (stopped || document.hidden) return;
-      loadSession().then((session) => {
+      loadSession({ refresh: true }).then((session) => {
         if (!stopped && session.user?.id) startMessagingSocket();
       }).catch((error) => {
         if (error?.status === 401) stop();

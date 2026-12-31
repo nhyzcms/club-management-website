@@ -1,4 +1,5 @@
 import { createRequest } from "./shared";
+import { cachedRequest } from "./appShellData";
 import type { NewsDetail, NewsListItem, NewsTag } from "../types/news";
 import type { FeedResponse } from "../types/feed";
 
@@ -60,7 +61,9 @@ export const newsApi = {
   hot: () => request("/news/hot/") as Promise<NewsListItem[]>,
   tags: () => request("/news/tags/") as Promise<NewsTag[]>,
   // 社团概览：成员=已分配社员编号数（名册行数，与是否注册账号无关），作品=已发布新闻数（匿名可读）
-  overview: () => request("/news/overview/") as Promise<{ members: number; works: number }>,
+  overview: () => cachedRequest(
+    "public:news-overview", () => request<{ members: number; works: number }>("/news/overview/"), { ttlMs: 15_000 },
+  ),
   // 首页「社团动态」聚合：{featured, items}（匿名可读；任务仅登录下发）
   feed: (limit = 6) => request(`/news/feed/?limit=${limit}`) as Promise<FeedResponse>,
 };

@@ -119,19 +119,20 @@ def can_see(user, announcement: Announcement, now=None) -> bool:
 def active_for(user, now=None, limit: int = ACTIVE_LIMIT) -> list[Announcement]:
     """当前用户还没读过的在线公告（按发布时间正序，先发的先弹）。"""
     now = now or timezone.now()
+    live = Announcement.objects.filter(
+        Q(expires_at__isnull=True) | Q(expires_at__gt=now),
+        status=Announcement.STATUS_PUBLISHED,
+        published_at__lte=now,
+    ).order_by("published_at", "pk")
+    if not getattr(user, "is_authenticated", False):
+        return list(live.filter(audience=AUDIENCE_ALL)[:limit])
+
+    unread = live.exclude(reads__user=user)
     rows = [
         row
-        for row in Announcement.objects.filter(status=Announcement.STATUS_PUBLISHED)
-        .order_by("published_at", "pk")
-        if row.is_live(now) and audience_matches(user, row.audience)
+        for row in unread
+        if audience_matches(user, row.audience)
     ]
-    if getattr(user, "is_authenticated", False):
-        read_ids = set(
-            AnnouncementRead.objects
-            .filter(user=user, announcement__in=rows)
-            .values_list("announcement_id", flat=True)
-        )
-        rows = [row for row in rows if row.pk not in read_ids]
     return rows[:limit]
 
 
