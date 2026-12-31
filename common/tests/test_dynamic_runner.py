@@ -32,6 +32,12 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(runner.plan(runner.options(["--suite", "e2e", "--browser", "webkit"])),
                          ["build", "webkit"])
 
+    def test_playwright_filter_applies_only_to_file_name(self):
+        pattern = runner.command("chromium", "home", None)[-1]
+        self.assertRegex("/home/runner/e2e/home.spec.ts", pattern)
+        self.assertNotRegex("/home/runner/e2e/reviews.spec.ts", pattern)
+        self.assertNotRegex(r"C:\home\e2e\mobile.spec.ts", pattern)
+
     def test_reject_unsafe_or_ignored_options(self):
         for args in (["--module", "../accounts"], ["--module", "a;echo"], ["--browser", "firefox"]):
             with self.subTest(args=args), self.assertRaises(SystemExit):

@@ -88,8 +88,10 @@ def command(step, module, output):
     if step == "frontend":
         return ["node", "node_modules/vitest/vitest.mjs", "run", "--reporter=default",
                 "--reporter=json", f"--outputFile.json={output}", *labels]
+    # Playwright 对绝对路径匹配。home 不能命中 CI 的 /home/runner/ 前缀。
+    pattern = rf"{re.escape(module)}[^/\\]*$" if module else None
     return ["node", "node_modules/@playwright/test/cli.js", "test", f"--project={step}",
-            "--reporter=list,json", *([re.escape(module)] if module else [])]
+            "--reporter=list,json", *([pattern] if pattern else [])]
 
 
 def counts(step, output):
