@@ -7,7 +7,7 @@
 - 待审新闻 ×2（审核台「发布审核桌」+「下一条」浏览）；
 - 活动 ×2：公开众议（带投票选项）、公开调研（带问卷）；
 - 教程 ×1（文档型）；任务 ×1；
-- 反馈 ×1（匿名）；举报 ×1（e2e_plain 对种子新闻）；
+- 反馈 ×1（匿名）；
 - 认证 ×1：e2e_plain 待审人工认证（含证明材料图）；
 - 通知 ×1（e2e_info「新意见反馈」）；私信会话 ×1（e2e_plain ↔ e2e_info）；
 - 招生公告 + 自我介绍问卷 Schema；考试板：当天日期的一场考试；
@@ -381,6 +381,6 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(
             f"seed_e2e 完成：账号 {'/'.join(E2E_USERS)}（密码 {password}）"
             f" + 新闻 #{news.pk} + 待审×2 + 活动×2 + 教程 #{tut.pk} + 任务 #{task.pk}"
-            f" + 反馈 #{feedback.pk} + 举报 #{report_case.pk} + 通知 + 私信 #{conversation.pk}"
+            f" + 反馈 #{feedback.pk} + 通知 + 私信 #{conversation.pk}"
             f" + 考试 #{exam.pk} + 招生公告"
         ))
