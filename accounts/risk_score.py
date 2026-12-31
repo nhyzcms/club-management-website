@@ -195,18 +195,23 @@ def note_signal(prefix: str, signal: str, *, points: int | None = None) -> int:
     except Exception:  # pragma: no cover
         signals_seen = [signal]
     score = score_of(prefix)
+    band = band_of(score)
     try:
         cache.add(_hist_key(score), 0, timeout=HIST_TTL)
         cache.incr(_hist_key(score))
     except Exception:  # pragma: no cover
         pass
-    # 历史落库：每个前缀 × 小时桶一条快照（失败不影响计分）。
+    # 历史落库：每个前缀 × 小时桶一条快照 + 逐条加分记录（失败不影响计分）。
     try:
-        from riskboard.score_store import record_score_snapshot
+        from riskboard.score_store import record_score_event, record_score_snapshot
 
         record_score_snapshot(
-            prefix=prefix, bucket_epoch=bucket, score=score, band=band_of(score),
+            prefix=prefix, bucket_epoch=bucket, score=score, band=band,
             categories=score_categories(prefix, bucket=bucket), signals=signals_seen,
+        )
+        record_score_event(
+            prefix=prefix, signal=signal, category=cat, points=pts,
+            score=score, band=band,
         )
     except Exception:  # pragma: no cover
         logger.exception("risk_score 历史快照记录异常 prefix=%s", prefix)

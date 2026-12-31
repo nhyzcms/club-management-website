@@ -248,6 +248,43 @@ class OpsSurfaceTests(TestCase):
         self.assertEqual(ban.status, RiskBan.STATUS_ACTIVE)
         self.assertIsNotNone(ban.expires_at)
 
+    def test_effective_status_is_derived_from_expires_at(self):
+        active = RiskBan.objects.create(
+            prefix=IP + "/32", rule="r1_scan", status=RiskBan.STATUS_ACTIVE,
+            expires_at=timezone.now() + timedelta(minutes=5),
+        )
+        expired = RiskBan.objects.create(
+            prefix=IP2 + "/32", rule="r1_scan", status=RiskBan.STATUS_ACTIVE,
+            expires_at=timezone.now() - timedelta(minutes=1),
+        )
+        self.assertEqual(active.effective_status, RiskBan.STATUS_ACTIVE)
+        self.assertEqual(expired.effective_status, RiskBan.STATUS_EXPIRED)
+        self.assertEqual(expired.get_effective_status_display(), "已到期")
+        # 派生显示不改写历史 status
+        self.assertEqual(expired.status, RiskBan.STATUS_ACTIVE)
+        self.assertEqual(expired.__str__().split()[-1], "active")
+
+    def test_admin_status_filter_uses_derived_expired(self):
+        from django.contrib import admin as dj_admin
+        from django.contrib.auth.models import AnonymousUser
+
+        from .admin import RiskBanStatusFilter
+
+        RiskBan.objects.create(
+            prefix=IP + "/32", rule="r1_scan", status=RiskBan.STATUS_ACTIVE,
+            expires_at=timezone.now() + timedelta(minutes=5),
+        )
+        expired = RiskBan.objects.create(
+            prefix=IP2 + "/32", rule="r1_scan", status=RiskBan.STATUS_ACTIVE,
+            expires_at=timezone.now() - timedelta(minutes=1),
+        )
+        request = RequestFactory().get("/", {"state": "expired"})
+        request.user = AnonymousUser()
+        filt = RiskBanStatusFilter(
+            request, {"state": ["expired"]}, RiskBan, dj_admin.site._registry[RiskBan],
+        )
+        self.assertEqual(list(filt.queryset(request, RiskBan.objects.all())), [expired])
+
 @override_settings(RISK_BAN_ENABLED=True)
 class RuleRegistryTests(TestCase):
     """规则清单（accounts/risk_rules.py 的 BAN_RULES）的契约与扩展性。"""
