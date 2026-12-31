@@ -204,6 +204,24 @@ cd frontend && npx playwright test        # 浏览器 E2E（首次需装 chromiu
   `--issue` 仅记录编号。未选项标记 SKIPPED，前置失败标记 BLOCKED，零用例或运行异常标记 ERROR。
   用例失败标记 FAILED，中断标记 CANCELLED。只有整体 PASSED 返回 0。诊断产物可能含会话信息，请勿直接公开。
 
+### 在 GitHub Actions 手动回归（#728）
+
+工作流首次发布到默认分支 `main` 后，打开 **Actions → Dynamic Tests → Run workflow**，
+选择包含该工作流的待测分支。只运行隔离 SQLite 回归，不接收站点地址或部署凭据。
+这个入口不会改变常规 CI 的触发范围、必需检查或发布流程。
+
+| 输入 | 选择方式 |
+| --- | --- |
+| suite | 默认 `quick`。也可选 `full`、`backend`、`frontend`、`e2e` |
+| module | 仅单套件可填。例如 backend 填 `common.tests.test_dynamic_workflow`，frontend 填 `theme`，e2e 填 `home` |
+| browser | 默认 `auto` 沿用 CLI 规则。backend 和 frontend 保留 auto，包含 E2E 时可指定单内核或 all |
+| issue | 可选正整数（例如 `728`），仅写入报告，不发评论 |
+
+在运行摘要核对提交、套件和各项结果。下载 `dynamic-tests-<运行编号>-<尝试次数>`
+可获得 JSON 与 Markdown（保留 30 天）。只归档汇总，原始日志、Trace、截图和登录态不打包。
+参数或依赖准备失败时检查失败步骤，未执行的选中项会显示 BLOCKED。强制取消或 runner
+失联时可能没有完整报告。手动任务不构建 Rust 原生扩展，相关专项检查仍以常规 backend CI 为准。
+
 ---
 
 ## 发布流程

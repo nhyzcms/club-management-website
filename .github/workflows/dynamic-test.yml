@@ -1,0 +1,97 @@
+name: Dynamic Tests
+run-name: Dynamic Tests · ${{ inputs.suite }} · ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: 测试套件（仅临时 SQLite 环境）
+        type: choice
+        required: true
+        default: quick
+        options: [quick, full, backend, frontend, e2e]
+      module:
+        description: 可选，仅单套件支持 Django 点分标签或前端测试文件名片段
+        type: string
+      browser:
+        description: 浏览器（auto 随套件选择，backend 和 frontend 请保留 auto）
+        type: choice
+        default: auto
+        options: [auto, chromium, firefox, webkit, all]
+      issue:
+        description: 可选，关联 Issue 正整数编号，仅记录到报告
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      TEST_SUITE: ${{ inputs.suite }}
+      TEST_MODULE: ${{ inputs.module }}
+      TEST_BROWSER: ${{ inputs.browser }}
+      TEST_ISSUE: ${{ inputs.issue }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Validate selection
+        id: plan
+        run: python3 -m scripts.dynamic_workflow plan
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        if: inputs.suite != 'frontend'
+        with:
+          python-version: "3.14"
+          enable-cache: false
+
+      - name: Install Python dependencies
+        if: inputs.suite != 'frontend'
+        run: uv sync --frozen
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        if: inputs.suite != 'backend'
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install frontend dependencies
+        if: inputs.suite != 'backend'
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install selected browsers
+        if: steps.plan.outputs.browsers != ''
+        working-directory: frontend
+        env:
+          BROWSERS: ${{ steps.plan.outputs.browsers }}
+        run: |
+          read -ra engines <<< "$BROWSERS"
+          npx --no-install playwright install --with-deps "${engines[@]}"
+
+      - name: Run isolated tests
+        run: |
+          python=python3
+          if [[ "$TEST_SUITE" != frontend ]]; then python=.venv/bin/python; fi
+          "$python" -m scripts.dynamic_workflow run
+
+      - name: Publish job summary
+        if: always()
+        env:
+          RUN_STATUS: ${{ job.status }}
+        run: python3 -m scripts.dynamic_workflow summary
+
+      - name: Upload aggregate reports only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: dynamic-tests-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/dynamic-report/report.json
+            ${{ runner.temp }}/dynamic-report/report.md
+          if-no-files-found: error
+          retention-days: 30
