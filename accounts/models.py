@@ -884,6 +884,20 @@ class RiskBan(models.Model):
     def __str__(self):
         return f"{self.prefix} {self.rule} {self.status}"
 
+    @property
+    def effective_status(self) -> str:
+        """后台展示用派生状态：active 且已过期 → expired（不改写库里的历史 status）。"""
+        if (
+            self.status == self.STATUS_ACTIVE
+            and self.expires_at is not None
+            and self.expires_at <= timezone.now()
+        ):
+            return self.STATUS_EXPIRED
+        return self.status
+
+    def get_effective_status_display(self) -> str:
+        return dict(self.STATUS_CHOICES).get(self.effective_status, self.effective_status)
+
 
 class UserSession(models.Model):
     """登录设备（多端登录，ADR-0028）。
