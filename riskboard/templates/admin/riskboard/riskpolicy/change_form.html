@@ -144,7 +144,7 @@ table.rk-tbl tr:last-child td{border-bottom:0}
           <td>{{ ban.created_at|date:"m-d H:i" }}</td>
           <td>{{ ban.prefix }}</td>
           <td>{{ ban.rule }}</td>
-          <td>{{ ban.status }}</td>
+          <td>{{ ban.get_effective_status_display }}</td>
           <td>{{ ban.expires_at|date:"m-d H:i"|default:"—" }}</td>
         </tr>
         {% endfor %}

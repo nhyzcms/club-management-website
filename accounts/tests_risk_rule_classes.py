@@ -91,3 +91,36 @@ class RuleScoringDisabledTests(TestCase):
             client.get("/.env", REMOTE_ADDR=IP)
         self.assertEqual(risk_score.score_of(risk.ip_prefix(IP)), 0)
         self.assertFalse(RiskBan.objects.exists())
+
+
+@override_settings(RISK_BAN_ENABLED=True)
+class ScoreEventRecordTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        set_policy(risk_score_enabled=True)
+
+    def test_note_signal_records_event_and_dedupes_same_hour(self):
+        from riskboard.models import ScoreEvent
+
+        prefix = risk.ip_prefix(IP)
+        risk_score.note_signal(prefix, "r1_scan")
+        event = ScoreEvent.objects.get(prefix=prefix)
+        self.assertEqual(event.signal, "r1_scan")
+        self.assertEqual(event.category, "probe")
+        self.assertEqual(event.points, 50)
+        self.assertEqual(event.score_after, 50)
+        self.assertEqual(event.band, "observe")
+        # 同小时重复同一信号不重复加分，也不重复写记录
+        risk_score.note_signal(prefix, "r1_scan")
+        self.assertEqual(ScoreEvent.objects.filter(prefix=prefix).count(), 1)
+
+    def test_multiple_signals_record_each_addition(self):
+        from riskboard.models import ScoreEvent
+
+        prefix = risk.ip_prefix(IP)
+        risk_score.note_signal(prefix, "r1_scan")      # probe 50
+        risk_score.note_signal(prefix, "ua_mismatch")  # token 60 → 总分 100
+        events = list(ScoreEvent.objects.filter(prefix=prefix).order_by("id"))
+        self.assertEqual([e.points for e in events], [50, 60])
+        self.assertEqual([e.score_after for e in events], [50, 100])
+        self.assertEqual([e.band for e in events], ["observe", "ban"])
