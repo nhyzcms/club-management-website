@@ -5,7 +5,7 @@ from unittest.mock import patch
 from asgiref.sync import async_to_sync
 from django.contrib import admin
 from django.contrib.auth.models import Permission, User
-from django.test import AsyncRequestFactory, Client, RequestFactory, TestCase
+from django.test import AsyncRequestFactory, Client, RequestFactory, TestCase, TransactionTestCase
 
 from .admin import ActivityAdmin, QuestionnaireAdmin, QuestionnaireResponseAdmin
 from .lifecycle import ARCHIVED, COLLECTING, OPEN
@@ -234,7 +234,8 @@ class ActivityAdminArchiveTest(TestCase):
         self.assertEqual(self.collection.status, COLLECTING)
 
 
-class QuestionnaireResponseAdminExportActionTest(TestCase):
+class QuestionnaireResponseAdminExportActionTest(TransactionTestCase):
+    # StreamingHttpResponse.close 触发 request_finished，不能关闭 TestCase 的外层事务。
     """「问卷结果」列表页导出动作：勾选多条聚合为单个文件。"""
 
     def setUp(self):
