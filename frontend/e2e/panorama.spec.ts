@@ -55,7 +55,7 @@ async function makePanoramaJpeg(page: Page): Promise<Buffer> {
  */
 test.describe("校园全景图", () => {
   test("导入后层级图可访问（200），且取片模板未被百分号转义", async ({ page }) => {
-    // 本用例比其它 UI 用例重：传图 → 服务端同步切片。默认 30s 只是「点几下」的预算。
+    // 等待上传及服务端异步切片。
     test.setTimeout(90_000);
 
     const title = uniqueTitle("E2E 全景");
@@ -84,14 +84,18 @@ test.describe("校园全景图", () => {
       await page.getByPlaceholder("如：操场").fill(title);
       await page.getByRole("button", { name: "导入并切片" }).click();
 
-      await expect(page.getByText(/已导入/)).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByText(/原图已上传|已导入/)).toBeVisible({ timeout: 30_000 });
       await expect(page.locator(".pano-card-head strong")).toHaveText(title, { timeout: 10_000 });
 
       // ── 2. 接口层：层级图必须真能取到 200 ──────────────────────
       const origin = new URL(page.url()).origin;
-      const listed = await (await page.request.get(`${origin}/panorama/panoramas/`)).json();
-      expect(listed.count, `列表：${JSON.stringify(listed).slice(0, 300)}`).toBeGreaterThan(0);
-      const id = listed.results[0].id;
+      let id: number | undefined;
+      await expect.poll(async () => {
+        const listed = await (await page.request.get(`${origin}/panorama/panoramas/`)).json();
+        const item = listed.results.find((row: { title: string }) => row.title === title);
+        id = item?.id;
+        return item?.status;
+      }, { timeout: 30_000 }).toBe("ready");
       const detail = await (await page.request.get(`${origin}/panorama/panoramas/${id}/`)).json();
       expect(detail.status, `切片状态：${detail.status} / ${detail.error}`).toBe("ready");
 

@@ -51,4 +51,27 @@ export LOGIN_CHALLENGE=0
 
 uv run python manage.py migrate --noinput
 uv run python manage.py seed_e2e
-exec uv run python manage.py runserver "127.0.0.1:$port" --noreload
+# E2E 没有部署环境的定时任务。只消费本轮的全景切片队列，随 runserver 一起退出。
+exec uv run python - "$port" <<'PY'
+import sys
+from threading import Thread
+from time import sleep
+
+import django
+from django.core.management import call_command
+from django.db import close_old_connections
+
+django.setup()
+from about.services import process_next_panorama
+
+
+def tile_panoramas():
+    while True:
+        sleep(1)
+        close_old_connections()
+        process_next_panorama()
+
+
+Thread(target=tile_panoramas, daemon=True).start()
+call_command("runserver", "127.0.0.1:" + sys.argv[1], use_reloader=False)
+PY
