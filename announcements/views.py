@@ -12,6 +12,8 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from common.http_cache import revalidate_anonymous_json
+
 from .models import Announcement
 from .serializers import AnnouncementSerializer
 from .services import active_for, can_see, mark_read
@@ -27,7 +29,7 @@ class ActiveAnnouncementsView(APIView):
         data = AnnouncementSerializer(
             rows, many=True, context={"request": request},
         ).data
-        return Response({"count": len(rows), "results": data})
+        return revalidate_anonymous_json(request, Response({"count": len(rows), "results": data}))
 
 
 class AnnouncementDetailView(APIView):

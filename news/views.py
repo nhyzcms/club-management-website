@@ -2,6 +2,7 @@ import hashlib
 import os
 import uuid
 
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.files.storage import default_storage
 from django.db import transaction
@@ -17,7 +18,7 @@ from accounts.utils import device_id_from_request, get_client_ip
 from messaging.services import thread_for
 from reviews.lifecycle import open_review, reopen_on_edit
 from reviews.visibility import public_q, visible_queryset, with_review_status
-from common.http_cache import revalidate_json
+from common.http_cache import revalidate_anonymous_json, revalidate_json
 from common.models import Tag
 from common.uploads import rename_upload, sniff_image_extension
 
@@ -36,11 +37,19 @@ PUBLIC_ACTIONS = frozenset({"list", "retrieve", "featured", "hot", "tags", "over
 # 正文内嵌图片上限（文章配图，比 2MB 头像略宽）
 _CONTENT_IMAGE_MAX_SIZE = 5 * 1024 * 1024
 _CONTENT_IMAGE_TYPES = ("image/jpeg", "image/png", "image/gif", "image/webp")
+NEWS_OVERVIEW_CACHE_KEY = "news:public-overview:v1"
 
 
 def _content_image_path(filename):
     ext = os.path.splitext(filename)[1]
     return f"news_content_images/{uuid.uuid4().hex}{ext}"
+
+
+def _overview_counts():
+    return {
+        "members": MemberIdentity.objects.count(),
+        "works": News.objects.filter(public_q("news"), is_published=True).count(),
+    }
 
 
 class NewsViewSet(viewsets.ModelViewSet):
@@ -276,10 +285,7 @@ class NewsViewSet(viewsets.ModelViewSet):
         成员数取社员名册行数（``MemberIdentity`` = 一人一个编号，ADR-0025），
         不再取活跃账号数：名册导入即计入，与本人是否注册账号、账号是否仍活跃无关。
         """
-        data = {
-            "members": MemberIdentity.objects.count(),
-            "works": News.objects.filter(public_q("news"), is_published=True).count(),
-        }
+        data = cache.get_or_set(NEWS_OVERVIEW_CACHE_KEY, _overview_counts, timeout=15)
         return revalidate_json(request, Response(data))
 
     @action(detail=False, methods=["get"])
@@ -289,8 +295,4 @@ class NewsViewSet(viewsets.ModelViewSet):
             limit = int(request.query_params.get("limit", 6))
         except (TypeError, ValueError):
             limit = 6
-        response = Response(build_feed(request=request, limit=limit))
-        if request.user.is_authenticated:
-            response["Cache-Control"] = "private, no-store"
-            return response
-        return revalidate_json(request, response)
+        return revalidate_anonymous_json(request, Response(build_feed(request=request, limit=limit)))

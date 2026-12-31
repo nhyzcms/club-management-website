@@ -354,9 +354,9 @@ server {
     location /media/ {
         alias "$data_root/media/";
         expires 7d;
-        # 仅新闻正文图由服务端按内容识别格式、逐次分配 UUID，更新时地址随之变化。
-        # 子块继承本块的 alias 与全部安全头；封面可清除，缩略图可重建，仍按 7 天处理。
-        location ~ "^/media/news_content_images/[0-9a-f]{32}\.(jpg|png|gif|webp)$" {
+        # 正文图与原始封面逐次分配 UUID，替换时地址随之变化。
+        # 此子块继承 alias 和媒体安全头；可重建的缩略图及其他媒体保持 7 天。
+        location ~ "^/media/(news_content_images|news_covers|tutorial_covers)/[0-9a-f]{32}\.(jpg|jpeg|png|gif|webp)$" {
             expires 30d;
         }
         # 封面/正文图是公开资源，缓存保持；但不能把 URL 通过 Referer 带给第三方（#439）。

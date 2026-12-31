@@ -4,6 +4,7 @@ from io import BytesIO
 from unittest.mock import patch
 
 from django.contrib.auth.models import AnonymousUser, Group, Permission, User
+from django.core.cache import cache
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
@@ -22,6 +23,7 @@ from reviews.models import Review
 from reviews.test_helpers import approve_news
 from .models import News
 from .feed import build_feed
+from .views import NEWS_OVERVIEW_CACHE_KEY
 
 
 def _info(user):
@@ -138,6 +140,8 @@ class NewsOverviewTest(TestCase):
     """社团概览：成员=已分配社员编号数（名册行数），作品=已发布新闻数；匿名可读。"""
 
     def setUp(self):
+        cache.delete(NEWS_OVERVIEW_CACHE_KEY)
+        self.addCleanup(cache.delete, NEWS_OVERVIEW_CACHE_KEY)
         self.author = _info(User.objects.create_user(username="info", password="x"))
         self.normal = User.objects.create_user(username="normal", password="x")
         News.objects.create(title="published", author=self.author, is_published=True)

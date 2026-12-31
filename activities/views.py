@@ -20,6 +20,7 @@ from rest_framework.response import Response
 
 from accounts.models import is_verified
 from accounts.permissions import IsVerified
+from common.http_cache import revalidate_anonymous_json
 from common.survey_answers import InvalidSurveyAnswers, validate_answers
 from accounts.turnstile import passes_turnstile, turnstile_error_response
 
@@ -132,6 +133,9 @@ class ActivityViewSet(viewsets.ModelViewSet):
     # 默认顺序见 lifecycle.order_activities：进行中 / 待开始在前，已结束沉底，同档按发布时间倒序。
     # 客户端显式传 ?ordering= 时仍可覆盖（DRF OrderingFilter 后置）。
     ordering = ["_phase_rank", "-created_at"]
+
+    def list(self, request, *args, **kwargs):
+        return revalidate_anonymous_json(request, super().list(request, *args, **kwargs))
 
     def get_queryset(self):
         return order_activities(self._scoped_queryset())

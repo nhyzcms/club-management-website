@@ -14,8 +14,11 @@ const me = vi.mocked(api.me);
 const session = { user: { id: 1 }, profile: { real_name: "成员" } };
 
 function ChangeSession() {
-  const { notifyAuthChange } = useLoginModal();
-  return <button onClick={notifyAuthChange}>切换会话</button>;
+  const { notifyAuthChange, loadSession } = useLoginModal();
+  return <>
+    <button onClick={notifyAuthChange}>切换会话</button>
+    <button onClick={() => void loadSession().catch(() => {})}>读取会话</button>
+  </>;
 }
 
 function mount() {
@@ -85,5 +88,21 @@ it("心跳遇到网络错误会重试，401 后停止，切回前台也不重启
   await tick(60000);
   visibility(true);
   visibility(false);
+  expect(me).toHaveBeenCalledTimes(3);
+});
+
+it("匿名提示只短时复用 401，登录后立即检查新会话", async () => {
+  me.mockRejectedValue({ status: 401 });
+  mount();
+  await tick();
+  fireEvent.click(screen.getByText("读取会话"));
+  expect(me).toHaveBeenCalledTimes(1);
+  await tick(5000);
+  fireEvent.click(screen.getByText("读取会话"));
+  await tick();
+  expect(me).toHaveBeenCalledTimes(2);
+  me.mockResolvedValue(session);
+  fireEvent.click(screen.getByText("切换会话"));
+  await tick();
   expect(me).toHaveBeenCalledTimes(3);
 });
