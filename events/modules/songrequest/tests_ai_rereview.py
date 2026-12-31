@@ -161,6 +161,11 @@ class SongAIRereviewCoreTests(SongAIRereviewBase):
 
 
 class SongAIRereviewBatchTests(SongAIRereviewBase):
+    def setUp(self):
+        super().setUp()
+        # 在主线程同步调用批任务，仅隔离后台线程退出时的连接清理。
+        self.enterContext(mock.patch.object(ai.connection, "close"))
+
     def test_start_status_conflict_stop_and_batch(self):
         first = self._submission(status=SongSubmission.STATUS_APPROVED)
         second = self._submission(status=SongSubmission.STATUS_MANUAL_PENDING)
