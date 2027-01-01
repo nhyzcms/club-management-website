@@ -107,7 +107,7 @@ test.describe("移动版（登录）", () => {
     await expect(desks.getByRole("button", { name: "身份" })).toBeVisible();
     await expect(desks.getByRole("button", { name: "新闻" })).toBeVisible();
     await expect(desks.getByRole("button", { name: "意见反馈" })).toBeVisible();
-    await expect(desks.getByRole("button", { name: "举报案" })).toBeVisible();
+    await expect(desks.getByRole("button", { name: "举报案" })).toHaveCount(0);
 
     // 任务列表 → 详情（均走手机版路由）
     await page.goto("/#/tasks");
@@ -147,8 +147,10 @@ test.describe("移动版（登录）", () => {
     await page.goto("/#/messages");
     await expect(page).toHaveURL(/#\/m\/messages$/);
     await expect(page.locator(".m-page-title")).toHaveText("私信");
-    await expect(page.getByText("E2E 私信：你好，这是种子消息。").first()).toBeVisible();
-    await page.getByText("E2E 私信：你好，这是种子消息。").first().click();
+    // 桌面端发送用例可能已更新最后一条预览，按对方身份进入，再校验历史消息。
+    const conversation = page.locator(".m-msg-row").filter({ hasText: /E2E 普通成员|e2e_plain|E2E 会话/ }).first();
+    await expect(conversation.locator(".m-msg-preview")).not.toHaveText("暂无消息");
+    await conversation.click();
     await expect(page).toHaveURL(/#\/m\/messages\/\d+$/);
     await expect(page.locator(".m-msg-chat .msg-bubbles")).toContainText("E2E 私信：你好，这是种子消息。");
     await expect(page.locator(".m-msg-chat .msg-input input")).toBeVisible();

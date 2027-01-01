@@ -1,7 +1,7 @@
 import { test as setup, expect } from "@playwright/test";
 import { E2E_PASSWORD, E2E_USER } from "./utils";
 
-const AUTH_FILE = "e2e/.auth/info.json";
+const AUTH_FILE = process.env.CLUB_E2E_AUTH || "e2e/.auth/info.json";
 
 /** 以信息组账号登录一次并保存会话；chromium 项目的用例复用该登录态。 */
 setup("登录信息组账号并保存会话", async ({ page }) => {

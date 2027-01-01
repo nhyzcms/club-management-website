@@ -105,7 +105,8 @@ export default function PanoramaPage() {
     let disposed = false;
     setSceneError("");
 
-    if (!current.tile_url_template || current.tile_levels.length === 0) {
+    const tileTemplate = current.tile_url_template;
+    if (!tileTemplate || current.tile_levels.length === 0) {
       setSceneError("该全景图尚未切片完成，请稍后重试。");
       setSceneLoading(false);
       return;
@@ -128,14 +129,28 @@ export default function PanoramaPage() {
         try {
           // 默认 WebGL 舞台：瓦片按需上传纹理，不会撞纹理尺寸上限
           viewer = new Marzipano.Viewer(stageEl);
-        } catch {
-          // 无 WebGL 的老设备回落到与旧静态页同款的 CSS 舞台
-          viewer = new Marzipano.Viewer(stageEl, { stageType: "css" });
+        } catch (error) {
+          // 当前捆绑的 Marzipano 只有 WebGL 舞台。取片仍使用后端提供的完整等距柱状图。
+          if (!(error instanceof Error) || error.message !== "Could not get WebGL context") throw error;
+          const image = new Image();
+          image.alt = current.title + "（静态全景图）";
+          image.style.objectFit = "contain";
+          image.onload = () => {
+            if (!disposed) setSceneLoading(false);
+          };
+          image.onerror = () => {
+            if (disposed) return;
+            setSceneError("静态全景图加载失败。");
+            setSceneLoading(false);
+          };
+          stageEl.replaceChildren(image);
+          image.src = tileTemplate.replace("{z}", "0");
+          return;
         }
 
         // EquirectGeometry 每层一整幅图：只需 width（tileSize 是立方体贴图的参数）。
         const levels = current.tile_levels.map((l) => ({ width: l.width }));
-        const source = Marzipano.ImageUrlSource.fromString(current.tile_url_template);
+        const source = Marzipano.ImageUrlSource.fromString(tileTemplate);
         const geometry = new Marzipano.EquirectGeometry(levels);
         const limiter = Marzipano.RectilinearView.limit.traditional(current.width, 100 * DEG);
         const view = new Marzipano.RectilinearView(
@@ -170,6 +185,7 @@ export default function PanoramaPage() {
         // 销毁失败不影响卸载
       }
       viewerRef.current = null;
+      stageEl.replaceChildren();
     };
   }, [current]);
 

@@ -12,9 +12,14 @@ import { defineConfig, devices } from "@playwright/test";
  * seed），所以三个内核各自从干净库开始、互不污染。本地快跑可只跑
  * `--project=chromium`。
  *
- * webServer 调用 scripts/e2e-server.sh：独立数据库（run/e2e.sqlite3，每次重建）→
- * migrate → seed_e2e → Django runserver（127.0.0.1:8010，托管 SPA / API / media）。
+ * webServer 调用 scripts/e2e-server.sh：独立数据库 → migrate → seed_e2e → Django runserver。
+ * 直接运行默认使用 SQLite 和 8010，动态回归由执行器分配端口及独立登录态。
  */
+const port = Number(process.env.CLUB_E2E_PORT || "8010");
+if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid E2E port");
+const baseURL = `http://127.0.0.1:${port}`;
+const storageState = process.env.CLUB_E2E_AUTH || "e2e/.auth/info.json";
+
 export default defineConfig({
   testDir: "./e2e",
   timeout: 30_000,
@@ -24,7 +29,7 @@ export default defineConfig({
   retries: 0,
   reporter: [["list"], ["html", { open: "never" }]],
   use: {
-    baseURL: "http://127.0.0.1:8010",
+    baseURL,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
@@ -34,7 +39,7 @@ export default defineConfig({
     {
       name: "chromium",
       testMatch: /.*\.spec\.ts/,
-      use: { ...devices["Desktop Chrome"], storageState: "e2e/.auth/info.json" },
+      use: { ...devices["Desktop Chrome"], storageState },
       dependencies: ["setup"],
     },
     // Firefox / WebKit（Safari 内核）兼容性回归：2026-12-18 起的 e2e 兼容修复
@@ -45,20 +50,20 @@ export default defineConfig({
       name: "firefox",
       timeout: 60_000,
       testMatch: /.*\.spec\.ts/,
-      use: { ...devices["Desktop Firefox"], storageState: "e2e/.auth/info.json" },
+      use: { ...devices["Desktop Firefox"], storageState },
       dependencies: ["setup"],
     },
     {
       name: "webkit",
       timeout: 60_000,
       testMatch: /.*\.spec\.ts/,
-      use: { ...devices["Desktop Safari"], storageState: "e2e/.auth/info.json" },
+      use: { ...devices["Desktop Safari"], storageState },
       dependencies: ["setup"],
     },
   ],
   webServer: {
     command: "bash ../scripts/e2e-server.sh",
-    url: "http://127.0.0.1:8010/",
+    url: baseURL + "/",
     reuseExistingServer: false,
     timeout: 120_000,
     stdout: "pipe",

@@ -66,6 +66,25 @@ class DynamicWorkflowTests(unittest.TestCase):
         self.assertEqual(self.report()["database"], "both")
         self.assertEqual(self.output.read_text(), "browsers=\n")
 
+    def test_dual_e2e_installs_each_engine_once(self):
+        os.environ.update(TEST_DATABASE="both", TEST_SUITE="e2e", TEST_BROWSER="all")
+        workflow.main(["plan"])
+        self.assertEqual(self.output.read_text(), "browsers=chromium firefox webkit\n")
+        self.assertEqual(workflow.runner.plan(workflow.selection()), [
+            "build", "chromium", "chromium-postgres", "firefox", "firefox-postgres",
+            "webkit", "webkit-postgres",
+        ])
+
+    def test_postgres_quick_uses_home_filter(self):
+        os.environ["TEST_DATABASE"] = "postgres"
+        workflow.main(["plan"])
+        with patch.object(workflow.runner, "execute", return_value={"status": "PASSED"}) as execute:
+            self.assertEqual(workflow.main(["run"]), 0)
+        self.assertEqual([call.args[:2] for call in execute.call_args_list], [
+            ("backend-postgres", "common.tests.test_version"), ("frontend", "theme"),
+            ("build", None), ("chromium-postgres", "home.spec"),
+        ])
+
     def test_e2e_filter_and_browser(self):
         os.environ.update(TEST_SUITE="e2e", TEST_MODULE="home", TEST_BROWSER="webkit")
         workflow.main(["plan"])
