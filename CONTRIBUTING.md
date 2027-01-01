@@ -209,6 +209,19 @@ cd frontend && npx playwright test        # 浏览器 E2E（首次需装 chromiu
   `--issue` 仅记录编号。未选项标记 SKIPPED，前置失败标记 BLOCKED，零用例或运行异常标记 ERROR。
   用例失败标记 FAILED，中断标记 CANCELLED。只有整体 PASSED 返回 0。诊断产物可能含会话信息，请勿直接公开。
 
+### 测试站部署后只读验收（#730）
+
+Test Env 仅从 `develop` 运行。自动部署开关不变，手动运行请在分支菜单选择 `develop`。
+构建推送只表示镜像已登记。部署命令成功后，独立只读任务对固定测试站做 HTTP 与 Chromium 验收。
+报告记录本次构建的镜像摘要，用站点返回的 test 环境、完整提交、版本和构建时间核对实际运行版本。
+站点不直接报告容器摘要。浏览器不会提交表单或保存登录态。
+
+配置前先把 GitHub Environment `test-smoke` 的部署分支限制为 `develop`，
+再把测试站 Basic 凭据设为该环境的 `TEST_BASIC_AUTH_USER` 和 `TEST_BASIC_AUTH_PASSWORD`。
+不要改用仓库级密钥，不要在 Issue 或日志中粘贴凭据。未配置时报告 BLOCKED。
+验收异常只告警，不回滚、不阻断部署。查看任务摘要及保留 14 天的 `test-acceptance-*` 报告。
+需要停用时移除独立验收任务，原部署探活不变。
+
 ### 在 GitHub Actions 手动回归（#728）
 
 工作流首次发布到默认分支 `main` 后，打开 **Actions → Dynamic Tests → Run workflow**，
