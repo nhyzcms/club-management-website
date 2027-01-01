@@ -36,7 +36,13 @@ env:
 jobs:
   sync-build-deploy:
     name: sync-build-deploy
-    if: github.event_name == 'workflow_dispatch' || vars.TEST_ENV_ENABLED == 'true'
+    if: github.ref == 'refs/heads/develop' && (github.event_name == 'workflow_dispatch' || vars.TEST_ENV_ENABLED == 'true')
+    outputs:
+      revision: ${{ steps.merge.outputs.full_sha }}
+      version: ${{ steps.metadata.outputs.version }}
+      built_at: ${{ steps.metadata.outputs.built_at }}
+      digest: ${{ steps.image.outputs.digest }}
+      apply: ${{ steps.apply.outcome }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -89,9 +95,11 @@ jobs:
 
       # 版本号 / 更新说明进镜像：test 环境也要能回答「现在是哪个提交」。
       - name: Generate build info
+        id: metadata
         run: |
           set -euo pipefail
           bash scripts/gen-build-info.sh build_info.json
+          jq -er '"version=\(.version)\nbuilt_at=\(.built_at)"' build_info.json >> "$GITHUB_OUTPUT"
           python3 -c "import json;print(json.dumps(json.load(open('build_info.json')),ensure_ascii=False))"
           python3 scripts/gen_changelog.py --output changelog.json || true
 
@@ -106,6 +114,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push test image
+        id: image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -146,6 +155,7 @@ jobs:
                 "$TEST_SSH_USER@$TEST_SSH_HOST" sync
 
       - name: Deploy
+        id: apply
         env:
           TEST_SSH_HOST: ${{ secrets.TEST_SSH_HOST }}
           TEST_SSH_PORT: ${{ secrets.TEST_SSH_PORT }}
@@ -161,9 +171,64 @@ jobs:
         run: |
           {
             echo "## Test Env"
+            echo "- 构建推送（stage） ${{ steps.image.outcome }}"
+            echo "- 实际部署（apply） ${{ steps.apply.outcome }}"
             echo
             echo "- **状态**: \`${{ job.status }}\`"
             echo "- **提交**: \`${{ steps.merge.outputs.sha }}\`"
             echo "- **镜像**: \`${IMAGE}:test-${{ steps.merge.outputs.sha }}\`"
             echo "- **入口**: https://8.153.145.175:52603/ （宿主 nginx TLS + HTTP Basic）"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  observe-test:
+    name: Read-only test acceptance
+    needs: sync-build-deploy
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/develop' &&
+      needs.sync-build-deploy.outputs.apply == 'success'
+    permissions:
+      contents: read
+    environment: test-smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Prepare Chromium
+        id: browser
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          npx --no-install playwright install --with-deps chromium
+      - name: Observe applied revision
+        id: observe
+        if: ${{ !cancelled() }}
+        env:
+          EXPECTED_REVISION: ${{ needs.sync-build-deploy.outputs.revision }}
+          EXPECTED_VERSION: ${{ needs.sync-build-deploy.outputs.version }}
+          EXPECTED_BUILD_TIME: ${{ needs.sync-build-deploy.outputs.built_at }}
+          EXPECTED_DIGEST: ${{ needs.sync-build-deploy.outputs.digest }}
+          APPLY_OUTCOME: ${{ needs.sync-build-deploy.outputs.apply }}
+          BROWSER_SETUP: ${{ steps.browser.outcome }}
+          TEST_BASIC_AUTH_USER: ${{ secrets.TEST_BASIC_AUTH_USER }}
+          TEST_BASIC_AUTH_PASSWORD: ${{ secrets.TEST_BASIC_AUTH_PASSWORD }}
+        run: python3 -m scripts.test_env_acceptance
+      - name: Archive sanitized reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: test-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/test-acceptance/report.json
+            ${{ runner.temp }}/test-acceptance/report.md
+          if-no-files-found: error
+          retention-days: 14
+      - if: failure()
+        run: echo "::warning::测试环境验收或报告归档异常，请查看任务摘要。"
