@@ -366,6 +366,30 @@ def is_verified(user):
     ).exists()
 
 
+def is_real_name_verified(user):
+    """账号是否已通过实名认证：``manual`` 通道 approved 且未过期。
+
+    只认 ``Verification.CHANNEL_MANUAL``（后台委任 / 邮箱 / 认证码都不算），
+    用于「需实名认证」受众与需要实名核验的场景；与 ``is_verified`` 共用
+    prefetch 缓存，语义与 SQL 路径逐字等价。
+    """
+    if user is None or not getattr(user, "is_authenticated", False):
+        return False
+    rows = _prefetched_channels(user)
+    if rows is not None:
+        now = timezone.now()
+        return any(
+            row.channel == Verification.CHANNEL_MANUAL
+            and row.status == Verification.STATUS_APPROVED
+            and (row.expires_at is None or row.expires_at > now)
+            for row in rows
+        )
+    return user.verifications.filter(
+        channel=Verification.CHANNEL_MANUAL,
+        status=Verification.STATUS_APPROVED,
+    ).filter(_unexpired_filter()).exists()
+
+
 def admin_identity_valid(user):
     """管理员身份是否有效（ADR-0041）：看委任通道是否未过期。
 

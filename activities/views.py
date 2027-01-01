@@ -44,6 +44,7 @@ from .lifecycle import (
     can_submit,
     audience_visible_q,
     has_member_identity,
+    is_real_name_verified_member,
     is_verified_member,
     accepting_submissions,
     collection_close_target,
@@ -328,6 +329,11 @@ class ActivityViewSet(viewsets.ModelViewSet):
         if activity.audience != "public":
             if user is None:
                 return Response({"detail": "仅成员可投票，请先登录"}, status=status.HTTP_401_UNAUTHORIZED)
+            if activity.audience == "real_name" and not is_real_name_verified_member(user):
+                return Response(
+                    {"detail": "该活动仅完成实名认证的成员可投票，请先完成实名认证。"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             if not is_verified(user):
                 return Response({"detail": "请先完成账号认证后再投票。"}, status=status.HTTP_403_FORBIDDEN)
             if activity.audience == "member_only" and not has_member_identity(user):
@@ -373,6 +379,11 @@ class ActivityViewSet(viewsets.ModelViewSet):
                 return Response({"detail": "当前不可作答"}, status=status.HTTP_400_BAD_REQUEST)
             if not request.user.is_authenticated:
                 return Response({"detail": "仅成员可作答，请先登录"}, status=status.HTTP_401_UNAUTHORIZED)
+            if activity.audience == "real_name" and not is_real_name_verified_member(request.user):
+                return Response(
+                    {"detail": "该活动仅完成实名认证的成员可参与，请先完成实名认证。"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             if activity.audience == "member_only" and not has_member_identity(request.user):
                 return Response(
                     {"detail": "该活动仅社员可参与，你的账号尚未绑定社员身份。"},
@@ -509,6 +520,11 @@ class ActivityViewSet(viewsets.ModelViewSet):
             # collecting（快照滞后），照 status 判会给出错误文案「当前不可投稿」。
             if not accepting_submissions(activity):
                 return Response({"detail": "征集已结束收件"}, status=status.HTTP_400_BAD_REQUEST)
+            if activity.audience == "real_name" and not is_real_name_verified_member(request.user):
+                return Response(
+                    {"detail": "该活动仅完成实名认证的成员可投稿，请先完成实名认证。"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             if activity.audience == "member_only" and not has_member_identity(request.user):
                 return Response(
                     {"detail": "该活动仅社员可参与，你的账号尚未绑定社员身份。"},

@@ -35,10 +35,12 @@ export default function SurveyPanel({
   const surveyApproved = !a.review_status || a.review_status === "approved";
   const alreadySubmitted = a.my_response != null;
   const needMember = a.audience === "member_only" && !a.viewer_is_member;
+  const needRealName = a.audience === "real_name" && !!user && a.viewer_is_real_name_verified === false;
   const canFillSurvey =
     a.status === "open" &&
     surveyApproved &&
     !alreadySubmitted &&
+    !needRealName &&
     (a.audience === "public" || (!!user && !needMember));
 
   return (
@@ -91,6 +93,9 @@ export default function SurveyPanel({
             ? "本调研仅社员可参与；你的账号尚未绑定社员名册，如需参与请联系社长或管理员。"
             : "本调研仅社员可参与，请先登录。"}
         </p>
+      )}
+      {a.status === "open" && surveyApproved && !alreadySubmitted && needRealName && (
+        <p className="muted">本调研需要完成实名认证后才能参与；请先到「账号认证」提交实名认证材料。</p>
       )}
       {a.status === "open" && surveyApproved && alreadySubmitted && (
         <p className="muted">你已经提交过了。</p>

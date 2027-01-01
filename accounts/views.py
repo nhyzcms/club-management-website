@@ -398,8 +398,10 @@ def verification_status_view(request):
     （见契约测试）。``is_verified`` 已含有效期判定（ADR-0041），键集契约保持不变。
 
     单一认证路径：账号已认证（任一通道 approved 且未过期）后，其余通道一律返回派生状态
-    ``not_required``（「无需再次认证」），前端据此收掉表单。该状态**不落库**——认证过期后
-    ``is_verified`` 回落为 False，通道自动恢复真实状态、可重新申请，无需数据迁移或补偿任务。
+    ``not_required``（「无需再次认证」），前端据此收掉表单；唯一例外是 **实名认证
+    （manual）**——通过邮箱 / 认证码 / 委任认证后仍可继续提交实名材料，状态按真实值返回，
+    方便需要实名核验的场景。该状态**不落库**——认证过期后 ``is_verified`` 回落为 False，
+    通道自动恢复真实状态、可重新申请，无需数据迁移或补偿任务。
     """
     user = request.user
     rows = {v.channel: v for v in user.verifications.all()}
@@ -416,8 +418,13 @@ def verification_status_view(request):
         v = rows.get(channel)
         status = v.status if v else "none"
         # 已认证时，除生效中的那条 approved 通道外都收口为「无需再次认证」。
-        # active_channels 非空是保险：万一 is_verified 与本次查询不一致，不要把每张卡都锁死。
-        if verified and active_channels and channel not in active_channels:
+        # 实名认证例外：其他通道认证通过后仍允许继续实名认证。
+        if (
+            verified
+            and active_channels
+            and channel not in active_channels
+            and channel != Verification.CHANNEL_MANUAL
+        ):
             status = Verification.STATUS_NOT_REQUIRED
         channels.append({
             "channel": channel,

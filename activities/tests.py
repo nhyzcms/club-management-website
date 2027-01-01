@@ -27,7 +27,7 @@ from rest_framework.test import APIClient, APIRequestFactory
 
 from accounts.test_helpers import grant_verification
 from accounts.testing import device_cookie_header, set_device_token
-from accounts.models import MemberIdentity
+from accounts.models import MemberIdentity, Verification
 from common.testing import set_policy
 from reviews.test_helpers import approve_activity
 
@@ -1783,6 +1783,49 @@ class SurveyActivityTest(TestCase):
         r = _json(self.client, "patch", f"/activities/activities/{aid}/", self.author,
                   {"audience": "public"})
         self.assertEqual(r.status_code, 400)
+
+    # ---- 受众：需要实名认证 ----
+
+    def test_real_name_audience_requires_manual_verification(self):
+        aid = self._create(self.author, audience="real_name").data["id"]
+        email_only = grant_verification(
+            User.objects.create_user(username="email_only", password="x"),
+            channel=Verification.CHANNEL_EMAIL,
+        )
+        # 邮箱已认证但仍不是实名认证：读不到、作答被 403
+        self.assertEqual(
+            _json(self.client, "get", f"/activities/activities/{aid}/", email_only).status_code,
+            404,
+        )
+        blocked = self._respond(email_only, aid)
+        self.assertEqual(blocked.status_code, 403)
+        self.assertIn("实名认证", blocked.data["detail"])
+        # 实名认证通过（grant_verification 默认 manual）后可正常作答
+        manual = grant_verification(User.objects.create_user(username="manual_ok", password="x"))
+        self.assertEqual(
+            _json(self.client, "get", f"/activities/activities/{aid}/", manual).status_code,
+            200,
+        )
+        self.assertEqual(self._respond(manual, aid).status_code, 201)
+
+    def test_real_name_audience_detail_exposes_viewer_flags(self):
+        resp = self._create(self.author, audience="real_name")
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(resp.data["audience"], "real_name")
+        self.assertTrue(resp.data["viewer_is_verified"])
+        self.assertTrue(resp.data["viewer_is_real_name_verified"])
+
+    def test_real_name_audience_expired_manual_blocked(self):
+        aid = self._create(self.author, audience="real_name").data["id"]
+        expired = User.objects.create_user(username="expired_rn", password="x")
+        Verification.objects.create(
+            user=expired, channel=Verification.CHANNEL_MANUAL,
+            status=Verification.STATUS_APPROVED, verified_at=timezone.now(),
+            expires_at=timezone.now() - timedelta(days=1),
+        )
+        blocked = self._respond(expired, aid)
+        self.assertEqual(blocked.status_code, 403)
+        self.assertIn("实名认证", blocked.data["detail"])
 
     # ---- 受众：仅社员 ----
 

@@ -68,6 +68,24 @@ describe("VerificationPanel（认证方式单一化）", () => {
     expect(screen.queryByPlaceholderText("email@example.com")).toBeNull();
   });
 
+  it("已由邮箱认证：实名认证仍可继续提交表单", async () => {
+    statusMock.mockResolvedValueOnce({
+      is_verified: true,
+      channels: [
+        card("appointment", "not_required"),
+        card("email", "approved", "u@163.com"),
+        card("manual", "none"),
+        card("authcode", "not_required"),
+      ],
+    });
+    render(<VerificationPanel />);
+
+    expect(await screen.findByText(/你的账号已通过「邮箱认证」完成认证/)).toBeInTheDocument();
+    expect(screen.getByText(/实名认证仍可继续提交/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "提交身份证明" })).toBeInTheDocument();
+    expect(screen.getByText("已通过")).toBeInTheDocument(); // email 通道 approved
+  });
+
   it("未认证：不出现「无需再次认证」，各通道表单照常可用", async () => {
     statusMock.mockResolvedValueOnce({
       is_verified: false,

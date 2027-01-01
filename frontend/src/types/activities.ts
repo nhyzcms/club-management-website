@@ -4,7 +4,7 @@ import type { ThreadStatus } from "./messaging";
 // 活动（ADR 0007 / 0011）：众议 / 征集 / 展示 / 调研。独立于申报（反馈）。
 
 export type ActivityType = "deliberation" | "collection" | "exhibition" | "survey";
-export type SurveyAudience = "public" | "members" | "member_only";
+export type SurveyAudience = "public" | "members" | "real_name" | "member_only";
 export type ActivityStatus =
   | "scheduled" // 排期：start_at 之前，待开始
   | "open" // 众议：投票中
@@ -104,6 +104,8 @@ export interface ActivityDetail {
   response_count: number | null; // 作答总数（不作答列表；非调研为 null）
   schema_editable: boolean; // 调研 Schema 可否改（生命周期；非调研为 false）
   viewer_is_member: boolean; // 当前登录账号是否已绑定社员名册（仅社员受众的参与门禁）
+  viewer_is_verified: boolean; // 当前登录账号是否已完成任一认证
+  viewer_is_real_name_verified: boolean; // 当前登录账号是否已通过实名认证（manual 通道）
   created_at: string;
   updated_at: string;
 }
@@ -212,7 +214,8 @@ export const ACTIVITY_TYPE_LABELS: Record<ActivityType, string> = {
 
 export const AUDIENCE_LABELS: Record<SurveyAudience, string> = {
   public: "公开",
-  members: "仅成员",
+  members: "需要认证",
+  real_name: "需要实名认证",
   member_only: "仅社员",
 };
 
