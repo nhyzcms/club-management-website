@@ -11,6 +11,7 @@ import { isMobileDevice } from "../utils/device";
 import { SURVEY_LOCALE } from "../utils/surveyLocale";
 import "../styles/detail.css";
 import "../styles/survey.css";
+import { errMessage } from "../utils/errors";
 
 /** 检索输入 → 生效检索词的防抖间隔（ms）。 */
 const SEARCH_DEBOUNCE_MS = 300;
@@ -63,7 +64,7 @@ export default function SurveyResponsesPage() {
     let alive = true;
     activityApi.get(activityId)
       .then((a) => { if (alive) setActivity(a); })
-      .catch((e: any) => { if (alive) setError(e?.message || "加载失败"); });
+      .catch((e) => { if (alive) setError(errMessage(e, "加载失败")); });
     return () => { alive = false; };
   }, [activityId]);
 
@@ -78,7 +79,7 @@ export default function SurveyResponsesPage() {
         setError("");
         setOpenId(null);
       })
-      .catch((e: any) => { if (alive) setError(e?.message || "加载失败"); })
+      .catch((e) => { if (alive) setError(errMessage(e, "加载失败")); })
       .finally(() => { if (alive) setSearching(false); });
     return () => { alive = false; };
   }, [activityId, query]);

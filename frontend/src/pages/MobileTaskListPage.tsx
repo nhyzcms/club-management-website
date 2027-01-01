@@ -11,6 +11,7 @@ import {
   type TaskListItem,
 } from "../types/tasks";
 import "../styles/mobile-work.css";
+import { errMessage } from "../utils/errors";
 
 /**
  * 手机版任务列表（/#/m/tasks）。
@@ -61,9 +62,9 @@ export default function MobileTaskListPage() {
         setHasMore(!!d.next);
         setError("");
       })
-      .catch((e: any) => {
+      .catch((e) => {
         if (token !== req.current) return;
-        setError(e?.message || "加载失败");
+        setError(errMessage(e, "加载失败"));
         setItems([]);
       })
       .finally(() => {
@@ -83,8 +84,8 @@ export default function MobileTaskListPage() {
         setPage(next);
         setHasMore(!!d.next);
       })
-      .catch((e: any) => {
-        if (token === req.current) setError(e?.message || "加载失败");
+      .catch((e) => {
+        if (token === req.current) setError(errMessage(e, "加载失败"));
       })
       .finally(() => {
         if (token === req.current) setLoading(false);

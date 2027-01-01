@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { redirectToStepUp, stepupHeaders } from "../../api/stepup";
 import { securityApi, type DeviceRow } from "../../api/security";
+import { errMessage, errStatus } from "../../utils/errors";
 
 const fmt = (iso: string): string => {
   const d = new Date(iso);
@@ -41,12 +42,12 @@ export default function DeviceListPanel() {
       await securityApi.revokeDevice(id, stepupHeaders("manage_devices"));
       setNotice("已退出该设备。");
       load();
-    } catch (e: any) {
-      if (e?.status === 403) {
+    } catch (e) {
+      if (errStatus(e) === 403) {
         redirectToStepUp("manage_devices", "/security");
         return;
       }
-      setError(e?.message || "操作失败。");
+      setError(errMessage(e, "操作失败。"));
     }
   };
 

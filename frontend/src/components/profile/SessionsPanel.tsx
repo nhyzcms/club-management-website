@@ -3,6 +3,7 @@ import { api } from "../../api/client";
 import { redirectToStepUp, stepupHeaders } from "../../api/stepup";
 import ConfirmModal from "../ConfirmModal";
 import "../../styles/form.css";
+import { errMessage, errStatus } from "../../utils/errors";
 
 /**
  * 个人中心 → 登录设备（多端登录，ADR-0028）。
@@ -98,8 +99,8 @@ export default function SessionsPanel() {
       }
       setPending(null);
       load();
-    } catch (err: any) {
-      if (err?.status === 403) {
+    } catch (err) {
+      if (errStatus(err) === 403) {
         // 需要安全验证：完成 manage_devices 后回本面板重试。
         setBusy(false);
         setPending(null);

@@ -104,7 +104,7 @@ def _run(job):
     try:
         actor = get_user_model().objects.get(pk=job["actor_id"])
         result = rereview_submission(job["submission_id"], actor=actor, job=job)
-    except Exception:
+    except Exception:  # noqa: BLE001 — 重审作业异常隔离/入队失败转失败态
         logger.exception("单曲重审失败 job_id=%s", job["job_id"])
         result = {}
     if result.get("skipped") or result.get("reason") == "not_found":
@@ -153,7 +153,7 @@ def start(sub, actor):
     try:
         if _pool.submit(job):
             return public(job)
-    except Exception:
+    except Exception:  # noqa: BLE001 — 重审作业异常隔离/入队失败转失败态
         logger.exception("单曲重审入队失败")
     _finish(job, "failed", _FAILURE)
     raise Conflict("重审队列繁忙，请稍后再试")

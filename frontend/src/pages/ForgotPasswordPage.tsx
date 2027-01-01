@@ -6,6 +6,7 @@ import MobilePage from "../components/MobilePage";
 import { isMobileDevice } from "../utils/device";
 import { useLoginModal } from "../components/LoginModalProvider";
 import { useTurnstile } from "../turnstile";
+import { errMessage } from "../utils/errors";
 
 type Mode = "email" | "manual";
 
@@ -50,8 +51,8 @@ export default function ForgotPasswordPage() {
     try {
       await api.passwordReset(email, token);
       setSuccess("如果该邮箱已注册，重置链接已发送，请查看控制台输出。");
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(errMessage(err));
       reset();
     } finally {
       setLoading(false);
@@ -86,8 +87,8 @@ export default function ForgotPasswordPage() {
       const result: any = await api.passwordResetRequest(fd);
       setSuccess(result?.message || "申请已提交，请等待管理员审核。");
       setProof(null);
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(errMessage(err));
       reset();
     } finally {
       setLoading(false);

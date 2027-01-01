@@ -20,6 +20,7 @@ import {
   type PanoramaListItem,
 } from "../types/panorama";
 import "../styles/panorama.css";
+import { errMessage } from "../utils/errors";
 
 /** 状态徒标配色：ready 用既有 badge-success，failed 用本域自备的 badge-danger。 */
 const statusBadge = (status: PanoramaListItem["status"]) => {
@@ -101,7 +102,7 @@ export default function PanoramaManagePage() {
 
   /** 把接口的 `detail` 文案透出来（比通用文案更有用，如「这不是一张可用的球面全景图…」）。 */
   const fail = (err: any, fallback: string) => {
-    const detail = typeof err?.message === "string" ? err.message : "";
+    const detail = typeof errMessage(err) === "string" ? errMessage(err) : "";
     setError(detail && detail !== "请求失败" ? detail : fallback);
   };
 
@@ -147,7 +148,7 @@ export default function PanoramaManagePage() {
       setPublished(true);
       if (fileRef.current) fileRef.current.value = "";
       reload();
-    } catch (err: any) {
+    } catch (err) {
       fail(err, "导入失败，请稍后重试。");
     } finally {
       setUploading(false);
@@ -188,7 +189,7 @@ export default function PanoramaManagePage() {
       setEditingId(0);
       setNotice("已保存。");
       reload();
-    } catch (err: any) {
+    } catch (err) {
       fail(err, "保存失败。");
     } finally {
       setBusyId(0);
@@ -202,7 +203,7 @@ export default function PanoramaManagePage() {
       await panoramaApi.update(item.id, { is_published: !item.is_published });
       setNotice(item.is_published ? `已取消公开「${item.title}」。` : `已公开「${item.title}」。`);
       reload();
-    } catch (err: any) {
+    } catch (err) {
       fail(err, "切换公开状态失败。");
     } finally {
       setBusyId(0);
@@ -217,7 +218,7 @@ export default function PanoramaManagePage() {
       const updated = await panoramaApi.reprocess(item.id);
       setNotice(`「${updated.title}」已提交后台重新切片。`);
       reload();
-    } catch (err: any) {
+    } catch (err) {
       fail(err, "重新切片失败。");
     } finally {
       setBusyId(0);
@@ -233,7 +234,7 @@ export default function PanoramaManagePage() {
       await panoramaApi.remove(item.id);
       setNotice(`已删除「${item.title}」。`);
       reload();
-    } catch (err: any) {
+    } catch (err) {
       fail(err, "删除失败。");
     } finally {
       setBusyId(0);

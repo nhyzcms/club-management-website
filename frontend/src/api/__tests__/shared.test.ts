@@ -234,7 +234,7 @@ describe("createRequest", () => {
     const data = await request("/news/1/");
     expect(data).toEqual({ hello: "world" });
 
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("/news/news/1/");
     expect(init.credentials).toBe("include");
     const headers = init.headers as Record<string, string>;
@@ -252,7 +252,7 @@ describe("createRequest", () => {
     const request = createRequest("/news");
     await request("/news/upload_cover/", { method: "POST", body: new FormData() });
 
-    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect((init.headers as Record<string, string>)["Content-Type"]).toBeUndefined();
   });
 

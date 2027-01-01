@@ -12,6 +12,7 @@ import PasswordPanel from "../components/profile/PasswordPanel";
 import SecurityPanel from "../components/profile/SecurityPanel";
 import { securityApi, type SecurityOverview } from "../api/security";
 import "../styles/security.css";
+import { errMessage } from "../utils/errors";
 
 type RowKey = "password" | "email" | "questions" | "passkey" | "totp" | "recovery";
 
@@ -44,7 +45,7 @@ export default function SecurityCenterPage() {
     securityApi
       .overview()
       .then(setOverview)
-      .catch((e: any) => setError(e?.message || "加载失败"));
+      .catch((e) => setError(errMessage(e, "加载失败")));
   };
 
   useEffect(load, []);

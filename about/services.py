@@ -140,7 +140,7 @@ def _extract_panorama_from_archive(upload, tmpdir: str) -> tuple[str, str]:
             try:
                 with archive.open(info) as handle, Image.open(handle) as img:
                     width, height = img.size
-            except Exception:
+            except Exception:  # noqa: BLE001 — 全景切片/清理失败按失败态处理
                 continue
             key = (1 if is_equirect_ratio(width, height) else 0, width * height)
             if best_key is None or key > best_key:
@@ -257,7 +257,7 @@ def import_panorama(
         panorama.source.save(os.path.basename(name) or "panorama.jpg", File(handle), save=False)
         try:
             panorama.save(force_insert=True)
-        except Exception:
+        except Exception:  # noqa: BLE001 — 全景切片/清理失败按失败态处理
             try:
                 panorama.source.delete(save=False)
             except OSError:
@@ -268,7 +268,7 @@ def import_panorama(
         return panorama
     try:
         process_panorama(panorama)
-    except Exception:
+    except Exception:  # noqa: BLE001 — 全景切片/清理失败按失败态处理
         logger.exception("全景图首次切片失败 panorama_id=%s", panorama.pk)
         panorama.status = Panorama.STATUS_FAILED
         panorama.error = "processing_failed"
@@ -298,7 +298,7 @@ def process_next_panorama() -> bool:
             return False
         try:
             process_panorama(panorama)
-        except Exception:
+        except Exception:  # noqa: BLE001 — 全景切片/清理失败按失败态处理
             logger.exception("全景图后台切片失败 panorama_id=%s", panorama.pk)
             Panorama.objects.filter(pk=panorama.pk, tiling_queued_at=panorama.tiling_queued_at).update(
                 tiling_queued_at=None,
@@ -371,10 +371,10 @@ def _replace_panorama_assets(panorama: Panorama) -> Panorama:
         )
         if not updated:
             raise ValueError("全景图已被更新或删除，请刷新后重试")
-    except Exception:
+    except Exception:  # noqa: BLE001 — 全景切片/清理失败按失败态处理
         try:
             new_assets.delete_assets()
-        except Exception:
+        except Exception:  # noqa: BLE001 — 全景切片/清理失败按失败态处理
             logger.exception("Could not remove incomplete panorama assets (id=%s)", panorama.pk)
         raise
 

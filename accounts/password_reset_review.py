@@ -36,7 +36,7 @@ class PasswordResetRequestSerializer(serializers.ModelSerializer):
     def get_real_name(self, obj):
         try:
             return obj.user.identity_record.real_name or ""
-        except Exception:  # AccountIdentity.DoesNotExist 等（防御：老数据）
+        except Exception:  # noqa: BLE001 — 老数据缺少实名资料时返回空串
             return ""
 
     def get_proof_url(self, obj):

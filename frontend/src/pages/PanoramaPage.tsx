@@ -21,6 +21,7 @@ import {
 } from "../types/panorama";
 import { loadMarzipano, preloadImage } from "../utils/marzipano";
 import "../styles/panorama.css";
+import { errMessage } from "../utils/errors";
 
 const DEG = Math.PI / 180;
 
@@ -170,9 +171,9 @@ export default function PanoramaPage() {
         viewerRef.current = viewer;
         scene.switchTo();
         setSceneLoading(false);
-      } catch (err: any) {
+      } catch (err) {
         if (disposed) return;
-        setSceneError(err?.message || "全景图加载失败。");
+        setSceneError(errMessage(err, "全景图加载失败。"));
         setSceneLoading(false);
       }
     })();

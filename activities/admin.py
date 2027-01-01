@@ -39,7 +39,7 @@ def _responses_csv_download(request, questionnaires):
             # Django would collect all sync chunks into a list before sending under ASGI.
             response.streaming_content = _file_chunks(file)
         return response
-    except Exception:
+    except Exception:  # noqa: BLE001 — 关闭文件句柄后原样上抛
         file.close()
         raise
 

@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { PostcardPortal, PostcardRegistrationSummary } from "../../api/postcard";
 import { postcardApi } from "../../api/postcard";
 import HistorySection from "./HistorySection";
+import { errMessage } from "../../utils/errors";
 
 interface Props {
   portal: PostcardPortal;
@@ -38,8 +39,8 @@ export default function LookupBox({ portal, fingerprint, isMobile, onChanged }: 
     try {
       const data = await postcardApi.lookup(query);
       setResult(data);
-    } catch (err: any) {
-      setError(err?.message || "查询失败，请稍后重试。");
+    } catch (err) {
+      setError(errMessage(err, "查询失败，请稍后重试。"));
     } finally {
       setBusy(false);
     }

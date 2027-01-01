@@ -93,7 +93,7 @@ def challenge_send_view(request):
         stepup.send_email_code(challenge.user)
     except stepup.StepUpError as exc:
         return JsonResponse(exc.payload(message_key="error"), status=400)
-    except Exception:
+    except Exception:  # noqa: BLE001 — 邮件发送失败返回 500
         return JsonResponse({"error": "邮件发送失败，请稍后重试。"}, status=500)
     return JsonResponse({"message": "验证码已发送，请查收邮件。"})
 

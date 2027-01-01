@@ -23,6 +23,7 @@ import "./RichTextEditor.css";
 import { Video } from "./rte/VideoNode";
 import { Iframe } from "./rte/IframeNode";
 import { parseIframeEmbed } from "../utils/iframeEmbed";
+import { errMessage } from "../utils/errors";
 
 interface Props {
   content: string;
@@ -430,8 +431,8 @@ export default function RichTextEditor({
     try {
       const src = await imageUpload(file);
       editor.chain().focus().setImage({ src }).run();
-    } catch (e: any) {
-      setErr(e?.message || "图片上传失败");
+    } catch (e) {
+      setErr(errMessage(e, "图片上传失败"));
     }
   };
 
@@ -474,8 +475,8 @@ export default function RichTextEditor({
       editor.chain().focus().setContent(result.value || "").run();
       onChangeRef.current?.(editor.getHTML());
       onStatsRef.current?.(editor.getText().length);
-    } catch (e: any) {
-      setErr(e?.message || "Word 导入失败，请确认是 .docx 格式");
+    } catch (e) {
+      setErr(errMessage(e, "Word 导入失败，请确认是 .docx 格式"));
     } finally {
       setImporting(false);
     }
@@ -495,8 +496,8 @@ export default function RichTextEditor({
       editor.chain().focus().setContent(html).run();
       onChangeRef.current?.(editor.getHTML());
       onStatsRef.current?.(editor.getText().length);
-    } catch (e: any) {
-      setErr(e?.message || "PDF 导入失败，请确认是 PDF 格式且含文字层");
+    } catch (e) {
+      setErr(errMessage(e, "PDF 导入失败，请确认是 PDF 格式且含文字层"));
     } finally {
       setImporting(false);
     }
@@ -509,8 +510,8 @@ export default function RichTextEditor({
     try {
       const src = await videoUpload(file, setVideoProgress);
       editor.chain().focus().insertVideo({ src }).run();
-    } catch (e: any) {
-      setErr(e?.message || "视频上传失败");
+    } catch (e) {
+      setErr(errMessage(e, "视频上传失败"));
     } finally {
       setVideoProgress(null);
     }

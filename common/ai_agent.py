@@ -21,7 +21,7 @@ import asyncio
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypedDict, cast
 
 from asgiref.sync import async_to_sync
 
@@ -50,10 +50,44 @@ class AgentError(Exception):
         self.retryable = retryable
 
 
+class ToolCallTrace(TypedDict):
+    """模型轨迹里的一次工具调用。"""
+
+    name: Any
+    args: Any
+
+
+class TraceUsage(TypedDict):
+    """模型轨迹里的 token 用量。"""
+
+    input_tokens: int | None
+    output_tokens: int | None
+
+
+class AgentTraceEntry(TypedDict, total=False):
+    """写入 AIReviewTrace 的单步轨迹（工具步 / 模型步共用可选键集合）。"""
+
+    type: str
+    name: str
+    args: dict[str, Any]
+    ok: bool
+    duration_ms: int
+    error: str
+    results: list[dict[str, Any]]
+    title: str
+    final_url: str
+    chars: int
+    excerpt: str
+    step: int
+    tool_calls: list[ToolCallTrace]
+    usage: TraceUsage
+    content: str
+
+
 @dataclass
 class AgentResult:
-    verdict: dict
-    trace: list[dict] = field(default_factory=list)
+    verdict: dict[str, Any]
+    trace: list[AgentTraceEntry] = field(default_factory=list)
     steps: int = 0
     tool_calls: int = 0
     duration_ms: int = 0
@@ -117,7 +151,11 @@ def _friendly_error(exc: Exception) -> AgentError:
 
     if isinstance(exc, AgentError):
         return exc
-    if type(exc).__name__ == "GraphRecursionError":
+    try:
+        from langgraph.errors import GraphRecursionError
+    except ImportError:  # pragma: no cover - langgraph 随 create_agent 安装
+        GraphRecursionError = None
+    if GraphRecursionError is not None and isinstance(exc, GraphRecursionError):
         return AgentError("AI 审核超过最大步数仍未提交判定（模型需调用判定工具）", retryable=False)
     if isinstance(exc, (openai.AuthenticationError, openai.PermissionDeniedError)):
         return AgentError("鉴权失败：API Key 无效或没有该模型的权限", retryable=False)
@@ -138,16 +176,16 @@ def _friendly_error(exc: Exception) -> AgentError:
     return AgentError(f"AI 审核调用失败（{type(exc).__name__}）", retryable=True)
 
 
-def _trace_tool_entry(trace: list, name: str, args: dict, *, ok: bool, duration_ms: int, **extra) -> None:
-    entry = {
+def _trace_tool_entry(trace: list[AgentTraceEntry], name: str, args: dict[str, Any], *, ok: bool, duration_ms: int, **extra: Any) -> None:
+    entry: dict[str, Any] = {
         "type": "tool", "name": name, "args": args,
         "ok": ok, "duration_ms": duration_ms,
     }
     entry.update(extra)
-    trace.append(entry)
+    trace.append(cast(AgentTraceEntry, entry))
 
 
-def make_web_tools(cfg, trace: list, *, max_results: int | None = None, timeout: float | None = None) -> list:
+def make_web_tools(cfg, trace: list[AgentTraceEntry], *, max_results: int | None = None, timeout: float | None = None) -> list:
     """按配置生成联网工具（web_search 仅在搜索服务配置就绪时挂载 + fetch_page）。
 
     工具结果包在「不可信外部内容」提示里回给模型；工具内部错误不抛出，
@@ -248,19 +286,21 @@ def make_web_tools(cfg, trace: list, *, max_results: int | None = None, timeout:
     return tools
 
 
-def _trace_model_steps(messages: list) -> tuple[list[dict], int, int]:
+def _trace_model_steps(messages: list) -> tuple[list[AgentTraceEntry], int, int]:
     """从最终消息列表重建「模型轮次」轨迹（含工具调用与 token 用量）。"""
-    steps: list[dict] = []
+    from langchain_core.messages import AIMessage
+
+    steps: list[AgentTraceEntry] = []
     model_steps = 0
     tool_calls = 0
     for message in messages:
-        if type(message).__name__ != "AIMessage":
+        if not isinstance(message, AIMessage):
             continue
         model_steps += 1
         calls = list(getattr(message, "tool_calls", None) or [])
         tool_calls += len(calls)
         usage = getattr(message, "usage_metadata", None) or {}
-        entry: dict[str, Any] = {
+        entry: AgentTraceEntry = {
             "type": "model",
             "step": model_steps,
             "tool_calls": [
@@ -288,7 +328,7 @@ def run_agent(
     tools: list,
     verdict_schema: type,
     max_steps: int = DEFAULT_MAX_STEPS,
-    trace: list | None = None,
+    trace: list[AgentTraceEntry] | None = None,
     deadline: float | None = None,
 ) -> AgentResult:
     """跑一次审核 agent，返回结构化判定 + 轨迹。失败 raise AgentError。
@@ -316,7 +356,7 @@ def run_agent(
         )
     model = build_chat_model(cfg, http_client=sync_client, http_async_client=async_client)
     prompt = merge_system_prompt(getattr(cfg, "prompt_prefix", ""), system_prompt)
-    shared_trace: list = trace if trace is not None else []
+    shared_trace: list[AgentTraceEntry] = trace if trace is not None else []
     agent = create_agent(
         model,
         tools=list(tools),

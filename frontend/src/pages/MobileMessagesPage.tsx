@@ -10,6 +10,7 @@ import Avatar from "../components/Avatar";
 import MobilePage from "../components/MobilePage";
 import UserSearchSelect, { type SelectUser } from "../components/UserSearchSelect";
 import "../styles/mobile-work.css";
+import { errMessage } from "../utils/errors";
 
 /**
  * 手机版私信列表（/#/m/messages）。
@@ -61,8 +62,8 @@ export default function MobileMessagesPage() {
       setHasMore(!!data.next);
       setPage(nextPage);
       setError("");
-    } catch (e: any) {
-      setError(e?.message || "加载失败");
+    } catch (e) {
+      setError(errMessage(e, "加载失败"));
       if (replace) setItems([]);
     } finally {
       setLoading(false);
@@ -99,8 +100,8 @@ export default function MobileMessagesPage() {
       const conv = await messagingApi.startPrivate(u.id);
       setComposing(false);
       navigate(`/m/messages/${conv.id}`);
-    } catch (e: any) {
-      setStartError(e?.message || "无法发起私信");
+    } catch (e) {
+      setStartError(errMessage(e, "无法发起私信"));
     } finally {
       setStarting(false);
     }

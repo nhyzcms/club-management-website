@@ -4,6 +4,7 @@ import { redirectToStepUp, stepupHeaders } from "../../api/stepup";
 import ConfirmModal from "../ConfirmModal";
 import PasswordInput from "../PasswordInput";
 import "../../styles/form.css";
+import { errMessage, errStatus } from "../../utils/errors";
 
 const CONFIRM_PHRASE = "注销账号";
 
@@ -56,15 +57,15 @@ export default function AccountDeletionPanel() {
       await api.deleteAccount(password, stepupHeaders("delete_account"));
       // 服务端已注销并登出：整页跳回首页，避免 SPA 内存里残留登录态。
       window.location.replace("/");
-    } catch (err: any) {
-      if (err?.status === 403) {
+    } catch (err) {
+      if (errStatus(err) === 403) {
         // 需要安全验证：验证完成后回到本面板重试。
         setBusy(false);
         setConfirming(false);
         redirectToStepUp("delete_account", "/profile?tab=delete");
         return;
       }
-      setError(err?.message || "注销失败，请稍后重试。");
+      setError(errMessage(err, "注销失败，请稍后重试。"));
       setBusy(false);
       setConfirming(false);
     }

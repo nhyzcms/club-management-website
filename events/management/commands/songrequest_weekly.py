@@ -45,14 +45,14 @@ class Command(BaseCommand):
                         snapshot = queue_report.weekly_snapshot(season)
                         if snapshot is not None:
                             summary["snapshot_id"] = snapshot.pk
-                except Exception:
+                except Exception:  # noqa: BLE001 — 单季或单周失败不阻断批量作业
                     logger.exception("点歌补水或自动快照失败，仍继续结算周报：season=%s", season.pk)
                     failures += 1
             sent = []
             for year, week in pending:
                 try:
                     report = queue_report.finalize_week(season, year, week, today=today)
-                except Exception:
+                except Exception:  # noqa: BLE001 — 单季或单周失败不阻断批量作业
                     logger.exception("点歌周报结算失败：season=%s week=%s-%s", season.pk, year, week)
                     failures += 1
                     continue

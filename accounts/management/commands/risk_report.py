@@ -65,7 +65,7 @@ class Command(BaseCommand):
             for key, _label in METRICS:
                 try:
                     values.append(int(cache.get(STAT_KEY.format(day=day, name=key)) or 0))
-                except Exception:
+                except Exception:  # noqa: BLE001 — 缓存统计读取失败按 0 处理
                     values.append(0)
             self.stdout.write(f"{day:<12}" + "".join(f"{v:>10}" for v in values))
 

@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../../api/client";
 import "../../styles/profile.css";
+import { errMessage } from "../../utils/errors";
 
 /**
  * 个人中心 →「我的设备」（2026-11-10）。
@@ -40,7 +41,7 @@ export default function EquipmentPanel() {
     setLoading(true);
     api.memberEquipment()
       .then((d: any) => setItems(Array.isArray(d?.items) ? d.items : []))
-      .catch((e: any) => setError(e.message || "加载失败"))
+      .catch((e) => setError(errMessage(e, "加载失败")))
       .finally(() => setLoading(false));
   };
   useEffect(load, []);
@@ -61,8 +62,8 @@ export default function EquipmentPanel() {
       setName("");
       flash("已添加");
       load();
-    } catch (err: any) {
-      setError(err.message || "添加失败");
+    } catch (err) {
+      setError(errMessage(err, "添加失败"));
     } finally {
       setBusy(false);
     }
@@ -87,8 +88,8 @@ export default function EquipmentPanel() {
       setEditingId(null);
       flash("已保存");
       load();
-    } catch (err: any) {
-      setError(err.message || "保存失败");
+    } catch (err) {
+      setError(errMessage(err, "保存失败"));
     } finally {
       setBusy(false);
     }
@@ -102,8 +103,8 @@ export default function EquipmentPanel() {
       await api.deleteMemberEquipment(item.id);
       flash("已删除");
       load();
-    } catch (err: any) {
-      setError(err.message || "删除失败");
+    } catch (err) {
+      setError(errMessage(err, "删除失败"));
     } finally {
       setBusy(false);
     }
