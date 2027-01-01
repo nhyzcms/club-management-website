@@ -14,7 +14,7 @@ from scripts import dynamic_test as runner, smoke
 class SmokeTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.object(runner.subprocess, "check_output", return_value="abc"))
-        self.version = {"version": "v1", "commit": "a" * 40, "environment": "test"}
+        self.version = {"version": "v1", "commit": "a" * 40, "environment": "test", "built_at": "now"}
         self.responses = {
             "/healthz/": ("application/json", b'{"status":"ok"}'),
             "/version/": ("application/json", json.dumps(self.version).encode()),
@@ -25,11 +25,13 @@ class SmokeTests(unittest.TestCase):
         self.fetch = self.enterContext(patch.object(smoke, "fetch", side_effect=lambda _, path, auth: self.responses[path]))
 
     def http(self, sha="a" * 40):
-        return smoke.check(lambda: smoke.check_http("https://example.invalid", expected=(sha, "v1")))
+        return smoke.check(lambda: smoke.check_http("https://example.invalid", expected=(sha, "v1", "now")))
 
     def test_version_bound(self):
         self.assertEqual(self.http()["status"], "PASSED")
         self.assertEqual(self.http("b" * 40)["status"], "FAILED")
+        self.responses["/version/"] = ("application/json", json.dumps(dict(self.version, built_at="old")).encode())
+        self.assertEqual(self.http()["status"], "FAILED")
 
     def test_missing_asset_or_html_fallback(self):
         for body in (b"", b" <html>SPA</html>"):

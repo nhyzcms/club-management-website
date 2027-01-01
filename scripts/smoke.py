@@ -71,7 +71,8 @@ def check_http(origin, auth=None, expected=None):
     require(version.get("environment") == "test" and isinstance(version.get("version"), str)
             and version["version"].strip(), "站点环境或版本无效")
     if expected:
-        require((version.get("commit"), version["version"]) == expected, "实际提交或版本与部署目标不符")
+        require((version.get("commit"), version["version"], version.get("built_at")) == expected,
+                "实际提交、版本或构建时间与部署目标不符")
     policy = data("/site-policy/")
     require(all(type(policy.get(k)) is bool for k in ("registration_enabled", "comments_enabled")),
             "站点策略无效")
