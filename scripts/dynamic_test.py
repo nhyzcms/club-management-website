@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -33,7 +34,7 @@ def options(argv):
     parser.add_argument("--issue", type=int)
     parser.add_argument("--database", choices=("sqlite", "postgres", "both"), default="sqlite")
     args = parser.parse_args(argv)
-    if args.database != "sqlite" and args.suite in ("frontend", "e2e"):
+    if args.database != "sqlite" and args.suite == "frontend":
         parser.error("该套件不支持 PostgreSQL")
     if args.module is not None and (args.suite not in ("backend", "frontend", "e2e")
                         or not re.fullmatch(r"[A-Za-z0-9_][\w-]*(?:\.\w+)*", args.module)):
@@ -53,11 +54,16 @@ def base_plan(args):
     return steps + ["build"] + (list(BROWSERS) if browser == "all" else [browser])
 
 
+def database_steps(steps, database):
+    for step in steps:
+        if step in ("frontend", "build") or database != "postgres":
+            yield step
+        if step not in ("frontend", "build") and database != "sqlite":
+            yield step + "-postgres"
+
+
 def plan(args):
-    steps = base_plan(args)
-    if args.database == "sqlite":
-        return steps
-    return (["backend"] if args.database == "both" else []) + ["backend-postgres"] + steps[1:]
+    return list(database_steps(base_plan(args), args.database))
 
 
 def environment(directory):
@@ -82,8 +88,10 @@ def command(step, module, output):
     if step == "frontend":
         return ["node", "node_modules/vitest/vitest.mjs", "run", "--reporter=default",
                 "--reporter=json", f"--outputFile.json={output}", *labels]
+    # Playwright 对绝对路径匹配。home 不能命中 CI 的 /home/runner/ 前缀。
+    pattern = rf"{re.escape(module)}[^/\\]*$" if module else None
     return ["node", "node_modules/@playwright/test/cli.js", "test", f"--project={step}",
-            "--reporter=list,json", *([re.escape(module)] if module else [])]
+            "--reporter=list,json", *([pattern] if pattern else [])]
 
 
 def counts(step, output):
@@ -120,22 +128,29 @@ def execute(step, module, directory):
         scratch.mkdir(exist_ok=True)
         tmp = stack.enter_context(tempfile.TemporaryDirectory(dir=scratch))
         env = environment(Path(tmp))
-        disposable_cluster = step == "backend-postgres"
-        if disposable_cluster:
+        use_postgres = step.endswith("-postgres")
+        step = step.removesuffix("-postgres")
+        if use_postgres:
             env.update(stack.enter_context(postgres()))
-            step = "backend"
+            env.pop("DJANGO_DB_FILE")
+        if use_postgres and step == "backend":
             check = [*MANAGE, "makemigrations", "--check", "--dry-run"]
             if subprocess.run(check, cwd=ROOT, env={**env, "DJANGO_DEBUG": "1"}).returncode:
                 return {"status": "ERROR", "reason": "迁移漂移检查失败"}
         output = Path(tmp) / "result"
         if step in BROWSERS:
+            # Playwright 本身共用构建产物，服务端口、登录态与媒体按本次内核运行隔离。
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", 0))
+                env["CLUB_E2E_PORT"] = str(sock.getsockname()[1])
+            env["CLUB_E2E_AUTH"] = (Path(tmp) / "auth.json").as_posix()
             env["PLAYWRIGHT_JSON_OUTPUT_FILE"] = str(output)
         if step == "build":
             env["CLUB_TEST_DIST_ONLY"] = "1"
         cmd = command(step, module, output)
         if step == "backend":
             # 新容器每次都是空库。由外层销毁整个集群，避免异步连接尚在退出时 DROP DATABASE 失败。
-            if disposable_cluster:
+            if use_postgres:
                 cmd.append("--keepdb")
             with output.open("wb") as log:
                 code = subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
@@ -186,7 +201,7 @@ def initial_report(args, run_id):
         sha = "unknown"
     selected = plan(args)
     items = {}
-    for step in (STEPS if args.database == "sqlite" else ("backend", "backend-postgres", *STEPS[1:])):
+    for step in database_steps(STEPS, "sqlite" if args.database == "sqlite" else "both"):
         items[step] = dict(name=step, status="BLOCKED", reason="未完成") if step in selected else dict(
             name=step, status="SKIPPED", reason="未选择")
     return dict(schema_version=1, run_id=run_id, commit=sha, environment=f"isolated-{args.database}",
@@ -200,14 +215,15 @@ def run(args, directory, report):
     save(directory, report)
     for step in plan(args):
         item = items[step]
-        if step in BROWSERS and items["build"]["status"] != "PASSED":
+        base = step.removesuffix("-postgres")
+        if base in BROWSERS and items["build"]["status"] != "PASSED":
             item["reason"] = "前端构建未通过"
             continue
         then = time.monotonic()
         try:
             module = args.module
             if args.suite == "quick":
-                module = QUICK.get(step.removesuffix("-postgres"), "home.spec" if step in BROWSERS else None)
+                module = QUICK.get(base, "home.spec" if base in BROWSERS else None)
             result = execute(step, module, directory / step)
         except (OSError, subprocess.SubprocessError) as exc:
             result = dict(status="ERROR", reason=f"执行失败 ({type(exc).__name__})")

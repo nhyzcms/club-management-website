@@ -32,6 +32,12 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(runner.plan(runner.options(["--suite", "e2e", "--browser", "webkit"])),
                          ["build", "webkit"])
 
+    def test_playwright_filter_applies_only_to_file_name(self):
+        pattern = runner.command("chromium", "home", None)[-1]
+        self.assertRegex("/home/runner/e2e/home.spec.ts", pattern)
+        self.assertNotRegex("/home/runner/e2e/reviews.spec.ts", pattern)
+        self.assertNotRegex(r"C:\home\e2e\mobile.spec.ts", pattern)
+
     def test_reject_unsafe_or_ignored_options(self):
         for args in (["--module", "../accounts"], ["--module", "a;echo"], ["--browser", "firefox"]):
             with self.subTest(args=args), self.assertRaises(SystemExit):
@@ -63,6 +69,29 @@ class RunnerTests(unittest.TestCase):
     def test_postgres_only_does_not_start_sqlite(self):
         args = runner.options(["--suite", "backend", "--database", "postgres"])
         self.assertEqual(runner.plan(args), ["backend-postgres"])
+
+    def test_browser_error_does_not_skip_later_engines(self):
+        outcomes = [{"status": "PASSED"}, OSError("startup"), {"status": "PASSED"}, {"status": "PASSED"}]
+        with patch.object(runner, "execute", side_effect=outcomes) as execute:
+            code, statuses = self.run_suite("--suite", "e2e", "--database", "postgres", "--browser", "all")
+        self.assertEqual(code, 1)
+        self.assertEqual(execute.call_count, 4)
+        self.assertEqual(statuses["chromium-postgres"], "ERROR")
+        self.assertEqual(statuses["firefox-postgres"], "PASSED")
+        self.assertEqual(statuses["webkit-postgres"], "PASSED")
+        self.assertEqual(statuses["chromium"], "SKIPPED")
+
+    def test_browser_login_state_is_private_and_removed_on_failure(self):
+        with patch.object(runner.subprocess, "run", side_effect=OSError) as proc:
+            for attempt in ("one", "retry"):
+                with self.assertRaises(OSError):
+                    runner.execute("webkit", None, self.root / attempt)
+        first, retry = [call.kwargs["env"] for call in proc.call_args_list]
+        self.assertNotEqual(first["CLUB_E2E_AUTH"], retry["CLUB_E2E_AUTH"])
+        for env in (first, retry):
+            self.assertFalse(Path(env["CLUB_E2E_AUTH"]).parent.exists())
+            self.assertEqual(Path(env["CLUB_E2E_AUTH"]).parent, Path(env["CLUB_DATA_DIR"]))
+            self.assertTrue(1024 <= int(env["CLUB_E2E_PORT"]) <= 65535)
 
     def test_browser_excludes_setup(self):
         output = self.root / "result"

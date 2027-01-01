@@ -23,7 +23,7 @@ def postgres():
     name = "club_test_" + secrets.token_hex(8)
     password = secrets.token_hex(24)
     container = docker(
-        "create", "--name", name, "--publish", "127.0.0.1::5432",
+        "create", "--name", name, "--label", f"club.disposable={name}", "--publish", "127.0.0.1::5432",
         "--tmpfs", "/var/lib/postgresql/data", "--env", "POSTGRES_PASSWORD",
         "--env", f"POSTGRES_USER={name}", "--env", f"POSTGRES_DB={name}", IMAGE,
         env={**os.environ, "POSTGRES_PASSWORD": password},
