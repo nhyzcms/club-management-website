@@ -170,7 +170,7 @@ class RiskStatsAdmin(admin.ModelAdmin):
 
 @admin.register(ScoreEvent)
 class ScoreEventAdmin(admin.ModelAdmin):
-    """「加分记录」页：每次信号入账逐条记录，可按前缀/信号查询。"""
+    """「评分记录」页：每次信号入账 / 情报加减分逐条记录，可按前缀/信号查询。"""
 
     list_display = ("created_at", "prefix", "signal", "category", "points", "score_after", "band")
     list_filter = ("signal", "category", "band")

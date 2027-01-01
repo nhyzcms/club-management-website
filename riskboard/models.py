@@ -84,9 +84,9 @@ class RiskPolicy(_SingletonPolicy):
         "启用观察期情报查询（ipchaxun）",
         default=False,
         help_text=(
-            "开启后：某 IP 前缀进入观察档（30–59 分）时，异步向 ipchaxun.com.cn 查询一次 "
-            "IP 情报（归属地/ASN/代理分/威胁情报），缓存 24h，在「评分状态」页展示。"
-            "只读观察，不改分档、不拦截。"
+            "观察档（30–59 分）时异步向 ipchaxun.com.cn 查询一次 IP 情报（归属地/ASN/"
+            "代理分/威胁情报/风险因素），缓存 24h，在评分页展示，并据此做一次加减分"
+            "（每前缀每小时桶最多一次，范围 -25～+35）。"
         ),
     )
     ipchaxun_api_key = models.CharField(
@@ -228,18 +228,18 @@ class ScoreSnapshot(models.Model):
 
 
 class ScoreEvent(models.Model):
-    """逐条加分记录：每次 ``note_signal`` 实际入账时写一条（同小时内重复信号不写）。
+    """逐条评分记录：每次 ``note_signal`` 实际入账或观察期情报加减分时写一条。
 
-    用于封禁台账详情/后台排查「这个 IP 为什么分数涨上来了」，与小时桶快照互补：
-    快照只留每桶最终结果，这里保留每次加分的时间、信号、类别、加分和加分后总分。
+    用于封禁台账详情/后台排查「这个 IP 为什么分数涨上来了 / 降下去了」，与小时桶快照互补：
+    快照只留每桶最终结果，这里保留每次变动的时间、信号、类别、分值变化和变动后总分。
     """
 
     prefix = models.CharField("IP 前缀", max_length=80, db_index=True)
     signal = models.CharField("信号", max_length=48)
     category = models.CharField("类别", max_length=24)
-    points = models.PositiveSmallIntegerField("加分")
-    score_after = models.PositiveSmallIntegerField("加分后分数", default=0)
-    band = models.CharField("加分后档位", max_length=16, default="allow")
+    points = models.IntegerField("分值")
+    score_after = models.PositiveSmallIntegerField("变动后分数", default=0)
+    band = models.CharField("变动后档位", max_length=16, default="allow")
     created_at = models.DateTimeField("时间", auto_now_add=True, db_index=True)
 
     class Meta:
@@ -248,8 +248,8 @@ class ScoreEvent(models.Model):
             models.Index(fields=["prefix", "-created_at"], name="riskboard_se_prefix_time_idx"),
             models.Index(fields=["signal", "-created_at"], name="riskboard_se_signal_time_idx"),
         ]
-        verbose_name = "加分记录"
-        verbose_name_plural = "加分记录"
+        verbose_name = "评分记录"
+        verbose_name_plural = "评分记录"
 
     def __str__(self):
-        return f"{self.prefix} +{self.points} {self.signal} -> {self.score_after}"
+        return f"{self.prefix} {self.points:+d} {self.signal} -> {self.score_after}"

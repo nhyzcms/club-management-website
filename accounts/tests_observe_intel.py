@@ -173,6 +173,138 @@ class ObserveBandHookTest(ObserveIntelBase):
             sched.assert_not_called()
 
 
+class ObserveIntelScoringTest(ObserveIntelBase):
+    """观察档情报加减分：只在观察档套用一次，可正可负，落评分记录。"""
+
+    def _seed_observe(self, prefix="203.0.113.5/32"):
+        set_policy(observe_intel_enabled=False)
+        risk_score.note_signal(prefix, "r2_404_flood")  # probe 40 → observe
+        set_policy(observe_intel_enabled=True)
+        self.assertEqual(risk_score.score_of(prefix), 40)
+
+    def test_adjustment_positive_high_threat_capped(self):
+        adj, reasons = observe_intel.score_adjustment({
+            "threat": {"listed": True, "score": 90, "level": "high"},
+            "type": "datacenter", "is_hosting": True, "proxy_score": 80,
+            "risk_factors": ["hosting"],
+        })
+        self.assertEqual(adj, observe_intel.ADJUST_MAX)
+        self.assertIn("threat_listed:+20", reasons)
+
+    def test_adjustment_hosting_and_proxy_score(self):
+        adj, reasons = observe_intel.score_adjustment({
+            "threat": {"listed": False, "score": 0, "level": "low"},
+            "type": "datacenter", "is_hosting": True, "proxy_score": 50,
+            "risk_factors": ["hosting", "proxy_score"],
+        })
+        self.assertEqual(adj, 20)  # hosting 10 + proxy_score 10
+        self.assertIn("hosting:+10", reasons)
+        self.assertIn("proxy_score>=50:+10", reasons)
+
+    def test_adjustment_clean_residential_negative(self):
+        adj, reasons = observe_intel.score_adjustment({
+            "threat": {"listed": False, "score": 0, "level": "low"},
+            "type": "residential", "is_hosting": False, "proxy_score": 5,
+            "risk_factors": [], "risk_factor_details": [],
+        })
+        self.assertEqual(adj, observe_intel.ADJUST_MIN)
+        self.assertIn("clean_threat:-5", reasons)
+        self.assertIn("trusted_type:-10", reasons)
+        self.assertIn("clean_network:-10", reasons)
+
+    def test_adjustment_unknown_intel_is_neutral(self):
+        self.assertEqual(observe_intel.score_adjustment({}), (0, []))
+        self.assertEqual(observe_intel.score_adjustment({"ip": "203.0.113.5"}), (0, []))
+
+    def test_apply_positive_only_in_observe_once(self):
+        from riskboard.models import ScoreEvent, ScoreSnapshot
+
+        prefix = "203.0.113.5/32"
+        self._seed_observe(prefix)
+        intel = {
+            "ip": "203.0.113.5",
+            "threat": {"listed": False, "score": 0, "level": "low"},
+            "type": "datacenter", "is_hosting": True, "proxy_score": 50,
+            "risk_factors": ["hosting", "proxy_score"],
+        }
+        self.assertEqual(observe_intel.apply_observe_intel(prefix, intel), 20)
+        self.assertEqual(risk_score.score_of(prefix), 60)
+        self.assertEqual(risk_score.band_of(60), "challenge")
+        snap = ScoreSnapshot.objects.get(prefix=prefix)
+        self.assertEqual(snap.score, 60)
+        self.assertIn({"cat": "intel", "max": 20, "sum": 20, "points": 20.0}, snap.categories)
+        event = ScoreEvent.objects.get(prefix=prefix, signal="intel_adjust")
+        self.assertEqual(event.points, 20)
+        self.assertEqual(event.score_after, 60)
+        # 已套用过一次 → 不再叠加
+        self.assertEqual(observe_intel.apply_observe_intel(prefix, intel), 0)
+        self.assertEqual(risk_score.score_of(prefix), 60)
+
+    def test_apply_negative_drops_below_observe(self):
+        from riskboard.models import ScoreEvent
+
+        prefix = "203.0.113.5/32"
+        self._seed_observe(prefix)
+        intel = {
+            "ip": "203.0.113.5",
+            "threat": {"listed": False, "score": 0, "level": "low"},
+            "type": "residential", "is_hosting": False, "proxy_score": 5,
+            "risk_factors": [], "risk_factor_details": [],
+        }
+        self.assertEqual(observe_intel.apply_observe_intel(prefix, intel), -25)
+        self.assertEqual(risk_score.score_of(prefix), 15)
+        self.assertEqual(risk_score.band_of(15), "allow")
+        event = ScoreEvent.objects.get(prefix=prefix, signal="intel_adjust")
+        self.assertEqual(event.points, -25)
+        self.assertEqual(event.score_after, 15)
+
+    def test_apply_once_per_bucket_even_while_still_observe(self):
+        prefix = "198.51.100.7/32"
+        self._seed_observe(prefix)
+        intel = {"threat": {"listed": False, "score": 20, "level": "low"}}
+        self.assertEqual(observe_intel.apply_observe_intel(prefix, intel), 5)
+        self.assertEqual(risk_score.score_of(prefix), 45)
+        self.assertEqual(observe_intel.apply_observe_intel(prefix, intel), 0)
+        self.assertEqual(risk_score.score_of(prefix), 45)
+
+    def test_apply_noop_when_intel_disabled_or_not_observe(self):
+        prefix = "203.0.113.5/32"
+        self._seed_observe(prefix)
+        intel = {"type": "residential", "is_hosting": False, "proxy_score": 5,
+                 "threat": {"listed": False, "score": 0, "level": "low"}, "risk_factors": []}
+        set_policy(observe_intel_enabled=False)
+        self.assertEqual(observe_intel.apply_observe_intel(prefix, intel), 0)
+        set_policy(observe_intel_enabled=True)
+        # 低分（allow）不套用
+        allow_prefix = "198.51.100.8/32"
+        risk_score.note_signal(allow_prefix, "new_token_burst")  # 20
+        self.assertEqual(observe_intel.apply_observe_intel(allow_prefix, intel), 0)
+
+    def test_note_signal_applies_cached_intel(self):
+        from accounts import observe_intel as oi
+
+        prefix = "203.0.113.5/32"
+        cache.set(oi.intel_key(prefix), {
+            "ip": "203.0.113.5",
+            "threat": {"listed": False, "score": 0, "level": "low"},
+            "type": "datacenter", "is_hosting": True, "proxy_score": 50,
+            "risk_factors": ["hosting", "proxy_score"],
+        }, 3600)
+        with patch("accounts.observe_intel.schedule", return_value=False) as sched:
+            score = risk_score.note_signal(prefix, "r2_404_flood")
+        self.assertEqual(score, 60)
+        self.assertEqual(risk_score.score_of(prefix), 60)
+        sched.assert_called_once_with(prefix)
+
+    def test_fetch_and_store_applies_adjustment(self):
+        prefix = "203.0.113.5/32"
+        self._seed_observe(prefix)
+        with patch("accounts.observe_intel.urlopen", return_value=FakeResponse(SAMPLE)):
+            intel = observe_intel.fetch_and_store(prefix)
+        self.assertIsNotNone(intel)
+        self.assertEqual(risk_score.score_of(prefix), 60)
+
+
 class HighBandProbabilityTest(ObserveIntelBase):
     def test_default_probability_is_50(self):
         from common.policy import SitePolicy
