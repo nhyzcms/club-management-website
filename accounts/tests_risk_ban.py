@@ -20,7 +20,7 @@ from django.utils import timezone
 
 from common.testing import set_policy
 
-from . import risk
+from . import risk, risk_rules, risk_score
 from .models import DeviceToken, RiskBan
 
 IP = "203.0.113.7"
@@ -54,23 +54,24 @@ class EnforceModeTests(TestCase):
         cache.clear()
         set_policy(risk_ban_r2_enabled=False)
 
+    def _legacy_ban(self, ip=IP, rule="r1_scan"):
+        """人工/历史封禁（规则层不再直接写 RiskBan，封禁台账机制仍保留）。"""
+        ban = risk.create_ban(risk.ip_prefix(ip), rule)
+        self.assertIsNotNone(ban)
+        return ban
+
     def test_default_policy_enforces_immediately(self):
-        """不再有影子期：什么都没开，第一次命中就是 active 且真的拦。"""
+        """历史封禁台账写入即生效：人工/旧记录仍按 active 拦截。"""
+        self._legacy_ban(IP2)
         client = Client()
-        for _ in range(risk.SCAN_THRESHOLD):
-            client.get("/.env", REMOTE_ADDR=IP2)
-        ban = RiskBan.objects.get(prefix=IP2 + "/32")
-        self.assertEqual(ban.status, RiskBan.STATUS_ACTIVE)
         self.assertEqual(client.get("/version/", REMOTE_ADDR=IP2).status_code, 403)
 
     def test_block_after_scan_ban(self):
-        client = Client()
-        for _ in range(risk.SCAN_THRESHOLD):
-            client.get("/.env", REMOTE_ADDR=IP)
-        ban = RiskBan.objects.get(prefix=IP + "/32")
+        ban = self._legacy_ban(IP)
         self.assertEqual(ban.status, RiskBan.STATUS_ACTIVE)
         self.assertIsNotNone(ban.expires_at)
 
+        client = Client()
         blocked = client.get("/version/", REMOTE_ADDR=IP)
         self.assertEqual(blocked.status_code, 403)
         self.assertEqual(blocked.json()["reason"], "risk_banned")
@@ -79,9 +80,8 @@ class EnforceModeTests(TestCase):
         self.assertEqual(client.get("/version/", REMOTE_ADDR=IP2).status_code, 200)
 
     def test_auth_entry_is_never_blocked(self):
+        self._legacy_ban(IP)
         client = Client()
-        for _ in range(risk.SCAN_THRESHOLD):
-            client.get("/.env", REMOTE_ADDR=IP)
         # 认证入口放行，误封的人还能登录自证
         self.assertNotEqual(client.get("/auth/csrf/", REMOTE_ADDR=IP).status_code, 403)
 
@@ -96,51 +96,37 @@ class EnforceModeTests(TestCase):
         self.assertEqual(client.get("/version/", REMOTE_ADDR=IP).status_code, 200)
 
     def test_header_accept_html_gets_page(self):
+        self._legacy_ban(IP)
         client = Client()
-        for _ in range(risk.SCAN_THRESHOLD):
-            client.get("/.env", REMOTE_ADDR=IP)
         response = client.get("/version/", REMOTE_ADDR=IP, HTTP_ACCEPT="text/html")
         self.assertEqual(response.status_code, 403)
         self.assertIn("访问被临时限制", response.content.decode())
 
     def test_login_ban_blocks_only_login_path(self):
+        self._legacy_ban(IP, "r3_login_spray")
         client = Client()
-        for index in range(risk.LOGIN_FAIL_THRESHOLD):
-            client.post(
-                "/auth/login/",
-                data=json.dumps({"username": f"nobody{index % 5}", "password": "wrong"}),
-                content_type="application/json",
-                REMOTE_ADDR=IP,
-            )
         self.assertEqual(client.get("/version/", REMOTE_ADDR=IP).status_code, 200)
         self.assertEqual(client.get("/auth/login/", REMOTE_ADDR=IP).status_code, 403)
 
     def test_ladder_escalates_on_second_offence(self):
-        client = Client()
-        for _ in range(risk.SCAN_THRESHOLD):
-            client.get("/.env", REMOTE_ADDR=IP)
+        self._legacy_ban(IP)
         # 第一轮封禁生效后请求会被拦，先解除（模拟到期），再犯第二次
         RiskBan.objects.update(created_at=timezone.now() - timedelta(hours=7))
         risk.lift(IP + "/32")
-        for _ in range(risk.SCAN_THRESHOLD):
-            client.get("/.env", REMOTE_ADDR=IP)
-
-        second = RiskBan.objects.order_by("-id").first()
+        second = self._legacy_ban(IP)
         self.assertEqual(second.strike, 2)
         self.assertGreaterEqual(second.expires_at - second.created_at, timedelta(days=7) - timedelta(minutes=1))
 
     def test_lift_clears_cache_and_allows_next_request(self):
+        self._legacy_ban(IP)
         client = Client()
-        for _ in range(risk.SCAN_THRESHOLD):
-            client.get("/.env", REMOTE_ADDR=IP)
         self.assertEqual(client.get("/version/", REMOTE_ADDR=IP).status_code, 403)
         self.assertEqual(risk.lift(IP + "/32"), 1)
         self.assertEqual(client.get("/version/", REMOTE_ADDR=IP).status_code, 200)
 
     def test_lift_ban_command(self):
+        self._legacy_ban(IP)
         client = Client()
-        for _ in range(risk.SCAN_THRESHOLD):
-            client.get("/.env", REMOTE_ADDR=IP)
         call_command("lift_ban", "203.0.113.7", verbosity=0)
         self.assertEqual(client.get("/version/", REMOTE_ADDR=IP).status_code, 200)
 
@@ -149,20 +135,27 @@ class EnforceModeTests(TestCase):
 class FloodRuleTests(TestCase):
     def setUp(self):
         cache.clear()
-        set_policy(risk_ban_r2_enabled=True)
+        set_policy(risk_ban_r2_enabled=True, risk_score_enabled=True)
 
-    def test_fast_flood_creates_ban(self):
+    def _score(self):
+        return risk_score.score_of(risk.ip_prefix(IP))
+
+    def test_fast_flood_emits_signal_without_ban(self):
         client = Client()
         for _ in range(risk.FLOOD_FAST_THRESHOLD):
             client.get(NO_SUCH, REMOTE_ADDR=IP)
-        self.assertTrue(
-            RiskBan.objects.filter(prefix=IP + "/32", rule=RiskBan.RULE_FLOOD).exists()
-        )
+        self.assertEqual(self._score(), 40)
+        self.assertFalse(RiskBan.objects.exists())
+        # 同小时重复命中同一信号不叠分
+        for _ in range(5):
+            client.get(NO_SUCH, REMOTE_ADDR=IP)
+        self.assertEqual(self._score(), 40)
 
     def test_just_below_threshold_does_nothing(self):
         client = Client()
         for _ in range(risk.FLOOD_FAST_THRESHOLD - 1):
             client.get(NO_SUCH, REMOTE_ADDR=IP)
+        self.assertEqual(self._score(), 0)
         self.assertFalse(RiskBan.objects.exists())
 
     def test_normal_browsing_with_dead_links_is_not_a_flood(self):
@@ -170,41 +163,44 @@ class FloodRuleTests(TestCase):
         for _ in range(risk.FLOOD_FAST_THRESHOLD):
             client.get("/version/", REMOTE_ADDR=IP)
             client.get(NO_SUCH, REMOTE_ADDR=IP)  # 404 占比 50%
+        self.assertEqual(self._score(), 0)
         self.assertFalse(RiskBan.objects.exists())
 
-    def test_r2_switch_off_keeps_rule_shadowed(self):
-        set_policy(risk_ban_r2_enabled=False)
+    def test_r2_switch_off_emits_no_signal(self):
+        set_policy(risk_ban_r2_enabled=False, risk_score_enabled=True)
         client = Client()
         for _ in range(risk.FLOOD_FAST_THRESHOLD):
             client.get(NO_SUCH, REMOTE_ADDR=IP)
-        ban = RiskBan.objects.get(rule=RiskBan.RULE_FLOOD)
-        self.assertEqual(ban.status, RiskBan.STATUS_CANDIDATE)
-        self.assertEqual(client.get("/version/", REMOTE_ADDR=IP).status_code, 200)
+        self.assertEqual(self._score(), 0)
+        self.assertFalse(RiskBan.objects.exists())
 
 
 @override_settings(RISK_BAN_ENABLED=True)
 class LoginRuleTests(TestCase):
     def setUp(self):
         cache.clear()
+        set_policy(risk_score_enabled=True)
 
     def test_single_username_is_not_spray(self):
         request = _req("/auth/login/")
         for _ in range(risk.LOGIN_FAIL_THRESHOLD):
             risk.note_login_failure(request, "same-user")
+        self.assertEqual(risk_score.score_of(risk.ip_prefix(IP)), 0)
         self.assertFalse(RiskBan.objects.exists())
 
     def test_few_failures_across_many_users_is_not_spray(self):
         request = _req("/auth/login/")
         for index in range(risk.LOGIN_FAIL_THRESHOLD - 1):
             risk.note_login_failure(request, f"user{index}")
+        self.assertEqual(risk_score.score_of(risk.ip_prefix(IP)), 0)
         self.assertFalse(RiskBan.objects.exists())
 
-    def test_spray_creates_login_scope_ban(self):
+    def test_spray_emits_signal_without_login_ban(self):
         request = _req("/auth/login/")
         for index in range(risk.LOGIN_FAIL_THRESHOLD):
             risk.note_login_failure(request, f"user{index}")
-        ban = RiskBan.objects.get()
-        self.assertEqual(ban.scope, "login")
+        self.assertEqual(risk_score.score_of(risk.ip_prefix(IP)), 50)
+        self.assertFalse(RiskBan.objects.exists())
 
 
 @override_settings(RISK_BAN_ENABLED=True)
@@ -252,6 +248,43 @@ class OpsSurfaceTests(TestCase):
         self.assertEqual(ban.status, RiskBan.STATUS_ACTIVE)
         self.assertIsNotNone(ban.expires_at)
 
+    def test_effective_status_is_derived_from_expires_at(self):
+        active = RiskBan.objects.create(
+            prefix=IP + "/32", rule="r1_scan", status=RiskBan.STATUS_ACTIVE,
+            expires_at=timezone.now() + timedelta(minutes=5),
+        )
+        expired = RiskBan.objects.create(
+            prefix=IP2 + "/32", rule="r1_scan", status=RiskBan.STATUS_ACTIVE,
+            expires_at=timezone.now() - timedelta(minutes=1),
+        )
+        self.assertEqual(active.effective_status, RiskBan.STATUS_ACTIVE)
+        self.assertEqual(expired.effective_status, RiskBan.STATUS_EXPIRED)
+        self.assertEqual(expired.get_effective_status_display(), "已到期")
+        # 派生显示不改写历史 status
+        self.assertEqual(expired.status, RiskBan.STATUS_ACTIVE)
+        self.assertEqual(expired.__str__().split()[-1], "active")
+
+    def test_admin_status_filter_uses_derived_expired(self):
+        from django.contrib import admin as dj_admin
+        from django.contrib.auth.models import AnonymousUser
+
+        from .admin import RiskBanStatusFilter
+
+        RiskBan.objects.create(
+            prefix=IP + "/32", rule="r1_scan", status=RiskBan.STATUS_ACTIVE,
+            expires_at=timezone.now() + timedelta(minutes=5),
+        )
+        expired = RiskBan.objects.create(
+            prefix=IP2 + "/32", rule="r1_scan", status=RiskBan.STATUS_ACTIVE,
+            expires_at=timezone.now() - timedelta(minutes=1),
+        )
+        request = RequestFactory().get("/", {"state": "expired"})
+        request.user = AnonymousUser()
+        filt = RiskBanStatusFilter(
+            request, {"state": ["expired"]}, RiskBan, dj_admin.site._registry[RiskBan],
+        )
+        self.assertEqual(list(filt.queryset(request, RiskBan.objects.all())), [expired])
+
 @override_settings(RISK_BAN_ENABLED=True)
 class RuleRegistryTests(TestCase):
     """规则清单（accounts/risk_rules.py 的 BAN_RULES）的契约与扩展性。"""
@@ -275,7 +308,34 @@ class RuleRegistryTests(TestCase):
                 self.assertTrue(all(isinstance(step, timedelta) for step in rule.ladder))
                 if rule.policy_switch:
                     self.assertIsInstance(getattr(defaults, rule.policy_switch), bool)
-        self.assertEqual(tuple(RiskBan.RULE_CHOICES), risk_rules.RULE_CHOICES)
+        self.assertEqual(
+            tuple(RiskBan.RULE_CHOICES),
+            risk_rules.RULE_CHOICES + ((RiskBan.RULE_SCORE_GATE, "评分阈值（中间件）"),),
+        )
+
+        # 新规则类注册表：元数据/信号/分发契约
+        names = [rule.name for rule in risk_rules.RULES]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertTrue(risk_rules.RULES)
+        for rule in risk_rules.RULES:
+            with self.subTest(rule=rule.name):
+                self.assertTrue(rule.label)
+                self.assertIsInstance(rule.event, risk_rules.RuleEvent)
+                self.assertTrue(rule.emits)
+                for signal in rule.emits:
+                    self.assertIn(signal, risk_score.SIGNALS)
+                if rule.policy_switch:
+                    self.assertIsInstance(getattr(defaults, rule.policy_switch), bool)
+                if rule.event is risk_rules.RuleEvent.DEVICE_FLAG:
+                    self.assertTrue(rule.flags)
+        for event in risk_rules.RuleEvent:
+            self.assertIn(event, risk_rules.RULES_BY_EVENT)
+            self.assertEqual(
+                risk_rules.RULES_BY_EVENT[event],
+                tuple(r for r in risk_rules.RULES if r.event is event),
+            )
+        for flag in ("new_token_burst", "ip_hop", "ua_mismatch"):
+            self.assertTrue(risk_rules.DEVICE_RULES_BY_FLAG[flag])
 
     def test_unknown_scope_is_not_blocked(self):
         request = _req("/version/")
@@ -303,15 +363,25 @@ class RuleRegistryTests(TestCase):
             self.assertIsNone(risk.create_ban(IP2 + "/32", "r9_test"))
 
     def test_handler_failure_is_isolated(self):
-        def boom(ctx):
-            raise RuntimeError("boom")
+        class BoomRule(risk_rules.RiskRule):
+            name = "boom"
+            label = "必然抛异常的规则"
+            event = risk_rules.RuleEvent.RESPONSE
 
-        with patch.object(risk, "RESPONSE_HANDLERS", (boom, risk._rule_r1_scan)):
+            def evaluate(self, ctx):
+                raise RuntimeError("boom")
+
+        set_policy(risk_score_enabled=True)
+        with patch.dict(
+            risk.RULES_BY_EVENT,
+            {risk.RuleEvent.RESPONSE: (BoomRule(), risk_rules.R1ScanRule())},
+        ):
             request = _req("/.env")
-            for _ in range(risk.SCAN_THRESHOLD):
-                with self.assertLogs("accounts.risk", level="ERROR"):
+            with self.assertLogs("accounts.risk", level="ERROR"):
+                for _ in range(risk.SCAN_THRESHOLD):
                     risk.note_response(request, 404)
-        self.assertTrue(RiskBan.objects.filter(prefix=IP + "/32", rule=RiskBan.RULE_SCAN).exists())
+        self.assertEqual(risk_score.score_of(risk.ip_prefix(IP)), 50)
+        self.assertFalse(RiskBan.objects.exists())
 
 @override_settings(RISK_BAN_ENABLED=True)
 class UaMismatchRuleTests(TestCase):
@@ -319,6 +389,7 @@ class UaMismatchRuleTests(TestCase):
 
     def setUp(self):
         cache.clear()
+        set_policy(risk_score_enabled=True)
 
     def _token(self, token_id):
         return DeviceToken.objects.create(token_id=token_id, issued_ip=IP)
@@ -333,20 +404,20 @@ class UaMismatchRuleTests(TestCase):
         # 同一令牌重复触发不再计数（否则吊销后每个请求都会再 +1，秒刷阈值）
         for _ in range(risk.UA_MISMATCH_THRESHOLD + 2):
             risk.note_device_flags(request, ["ua_mismatch"], token.token_id, issued=False)
+        self.assertEqual(risk_score.score_of(risk.ip_prefix(IP)), 60)
         self.assertFalse(RiskBan.objects.exists())
 
-    def test_distinct_tokens_from_same_ip_reach_threshold_and_ban(self):
+    def test_distinct_tokens_from_same_ip_reach_threshold_and_score(self):
         request = _req("/")
         for index in range(risk.UA_MISMATCH_THRESHOLD - 1):
             risk.note_device_flags(request, ["ua_mismatch"], f"{index:032d}", issued=False)
-        self.assertFalse(RiskBan.objects.exists())
+        self.assertEqual(risk_score.score_of(risk.ip_prefix(IP)), 60)
         risk.note_device_flags(
             request, ["ua_mismatch"], f"{risk.UA_MISMATCH_THRESHOLD - 1:032d}", issued=False
         )
-        ban = RiskBan.objects.get(rule="r6_ua_mismatch")
-        self.assertEqual(ban.scope, "all")
-        self.assertEqual(ban.status, RiskBan.STATUS_ACTIVE)
-        self.assertTrue(risk.should_block(_req("/version/"), risk.active_ban(_req("/version/"))))
+        # ua_mismatch 60 + r6_ua_mismatch 40 同类折半 = 80；只记分，不直接封禁
+        self.assertEqual(risk_score.score_of(risk.ip_prefix(IP)), 80)
+        self.assertFalse(RiskBan.objects.exists())
 
 UA_IE6 = "Mozilla/4.0 (compatible; MSIE 6.0; Windows NT 5.1)"
 UA_IE4 = "Mozilla/4.0 (compatible; MSIE 4.01; Windows 95)"
@@ -371,11 +442,10 @@ class LegacyReadonlyPathTests(TestCase):
         set_policy(risk_ban_r2_enabled=False)
 
     def _ban_by_scan(self, ip=IP_LEGACY):
-        client = Client()
-        for _ in range(risk.SCAN_THRESHOLD):
-            client.get("/.env", REMOTE_ADDR=ip)
+        """保留旧测试名：用历史 r1_scan 封禁台账条目构造「已封」状态（规则层已不直接封）。"""
+        self.assertIsNotNone(risk.create_ban(risk.ip_prefix(ip), "r1_scan"))
         self.assertTrue(RiskBan.objects.filter(prefix=ip + "/32", status=RiskBan.STATUS_ACTIVE).exists())
-        return client
+        return Client()
 
     def test_ban_blocks_standard_legacy_page_with_legacy_headers(self):
         client = self._ban_by_scan()
@@ -417,8 +487,8 @@ class LegacyReadonlyPathTests(TestCase):
         self.assertIn("gb2312", response["Content-Type"])
         self.assertIn("访问被临时限制", response.content.decode("gbk"))
 
-    def test_legacy_404s_are_scored_and_banned_under_r2(self):
-        set_policy(risk_ban_r2_enabled=True)
+    def test_legacy_404s_are_scored_under_r2_without_direct_ban(self):
+        set_policy(risk_ban_r2_enabled=True, risk_score_enabled=True)
         ip = "192.0.2.45"
         client = Client()
         for index in range(risk.FLOOD_FAST_THRESHOLD):
@@ -426,11 +496,12 @@ class LegacyReadonlyPathTests(TestCase):
                 f"/legacy/no-such-page-{index}/", REMOTE_ADDR=ip, HTTP_USER_AGENT=UA_IE6
             )
             self.assertEqual(missing.status_code, 404)
-        ban = RiskBan.objects.get(prefix=ip + "/32")
-        self.assertEqual(ban.rule, "r2_404_flood")
-        # 达到阈值后同一 IP 的只读页也进不去了
-        blocked = client.get("/legacy/", REMOTE_ADDR=ip, HTTP_USER_AGENT=UA_IE6)
-        self.assertEqual(blocked.status_code, 403)
+        self.assertFalse(RiskBan.objects.exists())
+        self.assertEqual(risk_score.score_of(risk.ip_prefix(ip)), 40)
+        # 规则不再直接封禁，只读页仍可访问（是否拦截由评分档位决定）
+        self.assertEqual(
+            client.get("/legacy/", REMOTE_ADDR=ip, HTTP_USER_AGENT=UA_IE6).status_code, 200
+        )
 
     def test_legacy_scoring_does_not_read_session_or_add_vary_cookie(self):
         # 匿名

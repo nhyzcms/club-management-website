@@ -6,7 +6,7 @@ from django.template.response import TemplateResponse
 from django.urls import reverse
 
 from . import overview
-from .models import ObservedIP, RiskPolicy, RiskStats, RiskStatus
+from .models import ObservedIP, RiskPolicy, RiskStats, RiskStatus, ScoreEvent
 
 
 @admin.register(RiskPolicy)
@@ -166,3 +166,25 @@ class RiskStatsAdmin(admin.ModelAdmin):
             "intel_url": reverse("admin:riskboard_observedip_changelist"),
         }
         return TemplateResponse(request, self.change_list_template, context)
+
+
+@admin.register(ScoreEvent)
+class ScoreEventAdmin(admin.ModelAdmin):
+    """「加分记录」页：每次信号入账逐条记录，可按前缀/信号查询。"""
+
+    list_display = ("created_at", "prefix", "signal", "category", "points", "score_after", "band")
+    list_filter = ("signal", "category", "band")
+    search_fields = ("prefix", "signal")
+    date_hierarchy = "created_at"
+    ordering = ("-created_at", "-id")
+    list_per_page = 100
+    readonly_fields = list_display
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return request.user.is_superuser

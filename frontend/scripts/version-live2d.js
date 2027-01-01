@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
+const { sha256: upstreamChunks } = require("./live2d-chunks.json");
 
 function fingerprint(dir) {
   const hash = createHash("sha256");
@@ -49,6 +50,12 @@ function live2dPattern(root) {
   return {
     from: root,
     toType: "file",
+    info({ absoluteFilename }) {
+      const rel = path.relative(root, absoluteFilename).split(path.sep).join("/");
+      return rel.startsWith("widget/") && Object.hasOwn(upstreamChunks, rel.slice("widget/".length))
+        ? { minimized: true }
+        : {};
+    },
     to({ absoluteFilename }) {
       const rel = path.relative(root, absoluteFilename).split(path.sep).join("/");
       return "live2d/" + rel.replace(/^models\/[^/]+/, dir => folders.get(dir) ?? dir);

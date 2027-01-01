@@ -17,11 +17,16 @@
 """
 from __future__ import annotations
 
+import asyncio
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
-from common import ai_search, ai_web
+from asgiref.sync import async_to_sync
+
+from common import ai_openai, ai_search, ai_web
+from common.ai_egress import pin_provider_request, pin_provider_request_async
 
 #: 单次审核中模型轮数默认上限（含首轮与最终提交判定那轮）。
 DEFAULT_MAX_STEPS = 6
@@ -80,11 +85,14 @@ def merge_system_prompt(prompt_prefix: str, system_prompt: str) -> str:
     return prefix or body
 
 
-def build_chat_model(cfg):
+def build_chat_model(cfg, *, http_client=None, http_async_client=None):
     """按站点 AI 配置构造 ChatOpenAI（OpenAI 兼容协议）。"""
     from langchain_openai import ChatOpenAI
 
-    base_url = str(getattr(cfg, "base_url", "") or "").strip().rstrip("/")
+    try:
+        base_url = ai_openai.validate_base_url(getattr(cfg, "base_url", "")).rstrip("/")
+    except ValueError as exc:
+        raise AgentError("AI 服务地址无效或指向本机、内网。", retryable=False) from exc
     model = str(getattr(cfg, "model", "") or "").strip()
     if not base_url or not model:
         raise AgentError("AI 配置不完整：需要 Base URL 与模型 ID", retryable=False)
@@ -98,6 +106,8 @@ def build_chat_model(cfg):
         timeout=float(getattr(cfg, "timeout_seconds", 20) or 20),
         max_retries=0,  # 重试由各模块外层控制，避免嵌套重试把等待放大
         default_headers=headers or None,
+        http_client=http_client,
+        http_async_client=http_async_client,
     )
 
 
@@ -114,8 +124,9 @@ def _friendly_error(exc: Exception) -> AgentError:
     if isinstance(exc, openai.NotFoundError):
         return AgentError("接口不存在：请检查 Base URL 是否包含 /v1 以及模型 ID", retryable=False)
     if isinstance(exc, (openai.BadRequestError, openai.UnprocessableEntityError)):
-        detail = str(getattr(exc, "message", "") or "")[:120]
-        return AgentError(f"请求被拒绝：{detail or '参数或模型不兼容'}", retryable=False)
+        return AgentError("请求被拒绝：参数或模型不兼容", retryable=False)
+    if isinstance(exc, openai.APIStatusError) and 300 <= exc.status_code < 400:
+        return AgentError("AI 服务返回跳转，请填写最终服务地址", retryable=False)
     if isinstance(exc, openai.RateLimitError):
         return AgentError("被上游限流：请稍后重试或检查额度", retryable=True)
     if isinstance(exc, (openai.APITimeoutError, TimeoutError)):
@@ -278,12 +289,14 @@ def run_agent(
     verdict_schema: type,
     max_steps: int = DEFAULT_MAX_STEPS,
     trace: list | None = None,
+    deadline: float | None = None,
 ) -> AgentResult:
     """跑一次审核 agent，返回结构化判定 + 轨迹。失败 raise AgentError。
 
     ``trace`` 可传入与 ``make_web_tools`` 共享的同一个列表（工具调用轨迹会
     追加进去）；不传则内部新建。
     """
+    import httpx
     from langchain.agents import create_agent
     from langchain.agents.structured_output import ToolStrategy
 
@@ -292,7 +305,16 @@ def run_agent(
         steps_limit = max(2, int(max_steps or DEFAULT_MAX_STEPS))
     except (TypeError, ValueError):
         steps_limit = DEFAULT_MAX_STEPS
-    model = build_chat_model(cfg)
+    sync_client = async_client = None
+    if deadline is None:
+        sync_client = httpx.Client(
+            event_hooks={"request": [pin_provider_request]}, follow_redirects=False, trust_env=False,
+        )
+    else:
+        async_client = httpx.AsyncClient(
+            event_hooks={"request": [pin_provider_request_async]}, follow_redirects=False, trust_env=False,
+        )
+    model = build_chat_model(cfg, http_client=sync_client, http_async_client=async_client)
     prompt = merge_system_prompt(getattr(cfg, "prompt_prefix", ""), system_prompt)
     shared_trace: list = trace if trace is not None else []
     agent = create_agent(
@@ -302,10 +324,13 @@ def run_agent(
         response_format=ToolStrategy(verdict_schema),
     )
     try:
-        result = agent.invoke(
-            {"messages": [{"role": "user", "content": user_content}]},
-            config={"recursion_limit": max(6, steps_limit * 2 + 2)},
-        )
+        inputs = {"messages": [{"role": "user", "content": user_content}]}
+        config = {"recursion_limit": max(6, steps_limit * 2 + 2)}
+        if deadline is None:
+            with sync_client:
+                result = agent.invoke(inputs, config=config)
+        else:
+            result = async_to_sync(_invoke_with_deadline)(agent, inputs, config, deadline, async_client)
     except Exception as exc:  # noqa: BLE001 —— 统一收敛成 AgentError
         raise _friendly_error(exc) from exc
 
@@ -331,4 +356,13 @@ def run_agent(
         duration_ms=int((time.monotonic() - started) * 1000),
         model=str(getattr(cfg, "model", "") or ""),
     )
+
+
+async def _invoke_with_deadline(agent, inputs, config, deadline, client=None):
+    async with client if client is not None else nullcontext():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        async with asyncio.timeout(remaining):
+            return await agent.ainvoke(inputs, config=config)
 

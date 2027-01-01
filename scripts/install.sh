@@ -265,8 +265,22 @@ nginx_layout() {
 }
 
 write_nginx_site() {
-  local layout conf
+  local layout conf data_root
   layout="$(nginx_layout)"
+  data_root="$("$DIR/.venv/bin/python" - "$DIR" <<'PY'
+import os
+import sys
+from pathlib import Path
+from dotenv import dotenv_values
+
+root = Path(sys.argv[1])
+configured = os.environ.get("CLUB_DATA_DIR", dotenv_values(root / ".env").get("CLUB_DATA_DIR"))
+data = str(root / (configured or ""))
+if any(char in data for char in '\r\n"\\$'):
+    raise SystemExit("CLUB_DATA_DIR 含 nginx 路径不支持的字符")
+print(data.rstrip("/"))
+PY
+)" || return 1
   local body
   body=$(cat <<NGINX
 # 两段协议（docs/operations/deployment.md、ADR 0015）：
@@ -287,6 +301,15 @@ server {
     client_max_body_size 600M;
     server_tokens off;
 
+    # 与 scripts/nginx-compression.conf 的 server 级传输压缩设置一致。
+    gzip on;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_vary on;
+    gzip_proxied any;
+    gzip_types text/plain text/css text/xml text/javascript application/javascript
+               application/json application/xml application/rss+xml image/svg+xml;
+
     # 静态文件缓存：哈希构建产物（webpack [contenthash]，文件名含 20 位十六进制）→ 1 年 immutable；
     # 其余 /static/（admin / surveyjs / live2d 等）与 /media/ 上传 → 7 天，过期走 ETag 协商（304）。
     # 注意：location 级 add_header 会覆盖 server 级继承——本块进 443 后，若 server 级配了
@@ -300,9 +323,10 @@ server {
     }
     location /static/ {
         alias $DIR/staticfiles/;
+        gzip_static on;
         expires 7d;
     }
-    # 统一数据根（docs/operations/data-root.md）：采用 data/ 布局时改为 alias $DIR/data/media/;
+    # 媒体路径与 Django 的 CLUB_DATA_DIR 一致。
     #
     # 安全头是必要的纵深防御（审计 #275）：上传文件由 nginx 直出、不经过
     # Django，所以 SPA 那套头一个都带不到这里。nosniff 挡住「把 .txt 当 HTML 执行」；
@@ -319,7 +343,7 @@ server {
     # 撤权之后继续把内容吐给下一个人（#439）。
     location /media/attachments/ {
         internal;
-        alias $DIR/media/attachments/;
+        alias "$data_root/media/attachments/";
         add_header Cache-Control "private, no-store" always;
         add_header Referrer-Policy "no-referrer" always;
         add_header X-Content-Type-Options nosniff always;
@@ -328,7 +352,7 @@ server {
     }
 
     location /media/ {
-        alias $DIR/media/;
+        alias "$data_root/media/";
         expires 7d;
         # 仅新闻正文图由服务端按内容识别格式、逐次分配 UUID，更新时地址随之变化。
         # 子块继承本块的 alias 与全部安全头；封面可清除，缩略图可重建，仍按 7 天处理。

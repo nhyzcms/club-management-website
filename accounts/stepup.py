@@ -28,9 +28,12 @@ from datetime import timedelta
 from django.contrib.auth.hashers import check_password, make_password
 from django.core import signing
 from django.core.cache import cache
+from django.db.models import F
 from django.core.mail import send_mail
 from django.http import JsonResponse
 from django.utils import timezone
+from common.api_errors import PublicError
+from common.transaction_locks import transaction_key_lock
 
 from .models import SecurityQuestion, StepUpEmailCode, StepUpEvent
 
@@ -71,8 +74,10 @@ STEPUP_QUESTION_BANK = [
 ]
 
 
-class StepUpError(Exception):
+class StepUpError(PublicError):
     """安全验证失败（文案直接回给用户）。"""
+
+    code = "step_up_rejected"
 
 
 def normalize_answer(raw: str) -> str:
@@ -112,6 +117,11 @@ def set_security_questions(user, items: list[dict]) -> None:
 
 def check_security_answer(user, question_id: int, answer: str) -> None:
     """校验一条安全问题答案；失败抛 ``StepUpError``。连错 5 次锁 10 分钟。"""
+    with transaction_key_lock(f"accounts.stepup_question:{user.pk}"):
+        _check_security_answer(user, question_id, answer)
+
+
+def _check_security_answer(user, question_id: int, answer: str) -> None:
     lock_key = f"stepup_q_lock:{user.pk}"
     if cache.get(lock_key):
         raise StepUpError("尝试次数过多，请 10 分钟后再试。")
@@ -196,12 +206,16 @@ def verify_email_code(user, code: str) -> None:
     )
     if row is None or row.expires_at <= timezone.now() or row.attempts >= CODE_MAX_ATTEMPTS:
         raise StepUpError("验证码错误或已过期。")
-    if not check_password(code, row.code_hash):
-        row.attempts += 1
-        row.save(update_fields=["attempts"])
-        raise StepUpError("验证码错误或已过期。")
-    row.used_at = timezone.now()
-    row.save(update_fields=["used_at"])
+    valid = check_password(code, row.code_hash)
+    now = timezone.now()
+    usable = StepUpEmailCode.objects.filter(
+        pk=row.pk, used_at__isnull=True, expires_at__gt=now, attempts__lt=CODE_MAX_ATTEMPTS,
+    )
+    if valid and usable.update(used_at=now):
+        return
+    if not valid:
+        usable.update(attempts=F("attempts") + 1)
+    raise StepUpError("验证码错误或已过期。")
 
 
 # ---- 令牌（grant）----

@@ -8,7 +8,7 @@
     ``risk_score_enabled``      — 评分总开关（关 = 信号不计分）
     ``risk_challenge_enabled``  — 分数到 challenge 档时出 PoW 挑战页
     ``risk_throttle_enabled``   — 分数到 throttle 档时回 429 + Retry-After
-    ``risk_score_ban_enabled``  — 分数到 ban 档时落 RiskBan（r9_score）
+    ``risk_score_ban_enabled``  — 分数到 ban 档时写入封禁台账（score_gate，1h→6h→1d）并拦截
 """
 from __future__ import annotations
 
@@ -46,6 +46,7 @@ SIGNALS: dict[str, tuple[str, int]] = {
     "new_token_burst": ("token", 20),
     "ip_hop": ("token", 30),
     "ua_mismatch": ("token", 60),
+    "r6_ua_mismatch": ("token", 40),
     "write_burst": ("behavior", 25),
     "ballot_abuse": ("ballot", 35),
 }
@@ -66,6 +67,14 @@ def enabled() -> bool:
     """评分系统总开关（后台「风控系统」→ risk_score_enabled）。关 = 信号不计分。"""
     policy = _policy()
     return bool(getattr(policy, "risk_score_enabled", False)) if policy else False
+
+
+def request_actions() -> tuple[bool, bool, bool]:
+    """Read the challenge, throttle and ban switches from one policy snapshot."""
+    policy = _policy()
+    if not policy or not policy.risk_score_enabled:
+        return False, False, False
+    return policy.risk_challenge_enabled, policy.risk_throttle_enabled, policy.risk_score_ban_enabled
 
 
 def challenge_enabled() -> bool:
@@ -116,7 +125,7 @@ def throttle_window_retry_after(now: float | None = None) -> int:
 
 
 def score_ban_enabled() -> bool:
-    """评分到 ban 档（≥100）真的落 RiskBan（r9_score 阶梯）。必须先开评分总开关。"""
+    """评分到 ban 档（≥100）启用读取封禁台账 block。必须先开评分总开关。"""
     return enabled() and bool(getattr(_policy(), "risk_score_ban_enabled", False))
 
 
@@ -180,18 +189,23 @@ def note_signal(prefix: str, signal: str, *, points: int | None = None) -> int:
     except Exception:  # pragma: no cover
         signals_seen = [signal]
     score = score_of(prefix)
+    band = band_of(score)
     try:
         cache.add(_hist_key(score), 0, timeout=HIST_TTL)
         cache.incr(_hist_key(score))
     except Exception:  # pragma: no cover
         pass
-    # 历史落库：每个前缀 × 小时桶一条快照（失败不影响计分）。
+    # 历史落库：每个前缀 × 小时桶一条快照 + 逐条加分记录（失败不影响计分）。
     try:
-        from riskboard.score_store import record_score_snapshot
+        from riskboard.score_store import record_score_event, record_score_snapshot
 
         record_score_snapshot(
-            prefix=prefix, bucket_epoch=bucket, score=score, band=band_of(score),
+            prefix=prefix, bucket_epoch=bucket, score=score, band=band,
             categories=score_categories(prefix, bucket=bucket), signals=signals_seen,
+        )
+        record_score_event(
+            prefix=prefix, signal=signal, category=cat, points=pts,
+            score=score, band=band,
         )
     except Exception:  # pragma: no cover
         logger.exception("risk_score 历史快照记录异常 prefix=%s", prefix)
@@ -213,15 +227,15 @@ def score_of(prefix: str, *, bucket: int | None = None) -> int:
     if not prefix:
         return 0
     b = _bucket() if bucket is None else bucket
+    keys = [(_max_key(b, prefix, category), _sum_key(b, prefix, category)) for category in CATEGORIES]
+    try:
+        values = cache.get_many([key for pair in keys for key in pair])
+    except Exception:  # pragma: no cover
+        return 0
     total = 0.0
-    for cat in CATEGORIES:
-        try:
-            mx = cache.get(_max_key(b, prefix, cat)) or 0
-            sm = cache.get(_sum_key(b, prefix, cat)) or 0
-        except Exception:  # pragma: no cover
-            return 0
-        mx = int(mx)
-        sm = int(sm)
+    for max_key, sum_key in keys:
+        mx = int(values.get(max_key) or 0)
+        sm = int(values.get(sum_key) or 0)
         if mx <= 0:
             continue
         total += mx + 0.5 * max(0, sm - mx)

@@ -19,7 +19,9 @@ from django.core.cache import cache
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIClient, APIRequestFactory
 
@@ -469,6 +471,15 @@ class SurveyUploadHardeningTest(_TempMediaMixin, TestCase):
         self.assertEqual(self._post(client).status_code, 200)
         self.assertEqual(SurveyUpload.objects.get().user_id, user.pk)
 
+    def test_failed_ledger_write_removes_the_saved_file(self):
+        from .survey_uploads import store_survey_upload
+
+        with patch.object(SurveyUpload.objects, "create", side_effect=RuntimeError("ledger write failed")):
+            with self.assertRaisesMessage(RuntimeError, "ledger write failed"):
+                store_survey_upload(self._file(), device_id=None, owner_ip=None, user=None)
+        self.assertFalse(SurveyUpload.objects.exists())
+        self.assertFalse(list((Path(self.tmp_media) / "survey_uploads").glob("*")))
+
     # ---- 节流 ----
 
     def test_ip_throttle_blocks_after_quota(self):
@@ -828,6 +839,26 @@ class CollectionSubmissionTest(TestCase):
         # 复审者（发起人）：submissions 见全部（含 m1 的 pending）
         resp = _json(self.client, "get", f"/activities/activities/{cid}/", self.author)
         self.assertEqual(len(resp.data["submissions"]), 1)
+
+    def test_detail_batches_submission_attachments(self):
+        cid = self._collection(
+            self.author, allowed_extensions=".png", max_files_per_submission=2,
+        ).data["id"]
+        for user in (self.m1, self.m2):
+            resp = self._submit(user, cid, [self._file("a.png", b"a"), self._file("b.png", b"b")])
+            self.assertEqual(resp.status_code, 201)
+
+        with CaptureQueriesContext(connection) as ctx:
+            resp = _json(self.client, "get", f"/activities/activities/{cid}/", self.author)
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(len(resp.data["submissions"]), 2)
+        self.assertEqual([len(s["files"]) for s in resp.data["submissions"]], [2, 2])
+        attachment_queries = [
+            q["sql"] for q in ctx.captured_queries if "attachments_attachment" in q["sql"]
+        ]
+        # 所有投稿附件一次批量查询；旧的逐投稿 attachments_of 会是 2 条。
+        self.assertEqual(len(attachment_queries), 1)
 
     def test_cannot_submit_to_deliberation(self):
         d = _json(self.client, "post", "/activities/activities/", self.author,

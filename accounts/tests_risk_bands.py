@@ -1,4 +1,4 @@
-"""评分档位处置（2026-12-25 新风控扩展）：throttle 429 / ban r9_score 闸门。"""
+"""评分档位处置（2026-12-25 新风控扩展）：throttle 429 / ban 中间件直接 403。"""
 import time
 from datetime import timedelta
 from unittest.mock import patch
@@ -74,18 +74,22 @@ class ThrottleGateTest(TestCase):
 
     def test_off_by_default(self):
         set_policy(risk_throttle_enabled=False)
-        for _ in range(3):
-            resp = self.client.get(
-                "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
-            )
-            self.assertEqual(resp.status_code, 200)
+        with patch.object(risk_score, "score_of") as score_of:
+            for _ in range(3):
+                resp = self.client.get(
+                    "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
+                )
+                self.assertEqual(resp.status_code, 200)
+            score_of.assert_not_called()
 
     def test_auth_entry_exempt(self):
-        for _ in range(3):
-            resp = self.client.get(
-                "/auth/csrf/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
-            )
-            self.assertNotEqual(resp.status_code, 429)
+        with patch.object(risk_score, "score_of") as score_of:
+            for _ in range(3):
+                resp = self.client.get(
+                    "/auth/csrf/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
+                )
+                self.assertNotEqual(resp.status_code, 429)
+            score_of.assert_not_called()
 
     def test_logged_in_user_exempt(self):
         user = User.objects.create_user(username="throttle-user", password="pw-test-123")
@@ -112,15 +116,19 @@ class ScoreBanGateTest(TestCase):
         self.assertEqual(response.status_code, 403)
         self.assertIn("legacy-retro.css", response.content.decode())
         self.assertEqual(self.client.get("/version/").status_code, 403)
-        self.assertEqual(RiskBan.objects.filter(rule="r9_score", prefix=PREFIX).count(), 1)
+        # 评分封禁由中间件写入 score_gate 台账并拦截
+        self.assertEqual(
+            RiskBan.objects.filter(rule=RiskBan.RULE_SCORE_GATE, prefix=PREFIX).count(), 1
+        )
 
-    def test_ban_gate_creates_r9_score_and_blocks(self):
+    def test_ban_gate_creates_score_gate_ban_and_blocks(self):
         resp = self.client.get(
             "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
         )
         self.assertEqual(resp.status_code, 403)
+        self.assertEqual(resp.json()["reason"], "risk_banned")
         self.assertTrue(
-            RiskBan.objects.filter(rule="r9_score", prefix=PREFIX).exists()
+            RiskBan.objects.filter(rule=RiskBan.RULE_SCORE_GATE, prefix=PREFIX).exists()
         )
 
     def test_off_by_default(self):
@@ -129,7 +137,7 @@ class ScoreBanGateTest(TestCase):
             "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
         )
         self.assertEqual(resp.status_code, 200)
-        self.assertFalse(RiskBan.objects.filter(rule="r9_score").exists())
+        self.assertFalse(RiskBan.objects.exists())
 
     def test_logged_in_user_exempt(self):
         user = User.objects.create_user(username="scoreban-user", password="pw-test-123")
@@ -139,7 +147,7 @@ class ScoreBanGateTest(TestCase):
             "/version/", HTTP_ACCEPT="application/json", REMOTE_ADDR="127.0.0.1",
         )
         self.assertEqual(resp.status_code, 200)
-        self.assertFalse(RiskBan.objects.filter(rule="r9_score").exists())
+        self.assertFalse(RiskBan.objects.exists())
 
     def test_retry_after_seconds_bounded(self):
         from accounts import risk_score as rs
@@ -277,11 +285,15 @@ class LegacyBandTest(TestCase):
             self.assertEqual(response.status_code, 403)
             self.assert_private(response)
             self.assertIn("访问被临时限制", response.content.decode())
-        self.assertEqual(RiskBan.objects.filter(rule="r9_score", prefix=PREFIX).count(), 1)
+        self.assertEqual(
+            RiskBan.objects.filter(rule=RiskBan.RULE_SCORE_GATE, prefix=PREFIX).count(), 1
+        )
 
-    def test_lift_after_score_clears(self):
+    def test_score_ban_persists_after_score_drops_until_lift(self):
         self.score.return_value = 100
         self.assertEqual(self.client.get("/legacy/").status_code, 403)
+        self.assertEqual(self.client.get("/legacy-retro/").status_code, 403)
+        # 小时桶清空/分数归零：封禁仍按台账 TTL 持续，等时间到或人工解除
         self.score.return_value = 0
         self.assertEqual(self.client.get("/legacy-retro/").status_code, 403)
         self.assertEqual(risk.lift(PREFIX), 1)

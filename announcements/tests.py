@@ -201,6 +201,29 @@ class PublishTest(TestCase):
         self.assertEqual(deliveries.first().notification.recipient, self.alice)
         self.assertEqual(deliveries.first().status, NotificationDelivery.STATUS_SENT)
 
+    def test_email_deliveries_are_bulk_created_for_multiple_verified_users(self):
+        bob = grant_verification(User.objects.create_user("bob", email="b@163.com", password="p"))
+        row = _announcement(
+            audience=Announcement.AUDIENCE_REGISTERED, send_email=True,
+        )
+        from unittest.mock import patch
+
+        with patch.object(
+            NotificationDelivery.objects, "create",
+            side_effect=AssertionError("公告邮件不应逐条 create"),
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                result = publish(row)
+
+        self.assertEqual(result["emails"], 2)
+        deliveries = NotificationDelivery.objects.filter(channel_key="email")
+        self.assertEqual(deliveries.count(), 2)
+        self.assertEqual(
+            {d.notification.recipient_id for d in deliveries},
+            {self.alice.pk, bob.pk},
+        )
+        self.assertTrue(all(d.status == NotificationDelivery.STATUS_SENT for d in deliveries))
+
     def test_no_email_delivery_when_option_off(self):
         row = _announcement(audience=Announcement.AUDIENCE_REGISTERED)
         with self.captureOnCommitCallbacks(execute=True):

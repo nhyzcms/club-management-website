@@ -131,11 +131,12 @@ class SongAIRereviewCoreTests(SongAIRereviewBase):
         )
         with mock.patch.object(
             ai, "call_agent",
-            side_effect=AgentError("网络不可达", retryable=False),
+            side_effect=AgentError("sqlite: /media/internal/provider.json", retryable=False),
         ), mock.patch.object(ai, "_sleep", lambda *_a: None):
             out = ai.rereview_submission(sub.pk, actor=self.teacher)
         sub.refresh_from_db()
         self.assertFalse(out["ok"])
+        self.assertEqual(out["reason"], "AI 重审暂不可用，请稍后重试。")
         self.assertEqual(sub.ai_comment, "旧意见")
         self.assertEqual(sub.ai_verdict, {"decision": "pass"})
         self.assertEqual(sub.ai_confidence, 0.4)

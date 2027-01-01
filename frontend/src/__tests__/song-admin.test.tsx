@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { songApi, type SongAIConfig, type SongSubmission } from "../api/song";
+import AuditTab from "../components/song/admin/AuditTab";
 import AITab from "../components/song/admin/AITab";
 import SubmissionsTab from "../components/song/admin/SubmissionsTab";
 import SongRejectModal from "../components/song/SongRejectModal";
@@ -344,5 +345,49 @@ describe("投稿检索撤销审核", () => {
     await waitFor(() => expect(undo).toHaveBeenCalledWith(11));
     expect(onNotice).toHaveBeenCalledWith("已撤销审核，投稿回到待人工审核。");
     expect(onError.mock.calls.every(([message]) => message === "")).toBe(true);
+  });
+});
+
+describe("点歌检索与审计改判", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("使用独立筛选值查询人工审核通过的投稿", async () => {
+    const submissions = vi.spyOn(songApi, "submissions").mockResolvedValue({
+      season: null, total: 0, page: 1, page_size: 30, results: [],
+    });
+    render(<SubmissionsTab seasonId={7} grades={[]} onError={vi.fn()} onNotice={vi.fn()} />);
+    await screen.findByText("没有符合条件的投稿。");
+    const status = screen.getByRole("combobox", { name: "状态" });
+    expect(screen.getByRole("option", { name: "待播放" })).toBeTruthy();
+    fireEvent.change(status, { target: { value: "manual_approved" } });
+    fireEvent.click(screen.getByRole("button", { name: "查询" }));
+    await waitFor(() => expect(submissions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ season: 7, status: "manual_approved", page: 1 }),
+    ));
+  });
+
+  it("展示历史结果，确认后携带当前版本提交改判并刷新", async () => {
+    const version = "2026-12-29T16:30:00+00:00";
+    const audit = vi.spyOn(songApi, "audit").mockResolvedValue({
+      season: null, total: 1, page: 1, page_size: 50,
+      results: [{
+        id: 1, action: "approve", action_label: "人工通过", actor: "李老师",
+        target_type: "submission", target_id: 23, created_at: version,
+        song: { song_name: "晴天", student_name: "小明" },
+        decision: "通过", summary: {},
+        review_change: { id: 23, status_label: "待播放", version, action: "reject" },
+      }],
+    });
+    const change = vi.spyOn(songApi, "changeReview").mockResolvedValue({} as never);
+    render(<AuditTab seasonId={7} onError={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "查看「人工通过」审计详情" }));
+    expect(screen.getByText("当时的审核结果")).toBeTruthy();
+    expect(screen.getByText("小明")).toBeTruthy();
+    expect(screen.queryByText(/原始 JSON/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "改为不通过" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "不通过理由" }), { target: { value: "  不适合跑操  " } });
+    fireEvent.click(screen.getByRole("button", { name: "确认改为不通过" }));
+    await waitFor(() => expect(change).toHaveBeenCalledWith(7, 23, version, "reject", "不适合跑操"));
+    await waitFor(() => expect(audit).toHaveBeenCalledTimes(2));
   });
 });

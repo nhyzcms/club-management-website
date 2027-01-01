@@ -148,11 +148,20 @@ def publish(announcement: Announcement, actor=None, now=None) -> dict:
         return {"already_published": True, "recipients": 0, "notified": 0, "emails": 0}
 
     with transaction.atomic():
+        updated = Announcement.objects.filter(pk=announcement.pk, published_at__isnull=True).update(
+            status=Announcement.STATUS_PUBLISHED, published_at=now, updated_at=now,
+        )
+        if not updated:
+            return {"already_published": True, "recipients": 0, "notified": 0, "emails": 0}
         announcement.status = Announcement.STATUS_PUBLISHED
         announcement.published_at = now
-        announcement.save(update_fields=["status", "published_at", "updated_at"])
+        announcement.updated_at = now
 
-        users = list(recipient_queryset(announcement.audience))
+        user_qs = recipient_queryset(announcement.audience)
+        if announcement.send_email:
+            # 批量判定邮箱可用性：is_verified 走预取缓存，避免逐用户 EXISTS。
+            user_qs = user_qs.prefetch_related("verifications")
+        users = list(user_qs)
         payload = {
             "announcement_id": announcement.pk,
             "title": announcement.title,
@@ -164,7 +173,7 @@ def publish(announcement: Announcement, actor=None, now=None) -> dict:
         rows = notify_many(
             users, "announcement", "published", actor=actor, payload=payload,
         )
-        emails = _send_emails(rows) if announcement.send_email else 0
+        emails = _send_emails(rows, users) if announcement.send_email else 0
 
     return {
         "already_published": False,
@@ -174,34 +183,39 @@ def publish(announcement: Announcement, actor=None, now=None) -> dict:
     }
 
 
-def _send_emails(rows) -> int:
+def _send_emails(rows, recipients=()) -> int:
     """为每条站内通知补一条邮件投递（只发给已认证邮箱；走投递队列，可重试）。"""
     from messaging.notifications import get_channel
 
     channel = get_channel("email")
     if channel is None:  # pragma: no cover - 邮件通道是内置的
         return 0
-    queued = 0
+    by_id = {user.pk: user for user in recipients if getattr(user, "pk", None)}
+    pending = []
     for row in rows:
+        user = by_id.get(row.recipient_id)
+        if user is None:
+            user = row.recipient
         try:
-            available = channel.is_available(row.recipient)
+            available = channel.is_available(user)
         except Exception:  # pragma: no cover - 防御性
             available = False
-        if not available:
-            continue
-        delivery = NotificationDelivery.objects.create(
-            notification=row, channel_key="email",
-        )
-        queued += 1
-        if getattr(settings, "NOTIFICATIONS_DELIVERY_ASYNC", False):
-            from messaging.notifications.queue import enqueue
+        if available:
+            pending.append(NotificationDelivery(notification=row, channel_key="email"))
+    if not pending:
+        return 0
+    deliveries = NotificationDelivery.objects.bulk_create(pending, batch_size=500)
+    if getattr(settings, "NOTIFICATIONS_DELIVERY_ASYNC", False):
+        from messaging.notifications.queue import enqueue
 
+        for delivery in deliveries:
             transaction.on_commit(lambda d=delivery: enqueue(d.pk))
-        else:
-            from messaging.notifications.dispatch import deliver
+    else:
+        from messaging.notifications.dispatch import deliver
 
+        for delivery in deliveries:
             transaction.on_commit(lambda d=delivery: deliver(d))
-    return queued
+    return len(deliveries)
 
 
 def unpublish(announcement: Announcement) -> None:

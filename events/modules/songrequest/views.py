@@ -10,11 +10,14 @@ import mimetypes
 from datetime import timedelta
 from urllib.parse import quote
 
+from django.conf import settings
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Prefetch, Q
+from django.db.models.functions import Substr
 from django.http import FileResponse, HttpResponse
 from django.utils import timezone
+from django.utils.cache import patch_cache_control
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
@@ -27,6 +30,8 @@ from rest_framework.views import APIView
 
 from accounts.models import is_verified
 from common import ai_openai, ai_search
+from common.api_errors import PublicValueError
+from common.http_cache import revalidate_json
 
 from . import ai as ai_mod
 from . import announcements as announcement_mod
@@ -45,6 +50,7 @@ from .models import (
     SongDayStop,
     SongDraw,
     SongGrade,
+    SongQueueItem,
     SongRule,
     SongSeason,
     SongStudent,
@@ -63,6 +69,7 @@ from .serializers import (
     MetadataPreviewInput,
     ProfileInput,
     RejectNoteInput,
+    ReviewChangeInput,
     ReviewInput,
     StudentProfileInput,
     SeasonActionInput,
@@ -202,21 +209,7 @@ def _season_summary(season) -> dict:
     }
 
 
-_AI_HEADER_MASK = "••••"
-_AI_SECRET_HEADER_HINTS = ("authorization", "api-key", "api_key", "token", "secret", "cookie")
-
-
-def _is_secret_header(name: str) -> bool:
-    low = str(name or "").strip().lower()
-    return any(hint in low for hint in _AI_SECRET_HEADER_HINTS)
-
-
-def _mask_headers(headers) -> dict:
-    return {
-        str(key): (_AI_HEADER_MASK if _is_secret_header(key) else str(value))
-        for key, value in (headers or {}).items()
-        if str(key or "").strip()
-    }
+_AI_HEADER_MASK = ai_openai.HEADER_MASK
 
 
 class _AIDraft:
@@ -349,7 +342,7 @@ def _ai_config_payload(cfg) -> dict:
         "ready": cfg.ready,
         "base_url": cfg.base_url,
         "model": cfg.model,
-        "extra_headers": _mask_headers(cfg.extra_headers),
+        "extra_headers": ai_openai.mask_headers(cfg.extra_headers),
         "timeout_seconds": cfg.timeout_seconds,
         "temperature": float(cfg.temperature or 0),
         "prompt_prefix": cfg.prompt_prefix or "",
@@ -387,14 +380,25 @@ def _season_payload(season) -> dict | None:
     }
 
 
-def _announcement_payload(announcement, *, acknowledged: bool = False) -> dict | None:
+ANNOUNCEMENT_PREVIEW_CHARS = 1000
+
+
+def _announcement_payload(announcement, *, acknowledged: bool = False, preview_only: bool = False) -> dict | None:
     if announcement is None:
         return None
+    if acknowledged:
+        text = ""
+    elif preview_only:
+        text = announcement.text_preview
+    else:
+        text = announcement.extracted_text
     return {
         "id": announcement.pk,
         "file_name": announcement.original_name,
-        "text": announcement.extracted_text,
+        "text": text[:ANNOUNCEMENT_PREVIEW_CHARS] if preview_only else text,
+        "has_more_text": preview_only and len(text) > ANNOUNCEMENT_PREVIEW_CHARS,
         "extract_note": announcement.extract_note,
+        "extraction_pending": announcement.extraction_pending,
         "uploaded_at": announcement.uploaded_at.isoformat(),
         "file_url": f"/events/song/announcement/file/?season={announcement.season_id}",
         "acknowledged": bool(acknowledged),
@@ -607,7 +611,9 @@ class PortalView(APIView):
         )
         cfg = SongAIConfig.load()
         announcement = (
-            SongAnnouncement.objects.filter(season=season).first()
+            SongAnnouncement.objects.filter(season=season).defer("extracted_text").annotate(
+                text_preview=Substr("extracted_text", 1, ANNOUNCEMENT_PREVIEW_CHARS + 1),
+            ).first()
             if season is not None else None
         )
         acknowledged = bool(
@@ -627,7 +633,7 @@ class PortalView(APIView):
             "season": _season_payload(season),
             "suspended": suspended,
             "suspend_reason": (season.suspend_reason or "") if suspended else "",
-            "announcement": _announcement_payload(announcement, acknowledged=acknowledged),
+            "announcement": _announcement_payload(announcement, acknowledged=acknowledged, preview_only=True),
             "grades": [] if suspended else _grades_payload(season),
             "rule": None if suspended else _rule_payload(season),
             "me": None,
@@ -637,7 +643,7 @@ class PortalView(APIView):
         }
         if season is not None and not suspended:
             # 页面访问顺带把超时卡住的 AI 投稿转人工；10 分钟一次，避免每次 GET 都扫表。
-            if season.status == SongSeason.STATUS_ACTIVE and cache.add(
+            if not settings.DOMAIN_MAINTENANCE_SCHEDULED and season.status == SongSeason.STATUS_ACTIVE and cache.add(
                 "songrequest:ai_sweep", 1, 600,
             ):
                 try:
@@ -647,7 +653,7 @@ class PortalView(APIView):
             try:
                 if season.start_date <= today <= season.end_date:
                     from . import queue as queue_mod
-                    if season.status == SongSeason.STATUS_ACTIVE:
+                    if not settings.DOMAIN_MAINTENANCE_SCHEDULED and season.status == SongSeason.STATUS_ACTIVE:
                         queue_mod.refill(season)
                     payload["queue"] = [
                         _queue_public_payload(item)
@@ -701,7 +707,7 @@ class ProfileView(APIView):
                 class_name=serializer.validated_data["class_name"],
             )
         except services.SubmissionError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({
             "student": {
                 "real_name": services.student_real_name(student),
@@ -760,11 +766,11 @@ class SubmissionListCreateView(APIView):
         except services.MetadataMismatch as exc:
             # 交叉验证不通过：把平台元数据回传，前端可一键填回表单再提交。
             return Response(
-                {"detail": str(exc), "code": "metadata_mismatch", "fetched": exc.fetched},
+                exc.payload(fetched=exc.fetched),
                 status=http_status.HTTP_400_BAD_REQUEST,
             )
         except services.SubmissionError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response(
             {
                 "submission": _submission_payload(submission),
@@ -798,7 +804,7 @@ class SubmissionActionView(APIView):
             else:
                 return Response({"detail": "未知操作"}, status=400)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({"submission": _submission_payload(submission)})
 
 
@@ -849,7 +855,7 @@ class MetadataPreviewView(APIView):
         try:
             parsed = parse_song_url(serializer.validated_data["url"])
         except LinkError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         result = metadata_mod.fetch_metadata(parsed)
         meta = result.metadata
         return Response({
@@ -1029,7 +1035,7 @@ class AdminConfigView(APIView):
                     if SongGrade.objects.filter(
                         season=season, key=data["key"],
                     ).exclude(pk=grade.pk).exists():
-                        raise ValueError(f"年级键「{data['key']}」已被占用")
+                        raise PublicValueError(f"年级键「{data['key']}」已被占用")
                     by_key.pop(grade.key, None)
                     grade.key = data["key"]
                     by_key[grade.key] = grade
@@ -1062,7 +1068,7 @@ class AdminConfigView(APIView):
                         if SongClass.objects.filter(
                             grade=grade, name=name,
                         ).exclude(pk=klass.pk).exists():
-                            raise ValueError(f"{grade.label} 的班级名称「{name}」已被占用")
+                            raise PublicValueError(f"{grade.label} 的班级名称「{name}」已被占用")
                         by_class_name.pop(old_name, None)
                         klass.name = name
                         by_class_name[name] = klass
@@ -1175,9 +1181,9 @@ class AdminConfigView(APIView):
                     deactivated_grade_ids,
                     deactivated_class_ids,
                 ) = self._sync_grades(season, data["grades"])
-            except ValueError as exc:
+            except PublicValueError as exc:
                 transaction.set_rollback(True)
-                return Response({"detail": str(exc)}, status=400)
+                return Response(exc.payload(), status=400)
 
             # 新队列模型：停用年级 / 班级后，队列里指向停用对象的条目也要换掉。
             from . import queue as queue_mod
@@ -1249,8 +1255,15 @@ class AdminAnnouncementUploadView(APIView):
                 status=http_status.HTTP_400_BAD_REQUEST,
             )
 
-        text, note = announcement_mod.extract_text(file, extension)
+        pending = extension != ".doc"
+        note = announcement_mod.PENDING_NOTE if pending else announcement_mod.LEGACY_DOC_NOTE
         with transaction.atomic():
+            season = SongSeason.objects.select_for_update().filter(pk=season.pk).first()
+            if season is None:
+                return Response({"detail": "学期不存在"}, status=404)
+            blocked = _archived_guard(season)
+            if blocked:
+                return blocked
             old = (
                 SongAnnouncement.objects.select_for_update()
                 .filter(season=season)
@@ -1262,8 +1275,8 @@ class AdminAnnouncementUploadView(APIView):
                 season=season,
                 file=file,
                 original_name=str(file.name)[:255],
-                extracted_text=text,
                 extract_note=note,
+                extraction_pending=pending,
                 uploaded_by=request.user,
             )
         lifecycle.audit(
@@ -1298,6 +1311,29 @@ class AnnouncementAckView(APIView):
             announcement=announcement, user=request.user,
         )
         return Response({"acknowledged": True})
+
+
+class AnnouncementTextView(APIView):
+    """公告正文按需加载，权限与原文件一致。"""
+
+    permission_classes = [AllowAny]
+
+    def get(self, request, pk):
+        announcement = SongAnnouncement.objects.select_related("season").filter(pk=pk).first()
+        if announcement is None:
+            return Response({"detail": "公告不存在"}, status=404)
+        if announcement.season.status != SongSeason.STATUS_ACTIVE and not CanManageSong().has_permission(request, self):
+            return Response({"detail": "没有权限查看该学期公告"}, status=403)
+        payload = {
+            "text": announcement.extracted_text,
+            "extract_note": announcement.extract_note,
+            "extraction_pending": announcement.extraction_pending,
+        }
+        response = Response(payload)
+        if announcement.extraction_pending:
+            patch_cache_control(response, private=True, no_store=True)
+            return response
+        return revalidate_json(request, response)
 
 
 class AnnouncementFileView(APIView):
@@ -1564,7 +1600,27 @@ class AdminReviewDecisionView(APIView):
         except SongSubmission.DoesNotExist:
             return Response({"detail": "投稿不存在"}, status=404)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
+        return Response({"submission": _submission_payload(submission, teacher=True)})
+
+
+class AdminReviewChangeView(APIView):
+    permission_classes = [CanReviewSong]
+
+    def post(self, request, pk: int):
+        season, error = _selected_season(request, required=True)
+        if error:
+            return error
+        serializer = ReviewChangeInput(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            submission = lifecycle.change_review(
+                season.pk, pk, reviewer=request.user, **serializer.validated_data,
+            )
+        except SongSubmission.DoesNotExist:
+            return Response({"detail": "该学期没有这条投稿"}, status=404)
+        except lifecycle.SongStateError as exc:
+            return Response(exc.payload(), status=400)
         return Response({"submission": _submission_payload(submission, teacher=True)})
 
 
@@ -1587,7 +1643,7 @@ class AdminReviewUndoView(APIView):
         except SongSubmission.DoesNotExist:
             return Response({"detail": "投稿不存在"}, status=404)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({"submission": _submission_payload(submission, teacher=True)})
 
 
@@ -1629,7 +1685,7 @@ class AdminPoolRejectView(APIView):
         except SongSubmission.DoesNotExist:
             return Response({"detail": "投稿不存在"}, status=404)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({"submission": _submission_payload(submission, teacher=True)})
 
 
@@ -1865,8 +1921,8 @@ class AdminConfigUndoView(APIView):
             return Response({"detail": "没有可撤销的配置保存"}, status=400)
         try:
             season = snapshots.restore_season(snapshot, request.user)
-        except (ValueError, lifecycle.SongStateError) as exc:
-            return Response({"detail": str(exc)}, status=400)
+        except PublicValueError as exc:
+            return Response(exc.payload(), status=400)
         return Response({"season": _season_payload(season), "restored": True})
 
 
@@ -1921,7 +1977,7 @@ class AdminAIModelsView(APIView):
         try:
             models = ai_openai.list_models(cfg)
         except ai_openai.AIModelsError as exc:
-            return Response({"ok": False, "error": str(exc)})
+            return Response(exc.payload(message_key="error", ok=False))
         return Response({"ok": True, "models": models})
 
 
@@ -2023,9 +2079,9 @@ class AdminAIRereviewView(APIView):
         try:
             payload = ai_mod.start_rereview(season, request.user)
         except ai_mod.RereviewConflict as exc:
-            return Response({"detail": str(exc)}, status=http_status.HTTP_409_CONFLICT)
+            return Response(exc.payload(), status=http_status.HTTP_409_CONFLICT)
         except ai_mod.RereviewUnavailable as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response(payload)
 
 
@@ -2041,7 +2097,7 @@ class AdminAIRereviewStopView(APIView):
         try:
             payload = ai_mod.stop_rereview(season, request.user)
         except ai_mod.RereviewUnavailable as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response(payload)
 
 
@@ -2052,7 +2108,12 @@ def _admin_submission_queryset(request, season):
         "reviewed_by__identity_record",
     )
     status_filter = request.query_params.get("status")
-    if status_filter and status_filter in dict(SongSubmission.STATUS_CHOICES):
+    if status_filter == "manual_approved":
+        qs = qs.filter(
+            reviewed_at__isnull=False,
+            status__in=(*SongSubmission.POOL_STATUSES, SongSubmission.STATUS_PLAYED),
+        )
+    elif status_filter and status_filter in dict(SongSubmission.STATUS_CHOICES):
         qs = qs.filter(status=status_filter)
     grade = (request.query_params.get("grade") or "").strip()
     if grade:
@@ -2246,7 +2307,7 @@ class AdminSubmissionRestoreView(APIView):
         except SongSubmission.DoesNotExist:
             return Response({"detail": "投稿不存在"}, status=404)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         return Response({"submission": _submission_payload(submission, teacher=True)})
 
 
@@ -2284,6 +2345,7 @@ _AUDIT_ACTION_LABELS = {
     "ai_rereview_finish": "AI 重审完成",
     "approve": "人工通过",
     "reject": "人工驳回",
+    "review_changed": "更改人工审核结果",
     "appeal": "申请复核",
     "withdraw": "学生撤回",
     "played": "标记已播放",
@@ -2299,6 +2361,8 @@ _AUDIT_ACTION_LABELS = {
     "restore_withdrawn": "恢复撤回投稿",
     "config_restore": "恢复配置快照",
     "redraw": "重抽",
+    "class_change": "改班后补位",
+    "structure_change": "年级或班级调整后补位",
     "season_activate": "启用学期",
     "season_archive": "归档学期",
     "season_unarchive": "取消归档",
@@ -2314,6 +2378,48 @@ _AUDIT_ACTION_LABELS = {
 }
 
 
+_AUDIT_SONG_FIELDS = ("song_name", "student_name", "grade", "class_name")
+_AUDIT_DECISIONS = {"approve": "通过", "reject": "不通过", "undo_review": "撤销审核"}
+_AUDIT_SOURCES = {"manual": "人工审核", "pool": "待播池", "queue": "待播队列"}
+
+
+def _audit_song_id(row, detail, queue_submissions):
+    snapshot = detail.get("song_snapshot")
+    if row.target_type == "submission":
+        return row.target_id
+    if row.target_type not in ("draw", "queue"):
+        return None
+    if isinstance(snapshot, dict):
+        value = snapshot.get("id")
+    elif "submission" in detail:
+        value = detail["submission"]
+    else:
+        value = queue_submissions.get(row.target_id) if row.target_type == "queue" else None
+    return value if type(value) is int and value > 0 else None
+
+
+def _audit_decision(action, detail):
+    if action == "review_changed":
+        before, after = detail.get("before"), detail.get("after")
+        if before in ("approve", "reject") and after in ("approve", "reject"):
+            return f"{_AUDIT_DECISIONS[before]} → {_AUDIT_DECISIONS[after]}"
+    return _AUDIT_DECISIONS.get(action, "")
+
+
+def _audit_summary(detail):
+    summary = {}
+    source = detail.get("source")
+    if isinstance(source, str) and source in _AUDIT_SOURCES:
+        summary["来源"] = _AUDIT_SOURCES[source]
+    day = detail.get("date")
+    if isinstance(day, str):
+        summary["日期"] = day
+    for field, label in (("count", "条数"), ("replacement", "补位投稿")):
+        if type(detail.get(field)) is int:
+            summary[label] = str(detail[field])
+    return summary
+
+
 class AdminAuditView(APIView):
     permission_classes = [CanManageSong]
 
@@ -2322,7 +2428,7 @@ class AdminAuditView(APIView):
         if error:
             return error
         if season is None:
-            return Response({"season": None, "total": 0, "results": []})
+            return Response({"season": None, "total": 0, "page": 1, "page_size": 50, "results": []})
         qs = SongAuditLog.objects.filter(season=season).select_related(
             "actor", "actor__identity_record",
         )
@@ -2334,45 +2440,56 @@ class AdminAuditView(APIView):
         page, size = _page_params(request, default_size=50)
         start = (page - 1) * size
         page_rows = list(qs[start:start + size])
-        # 审计 detail 里旧记录只存了截断理由 / 前 3 条 AI 理由；这里按对象补齐当前投稿的
-        # 完整 AI 审核意见与教师审核理由，供详情弹窗以可读形式展示（只读、不写入审计）。
-        sub_ids = {
-            row.target_id for row in page_rows
-            if row.target_type == "submission" and row.target_id
+        entries = [(row, row.detail if isinstance(row.detail, dict) else {}) for row in page_rows]
+        queue_ids = {
+            row.target_id for row, detail in entries
+            if row.target_type == "queue" and "submission" not in detail and "song_snapshot" not in detail
         }
-        submissions = SongSubmission.objects.in_bulk(sub_ids)
+        # 队列补位创建独立条目。旧排期条目会原位复用，只信任事件里留下的投稿标识。
+        queue_submissions = dict(SongQueueItem.objects.filter(
+            season=season, pk__in=queue_ids,
+        ).values_list("pk", "submission_id"))
+        references = [_audit_song_id(row, detail, queue_submissions) for row, detail in entries]
+        submissions = SongSubmission.objects.filter(season=season).select_related(
+            "season", "student__grade", "student__klass", "student__user__identity_record",
+        ).in_bulk({pk for pk in references if pk is not None})
+        queued = set(SongQueueItem.objects.filter(
+            season=season, status=SongQueueItem.STATUS_QUEUED, submission_id__in=submissions,
+        ).values_list("submission_id", flat=True))
         rows = []
-        for row in page_rows:
-            actor = row.actor
-            sub = (
-                submissions.get(row.target_id)
-                if row.target_type == "submission" and row.target_id else None
-            )
-            submission_payload = None
-            if sub is not None:
-                verdict = sub.ai_verdict if isinstance(sub.ai_verdict, dict) else {}
-                reasons = verdict.get("reasons")
-                submission_payload = {
-                    "id": sub.pk,
-                    "title": sub.title,
-                    "artist": sub.artist,
-                    "status": sub.status,
-                    "status_label": sub.get_status_display(),  # type: ignore[attr-defined]
-                    "ai_comment": sub.ai_comment,
-                    "ai_reasons": [
-                        str(item) for item in reasons
-                    ] if isinstance(reasons, list) else [],
-                    "review_note": sub.review_note,
-                }
+        for (row, detail), sub_id in zip(entries, references, strict=True):
+            sub = submissions.get(sub_id)
+            snapshot = detail.get("song_snapshot")
+            if isinstance(snapshot, dict) and snapshot.get("id") == sub_id:
+                song = {key: snapshot.get(key, "") for key in _AUDIT_SONG_FIELDS}
+            elif sub is not None:
+                current = lifecycle.audit_song_snapshot(sub)
+                song = {key: current[key] for key in _AUDIT_SONG_FIELDS}
+                if isinstance(detail.get("title"), str):
+                    song["song_name"] = detail["title"]
+            elif row.target_type in ("submission", "queue", "draw"):
+                name = detail.get("title")
+                song = {"song_name": name if isinstance(name, str) else ""}
+            else:
+                song = None
+            action = lifecycle.review_change_action(sub) if sub is not None else None
+            if sub is not None and sub.status == SongSubmission.STATUS_SCHEDULED and sub.pk not in queued:
+                action = None
             rows.append({
                 "id": row.pk,
                 "action": row.action,
                 "action_label": _AUDIT_ACTION_LABELS.get(row.action, row.action),
-                "actor": services.actor_display_name(actor) if actor else "系统",
+                "actor": services.actor_display_name(row.actor) if row.actor else "系统",
                 "target_type": row.target_type,
                 "target_id": row.target_id,
-                "detail": row.detail,
-                "submission": submission_payload,
+                "song": song,
+                "decision": _audit_decision(row.action, detail),
+                "summary": _audit_summary(detail),
+                "review_change": (
+                    {"id": sub.pk, "status_label": sub.get_status_display(),
+                     "version": sub.updated_at.isoformat(), "action": action}
+                    if sub is not None else None
+                ),
                 "created_at": row.created_at.isoformat(),
             })
         return Response({

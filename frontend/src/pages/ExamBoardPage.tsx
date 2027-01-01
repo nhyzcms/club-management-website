@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
+import { startVisibleInterval } from "../utils/visibleInterval";
 import { ExamBroadcast } from "../components/ExamBroadcast";
 import {
   examApi,
@@ -606,11 +607,7 @@ export default function ExamBoardPage() {
     };
   }, [refresh, ingestErrata]);
 
-  useEffect(() => {
-    syncTime();
-    const t = setInterval(syncTime, SYNC_INTERVAL);
-    return () => clearInterval(t);
-  }, [syncTime]);
+  useEffect(() => startVisibleInterval(syncTime, SYNC_INTERVAL, true), [syncTime]);
 
   useEffect(() => {
     const tick = () => {
@@ -619,9 +616,7 @@ export default function ExamBoardPage() {
       setCurrentTime(time);
       setStatus(matchBoard(batch?.subjects ?? [], nowMs));
     };
-    tick();
-    const timer = setInterval(tick, 1000);
-    return () => clearInterval(timer);
+    return startVisibleInterval(tick, 1000, true);
   }, [batch]);
 
   const pendingFields = fieldsFromStatus(status, exam?.title || "暂无考试", batch?.name || "");

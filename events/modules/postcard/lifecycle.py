@@ -15,8 +15,10 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import logging
 
 from django.core.cache import cache
+from django.db import transaction
 from django.utils import timezone
 
 from events.models import Event
@@ -30,35 +32,52 @@ FAILED_PHOTO_TTL_HOURS = 24
 STALE_PENDING_MINUTES = 60
 
 _ENDED_PURGE_KEY = "postcard:photos-purged:{event_pk}"
+_ENDED_PURGE_LOCK_SECONDS = 300
+logger = logging.getLogger(__name__)
 
 
-def purge_photo_file(photo: PostcardPhoto) -> None:
-    """删物理文件 + ``file`` 置空（幂等；行保留）。失败静默。"""
-    photo.delete_file()
-    if photo.file:
-        PostcardPhoto.objects.filter(pk=photo.pk).update(
-            file="", updated_at=timezone.now(),
-        )
-        photo.file = ""
+@transaction.atomic
+def purge_photo_file(photo: PostcardPhoto) -> bool:
+    """只清理仍匹配调用方快照的文件。存储失败保留路径以便重试。"""
+    current = PostcardPhoto.objects.select_for_update().filter(
+        pk=photo.pk, review_state=photo.review_state, updated_at=photo.updated_at,
+    ).exclude(file="").first()
+    if current is None:
+        return False
+    try:
+        current.file.delete(save=False)
+    except Exception:
+        logger.exception("清理明信片照片失败 photo_id=%s", current.pk)
+        return False
+    current.save(update_fields=["file", "updated_at"])
+    photo.file = ""
+    return True
 
 
+@transaction.atomic
 def settle_item_photos(
     item, review_state: str, verdict: dict | None = None, *, purge_files: bool = False,
-) -> None:
+    expected_states: tuple[str, ...] | None = None,
+) -> bool:
     """把一个条目两面照片翻到统一状态；``purge_files``（通过）时删文件。"""
-    now = timezone.now()
-    item.photos.update(review_state=review_state, ai_verdict=verdict, updated_at=now)
+    photos = list(item.photos.select_for_update().order_by("pk"))
+    if not photos or (expected_states is not None and any(p.review_state not in expected_states for p in photos)):
+        return False
+    ids = [photo.pk for photo in photos]
+    PostcardPhoto.objects.filter(pk__in=ids).update(
+        review_state=review_state, ai_verdict=verdict, updated_at=timezone.now(),
+    )
     if purge_files:
-        for photo in item.photos.all():
+        for photo in PostcardPhoto.objects.filter(pk__in=ids):
             purge_photo_file(photo)
+    return True
 
 
 def settle_registration(reg: PostcardRegistration, review_state: str, verdict: dict | None = None) -> int:
     """整单全部条目翻状态（AI 不可用 / worker 兜底路径）。返回条目数。"""
     count = 0
     for item in reg.items.prefetch_related("photos"):
-        settle_item_photos(item, review_state, verdict)
-        count += 1
+        count += settle_item_photos(item, review_state, verdict, expected_states=(PostcardPhoto.REVIEW_PENDING,))
     return count
 
 
@@ -71,8 +90,7 @@ def purge_registration_failed_photos(reg: PostcardRegistration) -> int:
         review_state__in=[PostcardPhoto.REVIEW_AI_FAILED, PostcardPhoto.REVIEW_MANUAL_FAILED],
     ).exclude(file="")
     for photo in qs:
-        purge_photo_file(photo)
-        purged += 1
+        purged += purge_photo_file(photo)
     return purged
 
 
@@ -82,8 +100,7 @@ def purge_event_photos(event: Event) -> int:
     purged = 0
     qs = PostcardPhoto.objects.filter(item__registration__event=event).exclude(file="")
     for photo in qs.iterator():
-        purge_photo_file(photo)
-        purged += 1
+        purged += purge_photo_file(photo)
     return purged
 
 
@@ -131,10 +148,10 @@ def maybe_purge_ended_event(event: Event | None, phase: str) -> None:
     if event is None or phase != state.PHASE_ENDED:
         return
     key = _ENDED_PURGE_KEY.format(event_pk=event.pk)
-    if cache.get(key):
+    if not cache.add(key, "running", _ENDED_PURGE_LOCK_SECONDS):
         return
-    cache.set(key, 1, None)  # 本活动只惰性清一次；后续由 gc_sweep 兜底
     purge_event_photos(event)
+    cache.set(key, "complete", None)
 
 
 def gc_sweep(now=None) -> dict:
@@ -165,8 +182,7 @@ def gc_sweep(now=None) -> dict:
         ],
         updated_at__lt=ttl_cutoff,
     ).exclude(file="").iterator():
-        purge_photo_file(photo)
-        stats["ttl_purged"] += 1
+        stats["ttl_purged"] += purge_photo_file(photo)
 
     stale_items = set(
         PostcardPhoto.objects.filter(

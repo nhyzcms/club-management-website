@@ -20,6 +20,7 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from django.utils import timezone
 
+from common.api_errors import PublicError
 from .member_codes import MemberCodeError, generate_code, name_sort_key, next_serial
 from .models import IdentityImportBatch, MemberIdentity, Profile
 from .queries import identity_q, not_deleted_q
@@ -49,8 +50,10 @@ class RosterParseError(Exception):
     """文件级解析失败（格式、编码、缺列等）。"""
 
 
-class ClaimError(Exception):
+class ClaimError(PublicError):
     """自助认领失败（文案直接回给用户）。"""
+
+    code = "identity_claim_rejected"
 
 
 def normalize_name(raw: str) -> str:

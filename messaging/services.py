@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from datetime import timedelta
 
 from django.contrib.auth.models import User
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 
@@ -404,6 +405,7 @@ def send_dm(conversation: Conversation, sender, content: str) -> Message:
     return message
 
 
+@transaction.atomic
 def mark_conversation_read(user, conversation) -> int:
     """把会话中他人发来的消息标为已读；并联动把该会话的未读站内通知标为已读。
 
@@ -413,10 +415,11 @@ def mark_conversation_read(user, conversation) -> int:
     """
     from .notifications.sources import dm_dedup_key
 
-    count = 0
-    for message in conversation.messages.exclude(read_statuses__user=user):
-        _row, created = MessageReadStatus.objects.get_or_create(message=message, user=user)
-        count += int(created)
+    Conversation.objects.select_for_update(no_key=True).only("pk").get(pk=conversation.pk)
+    message_ids = conversation.messages.exclude(sender=user).exclude(read_statuses__user=user).values_list("pk", flat=True)
+    rows = MessageReadStatus.objects.bulk_create([
+        MessageReadStatus(message_id=message_id, user=user) for message_id in message_ids
+    ], batch_size=500)
     Notification.objects.filter(
         recipient=user,
         category=Notification.CATEGORY_DM,
@@ -424,7 +427,7 @@ def mark_conversation_read(user, conversation) -> int:
     ).filter(
         Q(dedup_key=dm_dedup_key(conversation.pk)) | Q(payload__id=conversation.pk),
     ).update(read_at=timezone.now())
-    return count
+    return len(rows)
 
 
 def retract_dm(message: Message, user) -> Message:

@@ -4,6 +4,7 @@ import uuid
 
 from django.core.exceptions import ValidationError
 from django.core.files.storage import default_storage
+from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
 from rest_framework import status, viewsets
@@ -96,6 +97,12 @@ class NewsViewSet(viewsets.ModelViewSet):
     # 不改内容，不重新入审。
     _CONTENT_FIELDS = {"title", "summary", "content", "cover_image", "cover_image_ref", "tags"}
 
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        news = self.get_object()
+        News.objects.select_for_update().only("pk").get(pk=news.pk)
+        return super().update(request, *args, **kwargs)
+
     def perform_update(self, serializer):
         incoming = set(serializer.validated_data)
         news = serializer.save()
@@ -151,6 +158,7 @@ class NewsViewSet(viewsets.ModelViewSet):
         return Response({"url": request.build_absolute_uri(default_storage.url(path))})
 
     @action(detail=True, methods=["get", "post", "delete"], url_path="draft")
+    @transaction.atomic
     def draft(self, request, pk=None):
         """服务端草稿区（编辑页自动保存）。
 
@@ -179,6 +187,8 @@ class NewsViewSet(viewsets.ModelViewSet):
         serializer = NewsDraftSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        news = News.objects.select_for_update().get(pk=news.pk)
+        self.check_object_permissions(request, news)
 
         if news.is_published:
             defaults = {}
@@ -201,13 +211,14 @@ class NewsViewSet(viewsets.ModelViewSet):
             return Response({"saved_at": saved_at, "is_draft": True})
 
         # 未发布：直接写正文；空标题不覆盖（避免「我的稿件」出现空标题行）
-        if data.get("title", "").strip():
-            news.title = data["title"]
-        if "summary" in data:
-            news.summary = data["summary"]
-        if "content" in data:
-            news.content = data["content"]
-        news.save(update_fields=["title", "summary", "content", "updated_at"])
+        changes = {field: value for field, value in data.items() if getattr(news, field) != value}
+        if not data.get("title", "").strip():
+            changes.pop("title", None)
+        if changes:
+            for field, value in changes.items():
+                setattr(news, field, value)
+            news.save(update_fields=[*changes, "updated_at"])
+            reopen_on_edit(news=news, actor=request.user)
         return Response({"saved_at": timezone.now(), "is_draft": False})
 
     def retrieve(self, request, *args, **kwargs):

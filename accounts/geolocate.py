@@ -14,6 +14,7 @@ import os
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db import transaction
 
 _EMPTY = {"city": "", "region": "", "country": "", "latitude": None, "longitude": None}
 
@@ -175,6 +176,10 @@ def _lookup_ipchaxun(ip: str) -> dict | None:
         intel = observe_intel.lookup_intel(ip, timeout=_GEO_TIMEOUT)
     except Exception:
         return None
+    return _from_intel(intel)
+
+
+def _from_intel(intel: dict | None) -> dict | None:
     if not intel:
         return None
     country = str((intel.get("country") or {}).get("name") or "").strip()
@@ -191,6 +196,27 @@ def _lookup_ip2region(ip: str) -> dict | None:
         return None
     country, region, city = found
     return _pack(country, region, city)
+
+
+def geolocate_for_login(ip: str | None) -> dict:
+    """请求路径只用现有缓存和离线库；在线情报交给共享后台查询。"""
+    if not ip or _is_private(ip):
+        return dict(_EMPTY)
+    from . import observe_intel, risk
+
+    prefix = risk.ip_prefix(ip)
+    result = _from_intel(observe_intel.get_intel(prefix)) if prefix else None
+    if result:
+        return {**_EMPTY, **result}
+    try:
+        cached = cache.get(f"geo:v1:{ip}")
+    except Exception:
+        cached = None
+    if isinstance(cached, dict):
+        return {**_EMPTY, **cached}
+    if prefix and observe_intel.api_key():
+        transaction.on_commit(lambda: observe_intel.schedule(prefix), robust=True)
+    return {**_EMPTY, **(_lookup_ip2region(ip) or {})}
 
 
 def geolocate(ip: str | None) -> dict:

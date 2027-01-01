@@ -200,6 +200,14 @@ class TaskDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializer):
         ]
         read_only_fields = ["creator", "status", "completed_at", "reject_reason", "created_at", "updated_at"]
 
+    def validate_assignee_id(self, assignee):
+        if self.instance is not None:
+            raise serializers.ValidationError("请使用指派操作修改负责人。")
+        request = self.context.get("request")
+        if assignee is not None and (request is None or not request.user.has_perm("tasks.assign_task")):
+            raise serializers.ValidationError("缺少指派任务权限。")
+        return assignee
+
     def get_available_actions(self, task):
         """当前查看者可对该任务执行的动作（来自生命周期模块）。列表序列化不带此字段。"""
         request = self.context.get("request")

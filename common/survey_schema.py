@@ -22,11 +22,14 @@ Schema 是**用户提交的数据**，而 SurveyJS 会把下面这些字段原�
 3. 递归深度与节点数设上限，避免超大 Schema 拖垮校验和渲染。
 """
 
+from common.api_errors import PublicValueError
 from common.rich_text import sanitize_html
 
 
-class InvalidSurveySchema(ValueError):
-    """``validate_schema_dict`` 拒绝；``str(self)`` 给序列化器当校验文案。"""
+class InvalidSurveySchema(PublicValueError):
+    """问卷结构不符合校验规则。"""
+
+    code = "invalid_survey_schema"
 
 
 # 会被 SurveyJS 当 HTML 渲染的字段名（根级 / 页级 / 题级通用）。

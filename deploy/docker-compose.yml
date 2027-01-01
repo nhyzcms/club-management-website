@@ -18,10 +18,17 @@ services:
     container_name: club-app
     network_mode: host
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     env_file:
       - /opt/club/.env
     environment:
       # 容器里不拉更新守护进程：更新改由 CD 流水线负责。
+      TMPDIR: /opt/club/data/tmp
+      CLUB_DOMAIN_MAINTENANCE_SCHEDULED: "1"
     volumes:
       # start.sh 要求存在 .env；同时让 load_dotenv() 走同一份配置
       - /opt/club/.env:/app/.env:ro

@@ -21,6 +21,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas as pdf_canvas
 
+from common.api_errors import PublicValueError
 from .models import PostcardBarcode
 
 #: 数量边界（含）与步进：1500~10000、步进 500、默认 6000。
@@ -83,16 +84,20 @@ def _runs(pattern: str) -> list[tuple[bool, int]]:
     return [(ch.isupper(), ord(ch.upper()) - ord("A") + 1) for ch in pattern]
 
 
+class BarcodeError(PublicValueError):
+    code = "invalid_barcode_operation"
+
+
 def validate_count(count: int) -> int:
     """数量强校验：1500~10000、步进 500。不合法抛 ValueError（中文文案）。"""
     try:
         count = int(count)
     except (TypeError, ValueError):
-        raise ValueError("条码数量必须是整数")
+        raise BarcodeError("条码数量必须是整数")
     if count < COUNT_MIN or count > COUNT_MAX:
-        raise ValueError(f"条码数量须在 {COUNT_MIN}~{COUNT_MAX} 之间")
+        raise BarcodeError(f"条码数量须在 {COUNT_MIN}~{COUNT_MAX} 之间")
     if count % COUNT_STEP != 0:
-        raise ValueError(f"条码数量须为 {COUNT_STEP} 的倍数")
+        raise BarcodeError(f"条码数量须为 {COUNT_STEP} 的倍数")
     return count
 
 
@@ -112,7 +117,7 @@ def generate_barcodes(event, count: int, replace: bool = False) -> list[Postcard
     if replace:
         bound = existing_qs.filter(item__isnull=False).count()
         if bound:
-            raise ValueError(
+            raise BarcodeError(
                 f"已有 {bound} 个条码被登记占用，不能覆盖重建；请先处理这些登记"
             )
         existing_qs.delete()
@@ -120,7 +125,7 @@ def generate_barcodes(event, count: int, replace: bool = False) -> list[Postcard
     else:
         existing = set(existing_qs.values_list("code", flat=True))
         if len(existing) + count > COUNT_MAX:
-            raise ValueError(
+            raise BarcodeError(
                 f"本活动已有 {len(existing)} 个条码，累计不得超过 {COUNT_MAX}"
             )
 

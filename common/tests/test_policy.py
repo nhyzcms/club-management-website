@@ -100,7 +100,9 @@ class SitePolicyDefaultsTest(TestCase):
     def test_each_policy_table_is_singleton(self):
         """四张表各自 pk 恒为 1，保存后清缓存。"""
         get_policy()  # 预热缓存
-        AuthPolicy(pk=2, verification_enabled=False).save()
+        with self.captureOnCommitCallbacks(execute=True):
+            AuthPolicy(pk=2, verification_enabled=False).save()
+            self.assertTrue(get_policy().verification_enabled)
         self.assertTrue(AuthPolicy.objects.filter(pk=1).exists())
         self.assertFalse(AuthPolicy.objects.filter(pk=2).exists())
         self.assertFalse(get_policy().verification_enabled)

@@ -13,6 +13,7 @@ urlpatterns = [
     path("metadata/", views.MetadataPreviewView.as_view(), name="song-metadata"),
     path("tracks/", views.TrackIndexView.as_view(), name="song-tracks"),
     path("announcement/file/", views.AnnouncementFileView.as_view(), name="song-announcement-file"),
+    path("announcement/<int:pk>/text/", views.AnnouncementTextView.as_view(), name="song-announcement-text"),
     path("announcement/ack/", views.AnnouncementAckView.as_view(), name="song-announcement-ack"),
     path("profile/", views.ProfileView.as_view(), name="song-profile"),
     path("submissions/", views.SubmissionListCreateView.as_view(), name="song-submissions"),
@@ -96,6 +97,11 @@ urlpatterns = [
         "admin/review/<int:pk>/",
         views.AdminReviewDecisionView.as_view(),
         name="song-admin-review-decision",
+    ),
+    path(
+        "admin/review/<int:pk>/change/",
+        views.AdminReviewChangeView.as_view(),
+        name="song-admin-review-change",
     ),
     path(
         "admin/review/<int:pk>/undo/",

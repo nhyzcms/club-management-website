@@ -19,10 +19,10 @@ from rest_framework.request import Request
 
 from . import stepup, totp
 from .utils import MAX_ACTIVE_SESSIONS
+from .status import needs_password_change
 from .models import (
     AccountDevice,
     LoginEvent,
-    Profile,
     RecoveryCode,
     SecurityQuestion,
     TotpDevice,
@@ -88,7 +88,7 @@ def _mask_ip(ip: str | None) -> str:
     return ip
 
 
-def _device_payload(device: AccountDevice, current_ids: set[int]) -> dict:
+def _device_payload(device: AccountDevice, current_ids: set[str]) -> dict:
     return {
         "id": device.id,
         "label": device.label or f"设备 #{device.device_id[-4:]}",
@@ -136,7 +136,7 @@ def security_overview_view(request):
             "devices": {
                 "count": devices.count(),
                 "trusted": devices.filter(trusted_at__isnull=False).count(),
-                "current": sum(1 for d in devices if d.id in session_keys),
+                "current": devices.filter(device_id__in=session_keys).count(),
             },
             "stepup": {
                 "available": stepup.stepup_available(user),
@@ -144,7 +144,7 @@ def security_overview_view(request):
                 "questions": questions > 0,
                 "totp": confirmed_totp > 0,
             },
-            "profile": {"must_change_password": bool(getattr(Profile.objects.filter(user=user).first(), "must_change_password", False))},
+            "profile": {"must_change_password": needs_password_change(user)},
         }
     )
 

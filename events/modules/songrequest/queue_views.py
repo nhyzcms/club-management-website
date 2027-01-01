@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from datetime import datetime, time, timedelta
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 from openpyxl import Workbook
@@ -82,16 +83,12 @@ def _item_payload(item: SongQueueItem, *, public: bool = False) -> dict:
 
 def _queue_state(season) -> dict:
     """管理端 / 广播台共用的队列快照。"""
-    queued = list(
-        queue.queued_items(season)
-        .select_related("grade", "klass", "submission__student__user", "replaces")
-    )
-    recent = list(
+    queued = list(queue.with_undo_state(queue.queued_items(season)))
+    recent = list(queue.with_undo_state(
         SongQueueItem.objects.filter(season=season)
         .exclude(status=SongQueueItem.STATUS_QUEUED)
-        .select_related("grade", "klass", "submission__student__user", "replaces")
         .order_by("-decided_at", "-id")[:30]
-    )
+    ))
     last_export = (
         SongQueueExport.objects.filter(season=season, kind=SongQueueExport.Kind.MANUAL)
         .order_by("-exported_at", "-id").first()
@@ -129,7 +126,7 @@ class AdminQueueView(APIView):
             return error
         if season is None:
             return Response({"season": None, "queue": [], "recent": []})
-        if _season_writable(season):
+        if not settings.DOMAIN_MAINTENANCE_SCHEDULED and _season_writable(season):
             queue.refill(season)
         season.refresh_from_db(fields=["last_queued_grade_id", "queue_target_size"])
         return Response(_queue_state(season))
@@ -198,7 +195,7 @@ class AdminQueueRedrawView(APIView):
         try:
             queue.redraw(item_id, request.user)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         item.season.refresh_from_db(fields=["last_queued_grade_id"])
         return Response(_queue_state(item.season))
 
@@ -216,7 +213,7 @@ class AdminQueueRedrawUndoView(APIView):
         try:
             queue.undo_redraw(item_id, request.user)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         item.season.refresh_from_db(fields=["last_queued_grade_id"])
         return Response(_queue_state(item.season))
 
@@ -238,7 +235,7 @@ class AdminQueueRejectView(APIView):
         try:
             queue.reject_queued(item_id, request.user, serializer.validated_data["note"])
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         item.season.refresh_from_db(fields=["last_queued_grade_id"])
         return Response(_queue_state(item.season))
 
@@ -248,32 +245,31 @@ class AdminQueueExportView(APIView):
 
     permission_classes = [CanManageSong]
 
-    @transaction.atomic
     def get(self, request):
         season, error = _selected_season(request, required=True)
         if error:
             return error
-        season = SongSeason.objects.select_for_update(no_key=True).get(pk=season.pk)
-        if _season_writable(season):
-            queue.refill(season)
-        items = list(
-            queue.queued_items(season)
-            .select_related("grade", "klass", "submission__student__user")
-        )
         columns = ["顺序", "年级", "班级", "歌曲", "演唱者", "平台", "链接", "学生"]
         data = []
-        for item in items:
-            sub = item.submission
-            data.append([
-                item.position,
-                item.grade.label,
-                item.klass.name if item.klass_id else "",
-                sub.title if sub else "",
-                sub.artist if sub else "",
-                sub.get_platform_display() if sub else "",  # type: ignore[attr-defined]
-                sub.url if sub else "",
-                services.student_real_name(sub.student) if sub else "",
-            ])
+        with transaction.atomic():
+            season = SongSeason.objects.select_for_update(no_key=True).get(pk=season.pk)
+            if not settings.DOMAIN_MAINTENANCE_SCHEDULED and _season_writable(season):
+                queue.refill(season)
+            items = list(queue.queued_items(season).select_related(
+                "grade", "klass", "submission__student__user__identity_record",
+            ))
+            for item in items:
+                sub = item.submission
+                data.append([
+                    item.position,
+                    item.grade.label,
+                    item.klass.name if item.klass_id else "",
+                    sub.title if sub else "",
+                    sub.artist if sub else "",
+                    sub.get_platform_display() if sub else "",  # type: ignore[attr-defined]
+                    sub.url if sub else "",
+                    services.student_real_name(sub.student) if sub else "",
+                ])
         workbook = Workbook()
         _styled_sheet(workbook, "待播歌单", columns, data)
         meta = workbook.create_sheet("说明")
@@ -285,14 +281,15 @@ class AdminQueueExportView(APIView):
         meta.append(["说明", "管理员按此清单准备离线音频；清单若变化会提示重新导出。"])
         stamp = timezone.localtime(timezone.now(), SONG_TZ).strftime("%Y%m%d-%H%M")
         response = _xlsx_response(workbook, f"song-queue-{stamp}.xlsx")
-        snapshot = queue.export_snapshot(
-            season, actor=request.user, submission_ids=[item.submission_id for item in items],
-        )
-        lifecycle.audit(
-            season, request.user, "export_queue",
-            target_type="season", target_id=season.pk,
-            detail={"count": len(data), "snapshot": snapshot.pk},
-        )
+        with transaction.atomic():
+            snapshot = queue.export_snapshot(
+                season, actor=request.user, submission_ids=[item.submission_id for item in items],
+            )
+            lifecycle.audit(
+                season, request.user, "export_queue",
+                target_type="season", target_id=season.pk,
+                detail={"count": len(data), "snapshot": snapshot.pk},
+            )
         return response
 
 
@@ -334,7 +331,7 @@ def _played_today(season, today):
             season=season, status=SongQueueItem.STATUS_PLAYED,
             played_at__gte=start, played_at__lt=end,
         )
-        .select_related("grade", "klass", "submission__student__user", "replaces")
+        .select_related("grade", "klass", "submission__student__user__identity_record", "replaces")
         .order_by("-played_at", "-id")
     )
 
@@ -346,7 +343,7 @@ class BroadcastQueueView(APIView):
         season = _season()
         if season is None:
             return Response({"season": None, "queue": [], "played_today": [], "recent_invalid": []})
-        if _season_writable(season):
+        if not settings.DOMAIN_MAINTENANCE_SCHEDULED and _season_writable(season):
             queue.refill(season)
         today = song_today()
         played_today = _played_today(season, today)
@@ -354,13 +351,12 @@ class BroadcastQueueView(APIView):
             SongQueueItem.objects.filter(season=season, status=SongQueueItem.STATUS_PLAYED)
             .order_by("-played_at", "-id").first()
         )
-        invalid_items = list(
+        invalid_items = list(queue.with_undo_state(
             SongQueueItem.objects.filter(
                 season=season, status=SongQueueItem.STATUS_INVALID,
             )
-            .select_related("grade", "klass", "submission__student__user", "replaces")
             .order_by("-decided_at", "-id")[:10]
-        )
+        ))
         state = _queue_state(season)
         return Response({
             "season": state["season"],
@@ -401,7 +397,7 @@ class BroadcastQueueActionView(APIView):
             else:
                 return Response({"detail": "未知操作"}, status=400)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         item.season.refresh_from_db(fields=["last_queued_grade_id"])
         return Response(_queue_state(item.season))
 
@@ -424,6 +420,6 @@ class BroadcastQueueUndoView(APIView):
             else:
                 return Response({"detail": "未知的撤销动作"}, status=400)
         except lifecycle.SongStateError as exc:
-            return Response({"detail": str(exc)}, status=400)
+            return Response(exc.payload(), status=400)
         item.season.refresh_from_db(fields=["last_queued_grade_id"])
         return Response(_queue_state(item.season))

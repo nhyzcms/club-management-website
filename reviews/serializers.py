@@ -40,6 +40,8 @@ class ReviewSerializer(serializers.ModelSerializer):
         return ref[1] if ref else None
 
     def get_title(self, obj):
+        if hasattr(obj, "host_title") and obj.target.kind in ("news", "activity", "tutorial"):
+            return obj.host_title or ""
         host = content_host(obj)
         if host is None:
             return ""
@@ -71,6 +73,8 @@ class FeedbackListSerializer(serializers.ModelSerializer):
         return _creator_repr(obj)
 
     def get_attachment_count(self, obj):
+        if hasattr(obj, "file_count"):
+            return obj.file_count
         return attachments_of(obj).count()
 
 

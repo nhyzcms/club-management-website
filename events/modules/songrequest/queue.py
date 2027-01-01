@@ -28,7 +28,7 @@ from __future__ import annotations
 import random
 
 from django.db import transaction
-from django.db.models import Count, F, Max, Q
+from django.db.models import Case, Count, Exists, F, Max, OuterRef, Q, Subquery, When
 from django.utils import timezone
 
 from . import lifecycle
@@ -281,7 +281,7 @@ def _lock_season_for_item(item_id: int) -> tuple[SongSeason, SongQueueItem]:
     return season, item
 
 
-def _validate_student(item, submission, student, *, success_count=0):
+def _validate_student(item, submission, student, *, success_count=0, conflicts=None):
     if (
         item.grade_id != student.grade_id
         or not item.grade.active
@@ -292,13 +292,18 @@ def _validate_student(item, submission, student, *, success_count=0):
         raise lifecycle.SongStateError("学生班级或年级已变化或停用")
     if student.success_count != success_count:
         raise lifecycle.SongStateError("该同学的播放次数已变化")
-    if SongSubmission.objects.filter(
-        student_id=submission.student_id, status__in=SongSubmission.POOL_STATUSES,
-    ).exclude(pk=submission.pk).exists():
+    if conflicts is None:
+        conflicts = (
+            SongSubmission.objects.filter(
+                student_id=submission.student_id, status__in=SongSubmission.POOL_STATUSES,
+            ).exclude(pk=submission.pk).exists(),
+            SongQueueItem.objects.filter(
+                submission=submission, status__in=SongQueueItem.EFFECTIVE_STATUSES,
+            ).exclude(pk=item.pk).exists(),
+        )
+    if conflicts[0]:
         raise lifecycle.SongStateError("该同学已有其他待播 / 已排期歌曲")
-    if SongQueueItem.objects.filter(
-        submission=submission, status__in=SongQueueItem.EFFECTIVE_STATUSES,
-    ).exclude(pk=item.pk).exists():
+    if conflicts[1]:
         raise lifecycle.SongStateError("这首歌已有其他待播或播放记录")
 
 
@@ -351,7 +356,7 @@ def mark_played(item_id: int, actor) -> SongQueueItem:
             SongClass.objects.filter(pk=item.klass_id).update(last_played_at=now)
         lifecycle.audit(
             season, actor, "played",
-            target_type="queue", target_id=item.pk,
+            target_type="queue", target_id=item.pk, submission=submission,
             detail={"title": submission.title, "artist": submission.artist},
         )
         _refill_locked(season)
@@ -403,7 +408,7 @@ def undo_played(item_id: int, actor) -> SongQueueItem:
         item.save(update_fields=["status", "played_at", "decided_by", "decided_at", "updated_at"])
         lifecycle.audit(
             season, actor, "undo_played",
-            target_type="queue", target_id=item.pk,
+            target_type="queue", target_id=item.pk, submission=submission,
             detail={"title": submission.title, "artist": submission.artist},
         )
     lifecycle.notify_correction(submission, "老师撤销了播放标记，你的歌曲回到待播队列")
@@ -443,7 +448,7 @@ def mark_invalid(item_id: int, actor, note: str = "") -> SongQueueItem:
         item.save(update_fields=["status", "decided_by", "decided_at", "note", "updated_at"])
         lifecycle.audit(
             season, actor, "invalid",
-            target_type="queue", target_id=item.pk,
+            target_type="queue", target_id=item.pk, submission=submission,
             detail={"submission": submission.pk},
         )
         replacement = _in_place_refill_locked(season, original=item, reason=Reason.INVALID)
@@ -452,7 +457,7 @@ def mark_invalid(item_id: int, actor, note: str = "") -> SongQueueItem:
     return item
 
 
-def reject_queued(item_id: int, actor, note: str) -> SongQueueItem:
+def reject_queued(item_id: int, actor, note: str, *, change: bool = False) -> SongQueueItem:
     """教师兜底驳回待播条目：歌曲不再播放，同位置尽量补位，否则退到队尾补水。"""
     reason = lifecycle.normalize_rejection_note(note)
     with transaction.atomic():
@@ -467,7 +472,7 @@ def reject_queued(item_id: int, actor, note: str) -> SongQueueItem:
             raise lifecycle.SongStateError("歌曲已不在排期中")
         lifecycle._late_reject_locked(  # noqa: SLF001
             submission, actor, reason,
-            source="queue", now=now, item_id=item.pk,
+            source="queue", now=now, item_id=item.pk, change=change,
         )
         item.status = SongQueueItem.STATUS_REJECTED
         item.decided_by = actor if getattr(actor, "pk", None) else None
@@ -532,7 +537,7 @@ def undo_invalid(item_id: int, actor) -> SongQueueItem:
         item.save(update_fields=["status", "decided_by", "decided_at", "updated_at"])
         lifecycle.audit(
             season, actor, "undo_invalid",
-            target_type="queue", target_id=item.pk,
+            target_type="queue", target_id=item.pk, submission=submission,
             detail={"submission": submission.pk},
         )
     lifecycle.notify_correction(submission, "链接失效标记已撤销，歌曲恢复待播")
@@ -567,7 +572,7 @@ def redraw(item_id: int, actor) -> SongQueueItem:
         old.save(update_fields=["status", "updated_at"])
         lifecycle.audit(
             season, actor, "redraw",
-            target_type="queue", target_id=item.pk,
+            target_type="queue", target_id=item.pk, submission=old,
             detail={"submission": old.pk if old is not None else None,
                     "replacement": replacement.submission_id if replacement else None},
         )
@@ -586,6 +591,28 @@ def _redraw_original(item):
     return original
 
 
+def with_undo_state(items):
+    """Load the relationships and conflict flags needed to render the undo controls."""
+    effective = SongQueueItem.objects.filter(status__in=SongQueueItem.EFFECTIVE_STATUSES)
+    occupant = effective.filter(season_id=OuterRef("season_id"), position=OuterRef("position"))
+    return items.select_related(
+        "grade", "klass", "submission__student__user__identity_record",
+        "replaces__grade", "replaces__klass", "replaces__submission__student",
+    ).annotate(
+        undo_original_id=Case(When(status=QUEUED, then=F("replaces_id")), default=F("pk")),
+        undo_submission_id=Case(When(status=QUEUED, then=F("replaces__submission_id")), default=F("submission_id")),
+        undo_student_id=Case(When(status=QUEUED, then=F("replaces__submission__student_id")), default=F("submission__student_id")),
+        undo_occupant_status=Subquery(occupant.order_by("pk").values("status")[:1]),
+        undo_occupant_submission_status=Subquery(occupant.order_by("pk").values("submission__status")[:1]),
+        undo_pool_conflict=Exists(SongSubmission.objects.filter(
+            student_id=OuterRef("undo_student_id"), status__in=SongSubmission.POOL_STATUSES,
+        ).exclude(pk=OuterRef("undo_submission_id"))),
+        undo_queue_conflict=Exists(effective.filter(
+            submission_id=OuterRef("undo_submission_id"),
+        ).exclude(pk=OuterRef("undo_original_id"))),
+    )
+
+
 def can_undo(item, action):
     """使用与写入相同的业务检查，提交时在锁内再确认。"""
     try:
@@ -594,7 +621,14 @@ def can_undo(item, action):
             replacement = item
             expected_status = SongSubmission.STATUS_APPROVED
         else:
-            replacement = _invalid_replacement(item)
+            if hasattr(item, "undo_occupant_status"):
+                if item.status != INVALID or item.undo_occupant_status == PLAYED:
+                    return False
+                if item.undo_occupant_status and item.undo_occupant_submission_status != SongSubmission.STATUS_SCHEDULED:
+                    return False
+                replacement = None
+            else:
+                replacement = _invalid_replacement(item)
             original = item
             expected_status = SongSubmission.STATUS_INVALID
         submission = original.submission
@@ -605,7 +639,10 @@ def can_undo(item, action):
             or replacement.submission.status != SongSubmission.STATUS_SCHEDULED
         ):
             return False
-        _validate_student(original, submission, submission.student)
+        conflicts = None
+        if hasattr(item, "undo_pool_conflict"):
+            conflicts = (item.undo_pool_conflict, item.undo_queue_conflict)
+        _validate_student(original, submission, submission.student, conflicts=conflicts)
     except lifecycle.SongStateError:
         return False
     return True
@@ -630,7 +667,7 @@ def undo_redraw(item_id: int, actor) -> SongQueueItem:
         original.save(update_fields=["status", "decided_by", "decided_at", "updated_at"])
         lifecycle.audit(
             season, actor, "undo_redraw",
-            target_type="queue", target_id=item.pk,
+            target_type="queue", target_id=item.pk, submission=old,
             detail={"submission": old.pk},
         )
     lifecycle.notify_correction(old, "老师撤销了重抽，你的歌曲恢复待播")
@@ -664,7 +701,7 @@ def on_submission_withdrawn(submission: SongSubmission, actor) -> SongQueueItem 
             _refill_locked(season)
         lifecycle.audit(
             season, actor, "withdraw",
-            target_type="queue", target_id=item.pk,
+            target_type="queue", target_id=item.pk, submission=submission,
             detail={"submission": submission.pk},
         )
     return item
@@ -705,7 +742,7 @@ def on_student_class_changed(student: SongStudent, *, actor) -> None:
                 _refill_locked(season)
             lifecycle.audit(
                 season, actor, "class_change",
-                target_type="queue", target_id=item.pk,
+                target_type="queue", target_id=item.pk, submission=sub,
                 detail={"submission": sub.pk if sub else None},
             )
 
@@ -745,7 +782,7 @@ def on_structure_changed(
             _in_place_refill_locked(locked, original=item, reason=Reason.STRUCTURE_CHANGED)
             lifecycle.audit(
                 locked, actor, "structure_change",
-                target_type="queue", target_id=item.pk,
+                target_type="queue", target_id=item.pk, submission=sub,
                 detail={"submission": sub.pk if sub else None},
             )
         _refill_locked(locked)
