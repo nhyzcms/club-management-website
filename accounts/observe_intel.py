@@ -3,10 +3,12 @@
 观察档（30–59 分）原本只计分、不做任何事。现在：某个 IP 前缀的分数落在
 observe 档时，异步向 ipchaxun Open API 查一次 IP 情报（归属地 / ASN /
 `proxy_score` / `is_hosting` / `threat_intel` / `risk_factors`），
-结果缓存 24h，在后台「风控系统 → 评分状态」页展示。
+结果缓存 24h，在后台「风控系统 → 评分状态」页展示，并据此在观察期做一次
+**加分或减分**（每前缀每小时桶最多一次，范围 -25～+35）。
 
 原则：
-- **只读观察，不改分档、不拦截**（情报仅展示，后续要不要参与评分由人决定）；
+- **只在观察档（30–59 分）调整一次**：情报用于把观察到的可疑因素计入分数，
+  或把干净的住宅/移动网络从观察档降下去；不改写规则信号分值，不直接拦截；
 - 失败 fail-open：任何异常都吞掉，绝不影响计分/请求；
 - 配额保护：同一前缀 24h 只查一次、每日查询上限（后台可配）、
   429/401/409/5xx 进入短暂退避；无 API Key 时退回公开接口（匿名限流 60/min）；
@@ -43,6 +45,16 @@ BACKOFF_SOFT_TTL = 120  # 5xx / 网络错误
 
 BACKOFF_KEY = "rk:intel:backoff"
 LAST_ERROR_KEY = "rk:intel:last_error"
+
+#: 观察期情报加减分边界（每次观察档每个小时桶最多一次）。
+ADJUST_MIN = -25
+ADJUST_MAX = 35
+
+_HOSTING_KEYS = ("hosting", "datacenter", "data center", "data_center", "server", "cloud", "idc", "托管", "数据中心", "机房")
+_PROXY_KEYS = ("proxy", "vpn", "tor", "privacy", "tunnel", "代理", "翻墙")
+_ABUSE_KEYS = ("abuse", "threat", "malware", "botnet", "bot", "spam", "scan", "fraud", "attack", "blacklist", "brute", "恶意", "攻击", "扫描", "黑名单")
+_TRUSTED_TYPES = {"residential", "mobile", "broadband", "cable", "dsl", "cellular", "wireless", "carrier"}
+_TRUSTED_TOKENS = ("residential", "mobile", "broadband", "cable", "dsl", "cellular", "wireless", "carrier", "居民", "家庭", "移动", "宽带")
 
 
 def _policy():
@@ -246,6 +258,216 @@ def normalize(data: dict) -> dict:
     }
 
 
+def _as_int(value):
+    if value is None or value == "":
+        return None
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _factor_tokens(intel: dict) -> set[str]:
+    tokens: set[str] = set()
+    for item in intel.get("risk_factors") or []:
+        if isinstance(item, str) and item.strip():
+            tokens.add(item.strip().lower())
+        elif isinstance(item, dict):
+            for key in ("code", "name", "label"):
+                value = item.get(key)
+                if value:
+                    tokens.add(str(value).strip().lower())
+    for item in intel.get("risk_factor_details") or []:
+        if isinstance(item, dict):
+            for key in ("code", "label", "name"):
+                value = item.get(key)
+                if value:
+                    tokens.add(str(value).strip().lower())
+    # 数值型 proxy_score 单独处理，不把它当作代理类型关键词
+    tokens.discard("proxy_score")
+    return tokens
+
+
+def _matches(tokens: set[str], keys: tuple[str, ...]) -> bool:
+    return any(key in token for token in tokens for key in keys)
+
+
+def score_adjustment(intel: dict) -> tuple[int, list[str]]:
+    """根据情报算观察期加减分：返回 ``(adjustment, reasons)``。
+
+    - 威胁情报：listed +20；score ≥80 +15 / ≥50 +10 / ≥20 +5；
+      level high/critical +10 / medium +5；威胁部分最多 +35。
+    - 风险因素：托管/数据中心 +10、代理/VPN/Tor +15、滥用/恶意 +15；
+      proxy_score ≥70 +15 / ≥50 +10 / ≥30 +5；风险因素部分最多 +25。
+    - 正向合计封顶 +35；没有任何正向因素时才考虑减分：
+      干净威胁情报 -5、住宅/移动网络类型 -10、无风险因素且托管=False 且
+      proxy_score≤20 -10；合计最低 -25。
+    """
+    if not isinstance(intel, dict):
+        return 0, []
+    reasons: list[str] = []
+    threat_raw = intel.get("threat")
+    threat = threat_raw if isinstance(threat_raw, dict) else {}
+    listed = bool(threat.get("listed"))
+    threat_score = _as_int(threat.get("score"))
+    level = str(threat.get("level") or "").strip().lower()
+    threat_pts = 0
+    if listed:
+        threat_pts += 20
+        reasons.append("threat_listed:+20")
+    if threat_score is not None:
+        if threat_score >= 80:
+            threat_pts += 15
+            reasons.append("threat_score>=80:+15")
+        elif threat_score >= 50:
+            threat_pts += 10
+            reasons.append("threat_score>=50:+10")
+        elif threat_score >= 20:
+            threat_pts += 5
+            reasons.append("threat_score>=20:+5")
+    if level in ("critical", "high"):
+        threat_pts += 10
+        reasons.append(f"threat_level_{level}:+10")
+    elif level == "medium":
+        threat_pts += 5
+        reasons.append("threat_level_medium:+5")
+    threat_pts = min(35, threat_pts)
+
+    tokens = _factor_tokens(intel)
+    type_l = str(intel.get("type") or "").strip().lower()
+    proxy_score = _as_int(intel.get("proxy_score"))
+    hosting = _matches(tokens, _HOSTING_KEYS) or type_l in ("datacenter", "hosting", "server")
+    proxy = _matches(tokens, _PROXY_KEYS) or type_l in ("proxy", "vpn", "tor")
+    abuse = _matches(tokens, _ABUSE_KEYS)
+    factor_pts = 0
+    if hosting:
+        factor_pts += 10
+        reasons.append("hosting:+10")
+    if proxy:
+        factor_pts += 15
+        reasons.append("proxy:+15")
+    if abuse:
+        factor_pts += 15
+        reasons.append("abuse:+15")
+    unknown = [
+        token for token in tokens
+        if not _matches({token}, _HOSTING_KEYS + _PROXY_KEYS + _ABUSE_KEYS)
+        and not _matches({token}, _TRUSTED_TOKENS)
+    ]
+    if unknown:
+        pts = min(10, 5 * len(unknown))
+        factor_pts += pts
+        reasons.append(f"risk_factor_other:+{pts}")
+    if intel.get("is_hosting") is True and not hosting:
+        factor_pts += 10
+        reasons.append("is_hosting:+10")
+    if proxy_score is not None:
+        if proxy_score >= 70:
+            factor_pts += 15
+            reasons.append("proxy_score>=70:+15")
+        elif proxy_score >= 50:
+            factor_pts += 10
+            reasons.append("proxy_score>=50:+10")
+        elif proxy_score >= 30:
+            factor_pts += 5
+            reasons.append("proxy_score>=30:+5")
+    factor_pts = min(25, factor_pts)
+    positive = min(ADJUST_MAX, threat_pts + factor_pts)
+    if positive > 0:
+        return positive, reasons
+
+    # 负向只在没有正向风险因素时考虑，且必须有实际的“干净”证据。
+    minus = 0
+    clean_threat = (
+        isinstance(threat_raw, dict)
+        and not listed
+        and threat_score is not None
+        and threat_score <= 10
+        and level in ("", "low", "none")
+    )
+    if clean_threat:
+        minus += 5
+        reasons.append("clean_threat:-5")
+    if type_l in _TRUSTED_TYPES:
+        minus += 10
+        reasons.append("trusted_type:-10")
+    clean_network = (
+        not tokens
+        and not hosting
+        and intel.get("is_hosting") is False
+        and proxy_score is not None
+        and proxy_score <= 20
+    )
+    if clean_network:
+        minus += 10
+        reasons.append("clean_network:-10")
+    if minus:
+        return max(ADJUST_MIN, -minus), reasons
+    return 0, []
+
+
+def apply_observe_intel(prefix: str, intel: dict | None = None) -> int:
+    """观察档（30–59 分）套用情报加减分；每个前缀每小时桶最多一次。
+
+    - 只在当前分数处于观察档时套用；已到更高档或低于观察档不调整；
+    - 返回实际调整的分值（0 表示未调整/已套用/失败）；失败 fail-open。
+    """
+    if not prefix or not enabled():
+        return 0
+    from accounts import risk_score
+
+    if not risk_score.enabled():
+        return 0
+    data = intel if isinstance(intel, dict) else get_intel(prefix)
+    if not isinstance(data, dict):
+        return 0
+    bucket = risk_score._bucket()
+    current = risk_score.score_of(prefix)
+    if not (risk_score.BAND_OBSERVE <= current < risk_score.BAND_CHALLENGE):
+        return 0
+    try:
+        if not cache.add(risk_score.intel_done_key(bucket, prefix), 1, timeout=risk_score.SCORE_TTL):
+            return 0
+    except Exception:  # pragma: no cover - 缓存故障不调整
+        return 0
+    adj, reasons = score_adjustment(data)
+    if not adj:
+        return 0
+    try:
+        cache.set(risk_score.intel_adjust_key(bucket, prefix), adj, timeout=risk_score.SCORE_TTL)
+        cache.set(
+            risk_score.intel_meta_key(bucket, prefix),
+            {
+                "adjust": adj,
+                "reasons": reasons,
+                "intel_ip": str(data.get("ip") or ""),
+                "applied_at": timezone.now().isoformat(timespec="seconds"),
+            },
+            timeout=risk_score.SCORE_TTL,
+        )
+    except Exception:  # pragma: no cover - 缓存故障不调整
+        logger.exception("observe_intel 写入加减分失败 prefix=%s", prefix)
+        return 0
+    try:
+        risk_score.add_signal_tag(prefix, "intel_adjust", bucket=bucket)
+        new_score = risk_score.score_of(prefix)
+        band = risk_score.band_of(new_score)
+        from riskboard.score_store import record_score_event, record_score_snapshot
+
+        record_score_snapshot(
+            prefix=prefix, bucket_epoch=bucket, score=new_score, band=band,
+            categories=risk_score.score_categories(prefix, bucket=bucket),
+            signals=risk_score.get_signal_tags(prefix, bucket=bucket),
+        )
+        record_score_event(
+            prefix=prefix, signal="intel_adjust", category="intel",
+            points=adj, score=new_score, band=band,
+        )
+    except Exception:  # pragma: no cover - 落库失败不影响分数
+        logger.exception("observe_intel 记录加减分失败 prefix=%s", prefix)
+    return adj
+
+
 def get_intel(prefix: str) -> dict | None:
     """读缓存里的情报（没有返回 None）。"""
     try:
@@ -324,6 +546,10 @@ def fetch_and_store(prefix: str) -> dict | None:
     except Exception:  # pragma: no cover
         pass
     _record_observation(intel, "observe", prefix=prefix)
+    try:
+        apply_observe_intel(prefix, intel)
+    except Exception:  # pragma: no cover - 加减分失败不影响缓存/落库
+        logger.exception("observe_intel 应用加减分失败 prefix=%s", prefix)
     return intel
 
 

@@ -151,6 +151,61 @@ def _hist_key(score: int) -> str:
     return f"rk:hist:{_day()}:score:{(score // 10) * 10}"
 
 
+def intel_adjust_key(bucket: int, prefix: str) -> str:
+    return f"rk:sc:intel:{bucket}:{prefix}"
+
+
+def intel_done_key(bucket: int, prefix: str) -> str:
+    return f"rk:sc:intel_done:{bucket}:{prefix}"
+
+
+def intel_meta_key(bucket: int, prefix: str) -> str:
+    return f"rk:sc:intel_meta:{bucket}:{prefix}"
+
+
+def intel_adjustment(prefix: str, *, bucket: int | None = None) -> int:
+    """当前小时桶里观察期情报给出的加减分（没有返回 0；缓存故障返回 0）。"""
+    if not prefix:
+        return 0
+    b = _bucket() if bucket is None else int(bucket)
+    try:
+        return int(cache.get(intel_adjust_key(b, prefix)) or 0)
+    except Exception:  # pragma: no cover
+        return 0
+
+
+def _signal_tags_key(bucket: int, prefix: str) -> str:
+    return f"rk:sc:sigs:{bucket}:{prefix}"
+
+
+def get_signal_tags(prefix: str, *, bucket: int | None = None) -> list[str]:
+    if not prefix:
+        return []
+    b = _bucket() if bucket is None else int(bucket)
+    try:
+        value = cache.get(_signal_tags_key(b, prefix))
+    except Exception:  # pragma: no cover
+        return []
+    if not isinstance(value, list):
+        return []
+    return [str(x) for x in value if isinstance(x, str)]
+
+
+def add_signal_tag(prefix: str, signal: str, *, bucket: int | None = None) -> list[str]:
+    """把附加信号名（如 intel_adjust）挂到该前缀当前桶的 signals 列表。"""
+    if not prefix or not signal:
+        return []
+    b = _bucket() if bucket is None else int(bucket)
+    tags = get_signal_tags(prefix, bucket=b)
+    if signal not in tags:
+        tags.append(signal)
+        try:
+            cache.set(_signal_tags_key(b, prefix), tags, timeout=SCORE_TTL)
+        except Exception:  # pragma: no cover
+            pass
+    return tags
+
+
 def note_signal(prefix: str, signal: str, *, points: int | None = None) -> int:
     """记一枚信号，返回当前分数（缓存故障返回 0，绝不抛）。"""
     if not prefix or not enabled():
@@ -217,7 +272,10 @@ def note_signal(prefix: str, signal: str, *, points: int | None = None) -> int:
         if score >= BAND_CHALLENGE:
             observe_intel.schedule_high_band(prefix)
         elif score >= BAND_OBSERVE:
+            # 已有缓存情报则立即套用（异步查询回来的则在自己线程里套用）
+            observe_intel.apply_observe_intel(prefix)
             observe_intel.schedule(prefix)
+            score = score_of(prefix)
     except Exception:  # pragma: no cover
         pass
     return score
@@ -229,8 +287,9 @@ def score_of(prefix: str, *, bucket: int | None = None) -> int:
         return 0
     b = _bucket() if bucket is None else bucket
     keys = [(_max_key(b, prefix, category), _sum_key(b, prefix, category)) for category in CATEGORIES]
+    adj_key = intel_adjust_key(b, prefix)
     try:
-        values = cache.get_many([key for pair in keys for key in pair])
+        values = cache.get_many([key for pair in keys for key in pair] + [adj_key])
     except Exception:  # pragma: no cover
         return 0
     total = 0.0
@@ -240,7 +299,8 @@ def score_of(prefix: str, *, bucket: int | None = None) -> int:
         if mx <= 0:
             continue
         total += mx + 0.5 * max(0, sm - mx)
-    return int(min(MAX_SCORE, round(total)))
+    total += int(values.get(adj_key) or 0)
+    return int(max(0, min(MAX_SCORE, round(total))))
 
 
 def score_categories(prefix: str, *, bucket: int | None = None) -> list[dict]:
@@ -259,6 +319,9 @@ def score_categories(prefix: str, *, bucket: int | None = None) -> list[dict]:
             continue
         pts = mx + 0.5 * max(0, sm - mx)
         cats.append({"cat": cat, "max": mx, "sum": sm, "points": round(pts, 1)})
+    adj = intel_adjustment(prefix, bucket=b)
+    if adj:
+        cats.append({"cat": "intel", "max": adj, "sum": adj, "points": float(adj)})
     return cats
 
 
@@ -354,10 +417,12 @@ def active_scores(bucket: int | None = None, limit: int = 500) -> list[dict]:
     maxes: dict[str, dict[str, int]] = {}
     sums: dict[str, dict[str, int]] = {}
     flags: dict[str, list[str]] = {}
+    intel_adj: dict[str, int] = {}
 
     max_re = re.compile(rf"^rk:sc:max:{b}:(.+):([a-z_]+)$")
     sum_re = re.compile(rf"^rk:sc:sum:{b}:(.+):([a-z_]+)$")
     once_re = re.compile(rf"^rk:sc:once:{b}:(.+):([a-z0-9_]+)$")
+    intel_re = re.compile(rf"^rk:sc:intel:{b}:(.+)$")
 
     def _val(logical: str) -> int:
         try:
@@ -391,8 +456,19 @@ def active_scores(bucket: int | None = None, limit: int = 500) -> list[dict]:
         prefix, signal = m.group(1), m.group(2)
         flags.setdefault(prefix, []).append(signal)
 
+    for raw in _iter_cache_keys(f"rk:sc:intel:{b}:*"):
+        logical = _strip_cache_prefix(raw, backend)
+        m = intel_re.match(logical)
+        if not m:
+            continue
+        prefix = m.group(1)
+        v = _val(logical)
+        if v:
+            intel_adj[prefix] = v
+
     rows: list[dict] = []
-    for prefix, cat_max in maxes.items():
+    for prefix in sorted(set(maxes) | set(intel_adj)):
+        cat_max = maxes.get(prefix, {})
         total = 0.0
         cats = []
         for cat in sorted(cat_max):
@@ -401,14 +477,21 @@ def active_scores(bucket: int | None = None, limit: int = 500) -> list[dict]:
             pts = mx + 0.5 * max(0, sm - mx)
             total += pts
             cats.append({"cat": cat, "max": mx, "sum": sm, "points": round(pts, 1)})
-        score = int(min(MAX_SCORE, round(total)))
+        adj = intel_adj.get(prefix, 0)
+        if adj:
+            total += adj
+            cats.append({"cat": "intel", "max": adj, "sum": adj, "points": float(adj)})
+        score = int(max(0, min(MAX_SCORE, round(total))))
+        signals = sorted(flags.get(prefix, []))
+        if adj and "intel_adjust" not in signals:
+            signals.append("intel_adjust")
         rows.append(
             {
                 "prefix": prefix,
                 "score": score,
                 "band": band_of(score),
                 "categories": cats,
-                "signals": sorted(flags.get(prefix, [])),
+                "signals": signals,
             }
         )
     rows.sort(key=lambda r: (-r["score"], r["prefix"]))

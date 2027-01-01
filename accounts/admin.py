@@ -1403,7 +1403,7 @@ class RiskBanAdmin(admin.ModelAdmin):
     def effective_status_display(self, obj):
         return obj.get_effective_status_display()
 
-    @admin.display(description="加分记录（最近 30 条）")
+    @admin.display(description="评分记录（最近 30 条）")
     def score_events_display(self, obj):
         from riskboard.models import ScoreEvent
 
@@ -1411,14 +1411,14 @@ class RiskBanAdmin(admin.ModelAdmin):
             ScoreEvent.objects.filter(prefix=obj.prefix).order_by("-created_at", "-id")[:30]
         )
         if not events:
-            return "暂无逐条加分记录（旧封禁或未开启评分）"
+            return "暂无评分记录（旧封禁或未开启评分）"
         rows = format_html_join(
             "",
             "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             (
                 (
                     timezone.localtime(e.created_at).strftime("%m-%d %H:%M:%S"),
-                    e.signal, e.category, e.points,
+                    e.signal, e.category, f"{e.points:+d}",
                     f"{e.score_after}（{e.band}）",
                 )
                 for e in events
@@ -1426,7 +1426,7 @@ class RiskBanAdmin(admin.ModelAdmin):
         )
         return format_html(
             '<table style="border-collapse:collapse"><thead><tr>'
-            "<th>时间</th><th>信号</th><th>类别</th><th>加分</th><th>加分后</th>"
+            "<th>时间</th><th>信号</th><th>类别</th><th>分值</th><th>变动后</th>"
             "</tr></thead><tbody>{}</tbody></table>",
             rows,
         )
