@@ -45,7 +45,7 @@ async function makePanoramaJpeg(page: Page): Promise<Buffer> {
  * 2. **结构性**：浏览页能打开、标题正确、渲染器脚本能加载（`window.Marzipano`）。
  * 3. **回归守卫**：查看器真实发出的取片必须 200，且 URL 不得含空路径段
  *    （`…/1//.jpg` 即 2026-10 线上 404 的畸形形态：模板混入 `{y}/{x}` 被替换为空串）。
- *    WebGL 不可用时走 CSS 舞台，同样会取图。
+ *    WebGL 不可用时回退到静态全景图，同样会取图。
  *
  * 注意：全站是 hash 路由，页面地址必须写 `/#/...`；写成 `/panorama/...` 会被
  * Django 的 `panorama/` 路由接走（config/urls.py 已把该前缀从 SPA catch-all 排除）。
@@ -147,6 +147,21 @@ test.describe("校园全景图", () => {
       ).toEqual([]);
       const failedTiles = watched.filter((w) => w.status >= 400);
       expect(failedTiles, `取片失败：${JSON.stringify(failedTiles.slice(0, 3))}`).toEqual([]);
+
+      // 即使运行器提供 GPU，也单独验证无 WebGL 时的真实图像加载。
+      await page.addInitScript(() => {
+        const getContext = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = new Proxy(getContext, {
+          apply(target, receiver, args) {
+            if (String(args[0]).includes("webgl")) return null;
+            return Reflect.apply(target, receiver, args);
+          },
+        });
+      });
+      await page.reload();
+      const fallback = page.getByRole("img", { name: title + "（静态全景图）" });
+      await expect(fallback).toBeVisible({ timeout: 15_000 });
+      await expect.poll(() => fallback.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
     } catch (err) {
       // 把现场带出 CI（标注可匿名读取，无需仓库日志权限）
       const text = await page.locator("body").innerText().catch(() => "");
