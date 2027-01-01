@@ -6,6 +6,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from common.api_errors import PublicError
+from .kinds import kind_for
 from .lifecycle import CLOSED, OPEN, calc_state, can_vote, has_started
 from .models import Activity, Ballot, BallotSelection
 
@@ -22,9 +23,7 @@ class BallotError(PublicError):
 
 def voting_active(activity):
     """该活动是否走投票读侧：众议始终；展示仅 ``voting_enabled`` 时。纯陈列无投票数据。"""
-    if activity.type == "deliberation":
-        return True
-    return activity.type == "exhibition" and activity.voting_enabled
+    return kind_for(activity).voting_active(activity)
 
 
 def options_locked(activity):
@@ -35,7 +34,7 @@ def options_locked(activity):
     用 ``has_started`` 而非 ``status != scheduled``：排期到点但快照还没翻转时，
     活动其实已经开放，选项就该锁了——否则会出现「能投票但选项还能改」的窗口。
     """
-    return activity.type == "deliberation" and has_started(activity)
+    return kind_for(activity).options_locked(activity, has_started(activity))
 
 
 def ballots_visible_to(activity, user):
@@ -66,7 +65,7 @@ def maybe_close_deliberation_on_full_vote(activity):
     （否则会虚增票数提前关闭）。在 ``cast_ballot`` 里调用（只有投票会改变票数）。
     逐行条件更新保证并发安全。
     """
-    if activity.type != "deliberation" or calc_state(activity) != OPEN:
+    if not kind_for(activity).is_deliberation or calc_state(activity) != OPEN:
         return False
     from accounts.models import verified_member_count, verified_members
 
@@ -92,9 +91,10 @@ def cast_ballot(*, activity, user, option_ids, ip_address=None, device_id=""):
     一设备一张。游客票另记 IP 与设备标识（审计），登录票不记（身份即凭据）。
     """
     if not can_vote(activity, user):
-        if activity.type not in ("deliberation", "exhibition"):
+        kind = kind_for(activity)
+        if not kind.supports_voting:
             raise BallotError("仅众议/展示可以投票")
-        if activity.type == "exhibition" and not activity.voting_enabled:
+        if kind.is_exhibition and not activity.voting_enabled:
             raise BallotError("该展示未启用投票")
         if calc_state(activity) != OPEN:
             raise BallotError("投票已结束")

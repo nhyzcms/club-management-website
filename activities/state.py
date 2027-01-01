@@ -15,7 +15,8 @@ transition」这条纪律兜着。漏一个入口，判定就错。
 
 本模块把「此刻真实状态」变成一次纯计算：读 ``type`` / ``status`` /
 ``start_at`` / ``end_at``，不写库、不发通知、不碰缓存。**所有判断走这里；
-落库的 ``status`` 只用于展示、筛选、排序。**
+落库的 ``status`` 只用于展示、筛选、排序。** 具体按活动类型的差异行为在
+:mod:`activities.kinds` 的 ``ActivityKind`` 派生类里。
 
 ## 两种状态维度
 
@@ -28,30 +29,25 @@ transition」这条纪律兜着。漏一个入口，判定就错。
 
 from django.utils import timezone
 
-# 状态常量（与 models.STATUS_CHOICES 逐字对齐）
-SCHEDULED = "scheduled"    # 排期：start_at 之前，待开始
-OPEN = "open"              # 众议 / 展示 / 调研：进行中
-CLOSED = "closed"          # 众议 / 展示 / 调研：已截止或已手动终结
-COLLECTING = "collecting"  # 征集：收件中
-REVIEWING = "reviewing"    # 征集：复审中
-ARCHIVED = "archived"      # 征集：已归档
-
-# 时间窗驱动的类型：状态完全由 start_at / end_at 决定。
-TIMED_TYPES = frozenset({"deliberation", "exhibition", "survey"})
-# 工作流驱动的类型：状态由人工 / 满额推进，时钟只决定「还要不要收件」。
-WORKFLOW_TYPES = frozenset({"collection"})
-
-# 征集的工作流档位（只有这三个对 collection 有意义）
-COLLECTION_STATES = frozenset({COLLECTING, REVIEWING, ARCHIVED})
-
-# 已结束的档位：closed（时间窗类截止 / 手动终结）与 archived（征集归档）。
-ENDED_STATES = frozenset({CLOSED, ARCHIVED})
+from .kinds import (  # noqa: F401  （常量与类型集合在此再导出，历史导入点仍有效）
+    ARCHIVED,
+    CLOSED,
+    COLLECTION_STATES,
+    COLLECTING,
+    ENDED_STATES,
+    OPEN,
+    REVIEWING,
+    SCHEDULED,
+    TIMED_TYPES,
+    WORKFLOW_TYPES,
+    kind_for,
+)
 
 
 def calc_state(activity, now=None) -> str:
     """此刻的真实状态。纯函数，不写库。
 
-    优先级：
+    按活动类型委托给 ``ActivityKind.calc_state``：
 
     1. 落库 ``status == closed`` → 终态，不回退（手动 close / 提前结算的意图优先）；
     2. ``start_at`` 在未来 → ``scheduled``（时钟说还没开始，无论落库状态）；
@@ -60,37 +56,8 @@ def calc_state(activity, now=None) -> str:
     4. 征集 → 落库工作流态（``collecting`` / ``reviewing`` / ``archived``）；
     5. ``end_at`` 已过 → ``closed``（``end_at`` 为空 = 长期活动，永不到期）；
     6. 否则 ``open``。
-
-    第 2、3 步的差别是有意的：第 2 步让「排期已到点但快照没翻转」正确落到开放态，
-    第 3 步让「没有排期时间」的存量行不被误判为已开放。
     """
-    now = now or timezone.now()
-
-    if activity.status == CLOSED:
-        return CLOSED
-
-    if activity.start_at is not None and activity.start_at > now:
-        return SCHEDULED
-
-    if activity.status == SCHEDULED and activity.start_at is None:
-        return SCHEDULED
-
-    # 脏数据防御：时间窗类不会进入征集档位。库里若真有这种行（历史脚本 / 手工改库），
-    # 一律按「已结束」处理——这是唯一安全的方向：宁可多拦一次写，也不能因为
-    # status 不认识就回落成 open 而放宽守卫（旧逻辑读 status 时这类行是 False）。
-    if activity.type in TIMED_TYPES and activity.status in COLLECTION_STATES:
-        return CLOSED
-
-    if activity.type in WORKFLOW_TYPES:
-        # 落库态若是排期（start_at 已过但还没翻转），惰性结果就是「收件中」。
-        if activity.status in COLLECTION_STATES:
-            return activity.status
-        return COLLECTING
-
-    if activity.end_at is not None and activity.end_at <= now:
-        return CLOSED
-
-    return OPEN
+    return kind_for(activity).calc_state(activity, now)
 
 
 def has_started(activity, now=None) -> bool:
@@ -119,17 +86,9 @@ def is_ended(activity, now=None) -> bool:
 def accepting_submissions(activity, now=None) -> bool:
     """征集此刻是否收件：阶段 = ``collecting`` **且** 未过截止。
 
-    这是 B3 修掉的已知偏差。此前 ``can_submit`` 只看 ``status == collecting``，
-    而 ``transition_overdue`` 的 ``type__in`` 不含 ``collection``——结果是
-    **征集过了 ``end_at`` 仍然收稿**，直到有人手动「结束收件」。
-    判定搬到这里之后，过期即刻停止收件；落库阶段由
-    ``lifecycle.transition_overdue_collections`` 跟上（展示一致）。
+    具体规则在 ``CollectionKind.accepting_submissions``；其他类型恒为 False。
     """
-    if activity.type not in WORKFLOW_TYPES:
-        return False
-    if calc_state(activity, now) != COLLECTING:
-        return False
-    return not past_end(activity, now)
+    return kind_for(activity).accepting_submissions(activity, now)
 
 
 def can_respond_now(activity, now=None) -> bool:

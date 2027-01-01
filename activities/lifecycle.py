@@ -22,6 +22,8 @@ from django.utils import timezone
 from common.api_errors import PublicError
 from common.transaction_locks import transaction_key_lock
 
+from .kinds import initial_status as _initial_status
+from .kinds import kind_for
 from .state import (  # noqa: F401  （常量在此再导出，历史导入点仍有效）
     ARCHIVED,
     CLOSED,
@@ -46,13 +48,7 @@ def initial_status(activity_type, start_at=None):
 
     供序列化器 create 共用的单一事实源。``start_at`` 为 None 表示不排期（创建即开放）。
     """
-    if start_at is not None and start_at > timezone.now():
-        return SCHEDULED
-    if activity_type in ("deliberation", "exhibition", "survey"):
-        return OPEN
-    if activity_type == "collection":
-        return COLLECTING
-    raise ValueError(f"未知活动类型: {activity_type!r}")
+    return _initial_status(activity_type, start_at)
 
 
 def transition_due_starts():
@@ -65,8 +61,7 @@ def transition_due_starts():
     due = Activity.objects.filter(status=SCHEDULED, start_at__lte=now)
     opened = []
     for activity in due:
-        # 征集 → collecting；众议/展示 → open
-        target = COLLECTING if activity.type == "collection" else OPEN
+        target = kind_for(activity).initial_status(activity.start_at, now=now)
         changed = Activity.objects.filter(pk=activity.pk, status=SCHEDULED).update(
             status=target, updated_at=now,
         )
@@ -104,17 +99,7 @@ def can_edit(activity):
 
 def can_edit_schema(activity):
     """调研问卷 Schema 可否改：类型=调研，且待开始，或开放中尚无作答。"""
-    if activity.type != "survey":
-        return False
-    state = calc_state(activity)
-    if state == SCHEDULED:
-        return True
-    if state == OPEN:
-        qid = activity.questionnaire_id
-        if not qid:
-            return True
-        return not QuestionnaireResponse.objects.filter(questionnaire_id=qid).exists()
-    return False
+    return kind_for(activity).schema_editable(activity, calc_state(activity))
 
 
 def has_member_identity(user):
@@ -186,7 +171,7 @@ def can_respond(activity, user):
 
     审核通过由视图另判；已登录重复提交由视图 + 部分唯一约束收口。
     """
-    if activity.type != "survey" or calc_state(activity) != OPEN:
+    if not kind_for(activity).respond_allowed(activity, calc_state(activity)):
         return False
     return audience_allows(activity, user, need_auth=True)
 
@@ -202,20 +187,14 @@ def can_vote(activity, user):
     """
     if not audience_allows(activity, user, need_auth=True):
         return False
-    state = calc_state(activity)
-    if activity.type == "deliberation":
-        return state == OPEN
-    if activity.type == "exhibition":
-        return activity.voting_enabled and state == OPEN
-    return False
+    return kind_for(activity).vote_allowed(activity, calc_state(activity))
 
 
 def can_rate(activity, user):
     """展示评分守卫：类型=展示、此刻进行中、用户已认证。"""
     return (
         user.is_authenticated
-        and activity.type == "exhibition"
-        and calc_state(activity) == OPEN
+        and kind_for(activity).rate_allowed(activity, calc_state(activity))
     )
 
 
@@ -228,8 +207,7 @@ def can_curate(activity, user):
     """
     return (
         user.is_authenticated
-        and activity.type == "exhibition"
-        and calc_state(activity) in (SCHEDULED, OPEN)
+        and kind_for(activity).curate_allowed(activity, calc_state(activity))
     )
 
 
@@ -241,8 +219,7 @@ def can_edit_exhibit(activity, user):
     """
     return (
         user.is_authenticated
-        and activity.type == "exhibition"
-        and calc_state(activity) == SCHEDULED
+        and kind_for(activity).edit_exhibit_allowed(activity, calc_state(activity))
     )
 
 
@@ -256,12 +233,7 @@ def can_close(activity, user):
         return False
     if not (activity.creator_id == user.pk or user.has_perm("activities.manage_activity")):
         return False
-    state = calc_state(activity)
-    if activity.type in TIMED_TYPES:
-        return state == OPEN
-    if activity.type == "collection":
-        return state == COLLECTING
-    return False
+    return kind_for(activity).close_allowed(activity, calc_state(activity))
 
 
 def can_archive(activity, user):
@@ -273,7 +245,7 @@ def can_archive(activity, user):
         return False
     if not (activity.creator_id == user.pk or user.has_perm("activities.manage_activity")):
         return False
-    return activity.type == "collection" and calc_state(activity) in (COLLECTING, REVIEWING)
+    return kind_for(activity).archive_allowed(activity, calc_state(activity))
 
 
 def archive(activity, user):
@@ -309,7 +281,7 @@ def transition_overdue():
     """
     now = timezone.now()
     overdue = Activity.objects.filter(
-        type__in=("deliberation", "exhibition", "survey"), status=OPEN,
+        type__in=tuple(TIMED_TYPES), status=OPEN,
         end_at__isnull=False, end_at__lte=now,
     )
     closed_pks = []
@@ -385,7 +357,7 @@ def maybe_close_collection_on_cap(activity):
     逐行条件更新（status=collecting）保证并发安全——多个投稿者同时触达上限时只有一个
     请求真正翻转状态。``max_submissions`` 为 None（不限）时永不触发。
     """
-    if activity.type != "collection" or activity.status != COLLECTING:
+    if not kind_for(activity).is_collection or activity.status != COLLECTING:
         return False
     if not activity.max_submissions:
         return False
@@ -401,7 +373,7 @@ def maybe_close_collection_on_cap(activity):
 
 
 # 延迟导入打破 activities 内部循环（lifecycle ↔ models 同 app，无环；保留供未来跨引用）。
-from .models import Activity, Exhibit, ExhibitRating, QuestionnaireResponse, Submission  # noqa: E402
+from .models import Activity, Exhibit, ExhibitRating, Submission  # noqa: E402
 
 
 class SubmissionReviewError(PublicError):
@@ -411,7 +383,7 @@ class SubmissionReviewError(PublicError):
 @transaction.atomic
 def review_submission(activity, submission_id, actor, decision, comment):
     activity = Activity.objects.select_for_update().get(pk=activity.pk)
-    if activity.type != "collection":
+    if not kind_for(activity).is_collection:
         raise SubmissionReviewError("仅征集作品可复审")
     if not activity.review_enabled:
         raise SubmissionReviewError("本征集未启用复审")
