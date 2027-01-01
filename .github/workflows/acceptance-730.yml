@@ -1,0 +1,36 @@
+name: Issue 730 acceptance
+on:
+  pull_request:
+    branches: [develop]
+    paths: [".github/workflows/acceptance-730.yml"]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.head_ref == 'feature/730-readiness' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+        with:
+          python-version: "3.14"
+          enable-cache: false
+      - run: uv sync --frozen
+      - run: .venv/bin/python scripts/dynamic_test.py --suite backend --module common.tests.test_readiness --database postgres --issue 730
+      - name: Internal probe through Basic gate
+        env:
+          DJANGO_DEBUG: "1"
+          TEST_BASIC_AUTH_USER: synthetic
+          TEST_BASIC_AUTH_PASSWORD: synthetic
+          ALLOWED_HOSTS: localhost
+          PORT: "8891"
+        run: |
+          export SECRET_KEY=$(openssl rand -hex 32)
+          .venv/bin/gunicorn -k uvicorn.workers.UvicornWorker --bind 127.0.0.1:8891 config.asgi:application &
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://localhost:8891/healthz/
+          .venv/bin/python scripts/health-probe.py --ready --tcp
