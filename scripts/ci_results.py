@@ -13,7 +13,7 @@ def django(log):
     if not summaries or not outcomes or outcomes[-1][0] != "OK":
         raise ValueError("Django 测试缺少成功结论")
     total = int(summaries[-1])
-    discovered = re.findall(r"Found (\d+) tests?\.", log)
+    discovered = re.findall(r"Found (\d+) test(?:s|\(s\))?\.", log)
     if discovered and int(discovered[-1]) != total:
         raise ValueError("Django 发现与执行的用例数量不一致")
     skipped = re.search(r"\bskipped=(\d+)", outcomes[-1][1])

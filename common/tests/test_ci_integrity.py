@@ -20,7 +20,7 @@ class ResultTests(unittest.TestCase):
     def test_django_requires_real_execution(self):
         self.assertEqual(ci_results.django("Found 3 tests.\nRan 3 tests in 1s\nOK (skipped=1)\n"), 3)
         for log in ("", "Ran 0 tests in 0s\nOK", "Ran 1 test in 1s\nOK (skipped=1)",
-                    "Ran 2 tests in 1s\nFAILED (errors=1)", "Found 2 tests.\nRan 1 test in 1s\nOK"):
+                    "Ran 2 tests in 1s\nFAILED (errors=1)", "Found 2 test(s).\nRan 1 test in 1s\nOK"):
             with self.subTest(log=log), self.assertRaises(ValueError):
                 ci_results.django(log)
 
