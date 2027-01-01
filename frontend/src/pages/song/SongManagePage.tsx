@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useRef, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import AppShell from "../../components/AppShell";
 import MobilePage from "../../components/MobilePage";
 import { isMobileDevice } from "../../utils/device";
@@ -23,7 +23,8 @@ import AITab from "../../components/song/admin/AITab";
 import SubmissionsTab from "../../components/song/admin/SubmissionsTab";
 import StudentsTab from "../../components/song/admin/StudentsTab";
 import AuditTab from "../../components/song/admin/AuditTab";
-import { errMessage } from "../../components/song/admin/pure";
+import ReviewActions from "../../components/song/admin/ReviewActions";
+import { errMessage, fmtTime } from "../../components/song/admin/pure";
 import "../../styles/song.css";
 
 type TabKey =
@@ -445,6 +446,11 @@ export default function SongManagePage() {
     void loadConfig(seasonId);
   }, [canManage, seasonId, loadConfig]);
 
+  const reviewRequest = useRef(0);
+  const updateSubmission = useCallback((row: SongSubmission) => {
+    setQueue((rows) => rows.map((item) => item.id === row.id ? row : item));
+  }, []);
+
   const loadTab = useCallback(async (key: TabKey, sid: number | null) => {
     if (!allowed) return;
     if (key === "config" || key === "ai" || key === "submissions" || key === "audit") return;
@@ -452,7 +458,9 @@ export default function SongManagePage() {
     setError("");
     try {
       if (key === "review") {
+        const request = ++reviewRequest.current;
         const data = await songApi.reviewQueue(sid);
+        if (request !== reviewRequest.current) return;
         setQueue(data.results);
         setReviewWritable(data.writable !== false);
       } else if (key === "pool") {
@@ -476,7 +484,17 @@ export default function SongManagePage() {
 
   useEffect(() => {
     void loadTab(tab, seasonId);
+    return () => {
+      if (tab === "review") {
+        ++reviewRequest.current;
+        setQueue([]);
+      }
+    };
   }, [tab, seasonId, loadTab]);
+
+  const reloadReview = useCallback(() => {
+    void loadTab("review", seasonId);
+  }, [loadTab, seasonId]);
 
   async function loadReport(isoYear?: number, isoWeek?: number) {
     setLoading(true);
@@ -1345,6 +1363,7 @@ export default function SongManagePage() {
                   <p className="song-review-ai">
                     <b>AI：</b>{sub.ai_comment || "（无）"}
                     {sub.ai_confidence != null && <span className="muted"> · 置信度 {sub.ai_confidence}</span>}
+                    {sub.ai_checked_at && <span className="muted"> · {fmtTime(sub.ai_checked_at)}</span>}
                   </p>
                   <p className="song-review-ai">
                     <b>元数据：</b>
@@ -1360,16 +1379,8 @@ export default function SongManagePage() {
                       <input className="input" placeholder="不通过理由（通过可留空）"
                         value={rejectNotes[sub.id] || ""}
                         onChange={(e) => setRejectNotes({ ...rejectNotes, [sub.id]: e.target.value })} />
-                      <div className="song-review-actions">
-                        <button className="btn btn-primary" type="button" disabled={loading}
-                          onClick={() => decide(sub.id, "approve")}>通过</button>
-                        <button className="btn btn-danger" type="button" disabled={loading}
-                          onClick={() => decide(sub.id, "reject")}>不通过</button>
-                        {sub.ai_retryable && (
-                          <button className="btn btn-ghost" type="button" disabled={loading}
-                            onClick={() => void retryAI(sub.id)}>重试 AI 初审</button>
-                        )}
-                      </div>
+                      <ReviewActions sub={sub} loading={loading} decide={decide} retry={retryAI}
+                        update={updateSubmission} reload={reloadReview} />
                     </>
                   )}
                 </article>
