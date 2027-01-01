@@ -13,6 +13,7 @@ import AppShell from "../components/AppShell";
 import CommentSection from "../components/CommentSection";
 import { ICONS } from "../components/icons";
 import "../styles/detail.css";
+import { errMessage } from "../utils/errors";
 
 export default function TaskDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -36,7 +37,7 @@ export default function TaskDetailPage() {
       .then((t) => {
         setTask(t);
       })
-      .catch((err) => setError(err.message))
+      .catch((err) => setError(errMessage(err)))
       .finally(() => setLoading(false));
   }, [id]);
 
@@ -53,8 +54,8 @@ export default function TaskDetailPage() {
       await taskApi.claim(task.id, claimReason);
       await reloadTask();
       setClaimReason("");
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(errMessage(err));
     } finally {
       setClaiming(false);
     }
@@ -66,8 +67,8 @@ export default function TaskDetailPage() {
     try {
       const updated = await taskApi.approveClaim(task.id, claimId);
       setTask(updated);
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(errMessage(err));
     } finally {
       setActionLoading(false);
     }
@@ -79,8 +80,8 @@ export default function TaskDetailPage() {
     try {
       await taskApi.rejectClaim(task.id, claimId);
       await reloadTask();
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(errMessage(err));
     } finally {
       setActionLoading(false);
     }
@@ -92,8 +93,8 @@ export default function TaskDetailPage() {
     try {
       const updated = await taskApi.complete(task.id);
       setTask(updated);
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(errMessage(err));
     } finally {
       setActionLoading(false);
     }
@@ -105,8 +106,8 @@ export default function TaskDetailPage() {
     try {
       const updated = await taskApi.approveCompletion(task.id);
       setTask(updated);
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(errMessage(err));
     } finally {
       setActionLoading(false);
     }
@@ -125,8 +126,8 @@ export default function TaskDetailPage() {
       setTask(updated);
       setShowRejectForm(false);
       setRejectReason("");
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(errMessage(err));
     } finally {
       setActionLoading(false);
     }
@@ -138,8 +139,8 @@ export default function TaskDetailPage() {
     try {
       const updated = await taskApi.cancel(task.id);
       setTask(updated);
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(errMessage(err));
     } finally {
       setActionLoading(false);
     }
@@ -160,8 +161,8 @@ export default function TaskDetailPage() {
       } else {
         setTask(await taskApi.get(task.id));  // tus：附件由服务端 finished 钩子异步建，重新拉取
       }
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(errMessage(err));
     } finally {
       setAttUploading(false);
       setAttProgress(null);
@@ -174,8 +175,8 @@ export default function TaskDetailPage() {
     try {
       await attachmentApi.delete(attachmentId);
       setTask({ ...task, attachments: task.attachments.filter((a) => a.id !== attachmentId) });
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(errMessage(err));
     }
   };
 

@@ -104,7 +104,7 @@ describe("ActivityFormPage · 调研问卷设计", () => {
     fireEvent.click(screen.getByRole("button", { name: "发起活动" }));
 
     await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1));
-    const payload = createMock.mock.calls[0][0] as Record<string, unknown>;
+    const payload = (createMock.mock.calls[0] as unknown as [Record<string, unknown>])[0];
     expect(payload.type).toBe("survey");
     expect(payload.title).toBe("开学问卷");
     expect(payload.schema).toEqual(ONE_QUESTION_SCHEMA);

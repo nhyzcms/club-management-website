@@ -1,8 +1,9 @@
 /** 点歌管理台共用的小工具。 */
 
-export function errMessage(err: unknown): string {
-  const value = err as { message?: string } | null;
-  return value?.message || "操作失败，请稍后重试";
+import { errMessage as sharedErrorMessage } from "../../../utils/errors";
+
+export function errMessage(err: unknown, fallback = "操作失败，请稍后重试"): string {
+  return sharedErrorMessage(err, fallback);
 }
 
 export function fmtTime(iso: string | null | undefined): string {

@@ -6,6 +6,7 @@ import MobilePage from "../components/MobilePage";
 import MemberResultCard, { type MemberPublicResult } from "../components/member/MemberResultCard";
 import { isMobileDevice } from "../utils/device";
 import "../styles/member.css";
+import { errMessage } from "../utils/errors";
 
 interface CheckResult extends MemberPublicResult {
   found: boolean;
@@ -30,10 +31,10 @@ export default function MemberVerifyPage() {
       .then((d: any) => {
         if (alive) setResult(d as CheckResult);
       })
-      .catch((e: any) => {
+      .catch((e) => {
         if (!alive) return;
         if (e?.status === 404) setResult({ found: false });
-        else setErr(e.message || "校验失败，请稍后重试。");
+        else setErr(errMessage(e, "校验失败，请稍后重试。"));
       });
     return () => {
       alive = false;

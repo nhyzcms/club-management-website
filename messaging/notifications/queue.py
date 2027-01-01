@@ -175,7 +175,7 @@ def _process_one(delivery_id: int) -> str:
         try:
             conn = _mail_connection(channel)
             channel.deliver(delivery, connection=conn)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — 投递失败进入重试/终态流程
             _reset_mail_conn()
             return _schedule_retry_or_fail(delivery, exc)
 

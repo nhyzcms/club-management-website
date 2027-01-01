@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 
 import { redirectToStepUp, stepupHeaders } from "../../api/stepup";
 import { securityApi, type TotpRow } from "../../api/security";
+import { errMessage, errStatus } from "../../utils/errors";
 
 /**
  * 滚动密钥（TOTP）面板：绑定 / 确认 / 解绑 / 恢复代码。
@@ -40,12 +41,12 @@ export default function TotpPanel() {
       // 添加因子必须验人：带 step-up grant，或重输登录密码（首次绑定没有因子可验）。
       const d = await securityApi.totpSetup(label.trim(), password, stepupHeaders("manage_totp"));
       setSetup({ id: d.id, secret: d.secret, qr: d.qr });
-    } catch (e: any) {
-      if (e?.status === 403) {
+    } catch (e) {
+      if (errStatus(e) === 403) {
         redirectToStepUp("manage_totp", "/security");
         return;
       }
-      setError(e?.message || "生成失败，请稍后再试。");
+      setError(errMessage(e, "生成失败，请稍后再试。"));
     }
   };
 
@@ -77,12 +78,12 @@ export default function TotpPanel() {
       setLabel("");
       setPassword("");
       load();
-    } catch (err: any) {
-      if (err?.status === 403) {
+    } catch (err) {
+      if (errStatus(err) === 403) {
         redirectToStepUp("manage_totp", "/security");
         return;
       }
-      setError(err?.message || "验证码不正确。");
+      setError(errMessage(err, "验证码不正确。"));
     } finally {
       setBusy(false);
     }
@@ -99,12 +100,12 @@ export default function TotpPanel() {
           : "已解绑该滚动密钥。",
       );
       load();
-    } catch (e: any) {
-      if (e?.status === 403) {
+    } catch (e) {
+      if (errStatus(e) === 403) {
         redirectToStepUp("manage_totp", "/security");
         return;
       }
-      setError(e?.message || "解绑失败。");
+      setError(errMessage(e, "解绑失败。"));
     }
   };
 
@@ -114,12 +115,12 @@ export default function TotpPanel() {
     try {
       const d = await securityApi.recoveryCodes(stepupHeaders("manage_totp"));
       setCodes(d.codes);
-    } catch (e: any) {
-      if (e?.status === 403) {
+    } catch (e) {
+      if (errStatus(e) === 403) {
         redirectToStepUp("manage_totp", "/security");
         return;
       }
-      setError(e?.message || "生成失败。");
+      setError(errMessage(e, "生成失败。"));
     }
   };
 

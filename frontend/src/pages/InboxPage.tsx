@@ -11,6 +11,7 @@ import {
 import { ACTIVITY_TYPE_META } from "../types/activities";
 import { STATUS_LABELS } from "../types/tasks";
 import "../styles/list.css";
+import { errMessage } from "../utils/errors";
 
 function itemTitle(item: InboxItem): string {
   if (item.kind === "activity" && item.activity) return item.activity.title;
@@ -56,12 +57,12 @@ export default function InboxPage() {
       .then((body) => {
         if (body) setItems(body.results);
       })
-      .catch((e: any) => {
+      .catch((e) => {
         if (e?.status === 403 || e?.status === 401) {
           navigate("/profile?tab=verification", { replace: true });
           return;
         }
-        setError(e?.message || "加载失败");
+        setError(errMessage(e, "加载失败"));
         setItems([]);
       });
   }, [navigate]);

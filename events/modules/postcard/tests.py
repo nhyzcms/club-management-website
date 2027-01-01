@@ -2318,8 +2318,11 @@ class ConfigPartialAndPdfTest(TestCase):
         self.config.refresh_from_db()
         second = self.config.announcement_pdf.name
         self.assertTrue(storage.exists(second))
-        # 替换前的旧文件必须被删掉（否则每次换公告都留一个孤儿）
-        self.assertFalse(storage.exists(first))
+        # 固定上传路径可被复用。校验实际内容，并确保改名时不留旧文件。
+        with storage.open(second, "rb") as saved:
+            self.assertEqual(saved.read(), b"%PDF-1.4\ntwo")
+        if first != second:
+            self.assertFalse(storage.exists(first))
 
 
 class RegisterBarcodeRaceTest(TestCase):

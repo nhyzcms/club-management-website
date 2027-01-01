@@ -4,6 +4,7 @@ import { useSitePolicy } from "../../api/sitePolicy";
 import { CARD_NO_IDENTITIES, IDENTITY_OPTIONS } from "../../types/profile";
 import { formatExpiry, formatRemaining, VALIDITY_CHANGED_EVENT, type ValiditySummary } from "../../utils/validity";
 import "../../styles/profile.css";
+import { errMessage } from "../../utils/errors";
 
 // 前后端契约（#36）：通道集 + 通道对象键集，与后端 /auth/verification/ 对齐
 // （accounts.tests_verification.VerificationPanelContractTest 钉死，防漂移）。
@@ -36,7 +37,7 @@ const CHANNEL_META: Record<string, { label: string; desc: string }> = {
     desc: "后台将账号委任为管理员或超级管理员时，身份即视为已认证，无需再走邮箱或人工通道。",
   },
   email: { label: "邮箱认证", desc: "绑定并认证一个邮箱即可成为已认证用户。" },
-  manual: { label: "实名认证", desc: "提交身份证明，由管理员审核通过即成为已认证用户。" },
+  manual: { label: "实名认证", desc: "提交身份证明，由管理员审核通过；用于需要实名认证的场景。" },
   authcode: { label: "认证码", desc: "持有管理员发放的认证码时，输入码即可完成认证。" },
 };
 
@@ -126,7 +127,7 @@ function EmailCard({ card, onChanged, closed }: { card: ChannelCard; onChanged: 
         setMsg(r?.message || "认证邮件已发送，请查收。");
         onChanged();
       })
-      .catch((e: any) => setErr(e?.message || "发送失败"))
+      .catch((e) => setErr(errMessage(e, "发送失败")))
       .finally(() => setSubmitting(false));
   };
 
@@ -194,7 +195,7 @@ function ManualCard({ card, onChanged, closed }: { card: ChannelCard; onChanged:
         setFiles(null);
         onChanged();
       })
-      .catch((e: any) => setErr(e.message || "提交失败"))
+      .catch((e) => setErr(errMessage(e, "提交失败")))
       .finally(() => setSubmitting(false));
   };
 
@@ -255,7 +256,7 @@ function CodeCard({ card, onChanged, closed }: { card: ChannelCard; onChanged: (
         setCodeInput("");
         onChanged();
       })
-      .catch((e: any) => setErr(e.message || "兑换失败"))
+      .catch((e) => setErr(errMessage(e, "兑换失败")))
       .finally(() => setSubmitting(false));
   };
 
@@ -287,7 +288,7 @@ export default function VerificationPanel() {
   const load = () => {
     api.verificationStatus()
       .then((d: any) => setData(d as VerificationStatus))
-      .catch((e: any) => setErr(e.message || "加载失败"));
+      .catch((e) => setErr(errMessage(e, "加载失败")));
     // 有效期口径与弹窗同源（ADR-0041），面板上直接给出「到期时间 / 剩余天数」。
     api.accountValidity()
       .then((d: any) => setValidity(d as ValiditySummary))
@@ -321,13 +322,17 @@ export default function VerificationPanel() {
   const approvedLabel = approved
     ? (CHANNEL_META[approved.channel]?.label ?? approved.channel)
     : "";
+  const manual = data.channels.find((c) => c.channel === "manual");
+  const canSupplementRealName =
+    !!approved && approved.channel !== "manual" && !!manual
+    && (manual.status === "none" || manual.status === "rejected");
 
   return (
     <div className="card card-pad">
       <h2 className="profile-panel-title">账号认证</h2>
       <p className="muted verify-overview">
         {data.is_verified
-          ? `你的账号已通过${approvedLabel ? `「${approvedLabel}」` : "认证通道"}完成认证，其余认证方式已自动标记为「无需再次认证」，无需重复操作。`
+          ? `你的账号已通过${approvedLabel ? `「${approvedLabel}」` : "认证通道"}完成认证，其余认证方式已自动标记为「无需再次认证」，无需重复操作${canSupplementRealName ? "；实名认证仍可继续提交，用于需要实名认证的场景" : ""}。`
           : "你的账号尚未认证（访客）——完成下列任一通道即成为已认证用户，解锁发帖 / 发消息 / 建申报等。"}
       </p>
       {validity && (

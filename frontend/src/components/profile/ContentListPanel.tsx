@@ -79,7 +79,7 @@ export default function ContentListPanel({ userId, type }: Props) {
         setItems(d.results as ContentItem[]);
         setHasMore(d.next != null);
       })
-      .catch((e: any) => setError(e.status === 403 ? "无权查看" : "加载失败"));
+      .catch((e) => setError(e.status === 403 ? "无权查看" : "加载失败"));
   }, [userId, type]);
 
   const loadMore = async () => {

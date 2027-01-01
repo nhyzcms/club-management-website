@@ -69,6 +69,20 @@ class ManualSubmitTest(TestCase):
         self.assertEqual(self.user.identity_record.pending_card_no, "A123")
         self.assertFalse(is_verified(self.user))  # pending 不算已认证
 
+    def test_submit_allowed_after_other_channel_verified(self):
+        """邮箱已认证后仍可提交实名认证（不因单一认证路径被收口）。"""
+        Verification.objects.create(
+            user=self.user, channel=Verification.CHANNEL_EMAIL,
+            status=Verification.STATUS_APPROVED, identifier="u@163.com",
+            verified_at=timezone.now(),
+            expires_at=timezone.now() + timedelta(days=30),
+        )
+        self.assertTrue(is_verified(self.user))
+        resp = self._submit(self._client())
+        self.assertEqual(resp.status_code, 200, resp.content)
+        v = Verification.objects.get(user=self.user, channel=Verification.CHANNEL_MANUAL)
+        self.assertEqual(v.status, Verification.STATUS_PENDING)
+
     def test_submit_requires_card_no_for_card_identities(self):
         """在校生 / 毕业生：实名认证必须一起交校牌号。"""
         for ident in ("student", "graduate"):

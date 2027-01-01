@@ -44,8 +44,9 @@ export default function CollectionPanel({
   const isOwner = !!user && a.creator?.id === user.id;
   const isReviewer = !!user && (!!user.can_review_collections || isOwner);
   const needMember = a.audience === "member_only" && !a.viewer_is_member;
+  const needRealName = a.audience === "real_name" && !!user && a.viewer_is_real_name_verified === false;
   const canSubmit =
-    a.status === "collecting" && !a.my_submission && !hideSubmit && !!user && !needMember;
+    a.status === "collecting" && !a.my_submission && !hideSubmit && !!user && !needMember && !needRealName;
 
   const doReview = async (sid: number, decision: "accepted" | "rejected") => {
     setBusy(true); setError("");
@@ -73,6 +74,12 @@ export default function CollectionPanel({
               ? "本次征集仅社员可投稿；你的账号尚未绑定社员名册，如需参与请联系社长或管理员。"
               : "本次征集仅社员可投稿，请先登录。"}
           </div>
+        </div>
+      )}
+
+      {a.status === "collecting" && !a.my_submission && !hideSubmit && needRealName && (
+        <div className="card card-pad" style={{ marginTop: "var(--s-4)" }}>
+          <div className="hint">本次征集需要完成实名认证后才能投稿；请先到「账号认证」提交实名认证材料。</div>
         </div>
       )}
 

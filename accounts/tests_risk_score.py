@@ -6,6 +6,8 @@
 import hashlib
 import json
 import time
+from datetime import date
+from unittest.mock import patch
 
 from django.core.cache import cache
 from django.test import RequestFactory, TestCase, override_settings
@@ -89,7 +91,13 @@ class ChallengeTest(TestCase):
         self.assertIn("觉之瞳", body)
         self.assertIn("古明地 觉", body)
         self.assertIn('id="satori-line"', body)
-        self.assertIn("先让我读一读你的心声", body)
+        self.assertIn("完成一次安全验证", body)
+        self.assertIn("怨灵", body)
+        self.assertIn("看穿异常", body)
+        self.assertIn("心声", body)
+        self.assertNotIn("读心风控", body)
+        self.assertNotIn("读心验证", body)
+        self.assertNotIn("读心", body)
         self.assertNotIn("30 分钟", body)
         self.assertNotIn("难度", body)
         self.assertNotIn("已尝试", body)
@@ -221,6 +229,10 @@ class SelfLearningTest(TestCase):
     def setUp(self):
         cache.clear()
         set_policy(risk_score_enabled=True)
+
+    def test_daily_bucket_uses_same_date_as_report(self):
+        with patch.object(risk_score.timezone, "localdate", return_value=date(2030, 1, 2)):
+            self.assertEqual(risk_score._day(), "20300102")
 
     def test_hints_need_min_samples(self):
         risk_score.note_signal("192.0.2.1/32", "r1_scan")

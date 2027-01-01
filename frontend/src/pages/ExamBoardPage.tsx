@@ -28,6 +28,7 @@ import { useLoginModal } from "../components/LoginModalProvider";
 import { speakMascot } from "../components/mascot/speak";
 import { isMobileDevice } from "../utils/device";
 import "../styles/exam-board.css";
+import { errMessage, errKind } from "../utils/errors";
 
 const SYNC_INTERVAL = 5 * 60 * 1000;
 const WARN_SECONDS = 15 * 60;
@@ -771,13 +772,13 @@ export default function ExamBoardPage() {
       await refresh();
       applyExam(saved, saved.batches[0]?.id ?? null);
       setIsModalOpen(false);
-    } catch (e: any) {
-      if (e?.apiError?.kind === "auth") {
+    } catch (e) {
+      if (errKind(e) === "auth") {
         setIsModalOpen(false);
         openLogin();
         return;
       }
-      setSaveError(e?.message || "保存失败");
+      setSaveError(errMessage(e, "保存失败"));
     } finally {
       setSaving(false);
     }
@@ -801,13 +802,13 @@ export default function ExamBoardPage() {
       setErrataText("");
       setErrataFile(null);
       setIsModalOpen(false);
-    } catch (e: any) {
-      if (e?.apiError?.kind === "auth") {
+    } catch (e) {
+      if (errKind(e) === "auth") {
         setIsModalOpen(false);
         openLogin();
         return;
       }
-      setSaveError(e?.message || "发布失败");
+      setSaveError(errMessage(e, "发布失败"));
     } finally {
       setSaving(false);
     }
@@ -818,8 +819,8 @@ export default function ExamBoardPage() {
     try {
       const result = await examApi.dismissErrata(exam?.id);
       await recycleIds(result.ids ?? errataList.map((row) => row.id));
-    } catch (e: any) {
-      setSaveError(e?.message || "撤回失败");
+    } catch (e) {
+      setSaveError(errMessage(e, "撤回失败"));
     } finally {
       setSaving(false);
     }

@@ -36,7 +36,9 @@ env:
 jobs:
   sync-build-deploy:
     name: sync-build-deploy
-    if: github.event_name == 'workflow_dispatch' || vars.TEST_ENV_ENABLED == 'true'
+    if: github.ref == 'refs/heads/develop' && (github.event_name == 'workflow_dispatch' || vars.TEST_ENV_ENABLED == 'true')
+    outputs:
+      apply: ${{ steps.apply.outcome }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -106,6 +108,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push test image
+        id: image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -146,6 +149,7 @@ jobs:
                 "$TEST_SSH_USER@$TEST_SSH_HOST" sync
 
       - name: Deploy
+        id: apply
         env:
           TEST_SSH_HOST: ${{ secrets.TEST_SSH_HOST }}
           TEST_SSH_PORT: ${{ secrets.TEST_SSH_PORT }}
@@ -156,14 +160,91 @@ jobs:
               -o BatchMode=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 \
               "$TEST_SSH_USER@$TEST_SSH_HOST" "deploy test-${{ steps.merge.outputs.sha }}"
 
+      # SHA 和版本里可能包含与短密钥相同的数字，跨 job 输出会被 Actions 整项丢弃。
+      # 只取公开的版本字段与镜像摘要，不传递完整构建上下文或环境。
+      - name: Record applied build
+        id: manifest
+        continue-on-error: true
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          jq -e --arg sha "$(git rev-parse HEAD)" --arg digest "$DIGEST" \
+            'select(.commit == $sha) | {commit, version, built_at, digest: $digest}' \
+            build_info.json > "$RUNNER_TEMP/applied.json"
+      - name: Share applied build
+        if: steps.manifest.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: applied-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/applied.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Job summary
         if: always()
         run: |
           {
             echo "## Test Env"
+            echo "- 构建推送（stage） ${{ steps.image.outcome }}"
+            echo "- 实际部署（apply） ${{ steps.apply.outcome }}"
             echo
             echo "- **状态**: \`${{ job.status }}\`"
             echo "- **提交**: \`${{ steps.merge.outputs.sha }}\`"
             echo "- **镜像**: \`${IMAGE}:test-${{ steps.merge.outputs.sha }}\`"
             echo "- **入口**: https://8.153.145.175:52603/ （宿主 nginx TLS + HTTP Basic）"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  observe-test:
+    name: Read-only test acceptance
+    needs: sync-build-deploy
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/develop' &&
+      needs.sync-build-deploy.outputs.apply == 'success'
+    permissions:
+      contents: read
+    environment: test-smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Load applied build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: applied-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/manifest
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Prepare Chromium
+        id: browser
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts
+          npx --no-install playwright install --with-deps chromium
+      - name: Observe applied revision
+        id: observe
+        if: ${{ !cancelled() }}
+        env:
+          APPLY_OUTCOME: ${{ needs.sync-build-deploy.outputs.apply }}
+          BROWSER_SETUP: ${{ steps.browser.outcome }}
+          TEST_BASIC_AUTH_USER: ${{ secrets.TEST_BASIC_AUTH_USER }}
+          TEST_BASIC_AUTH_PASSWORD: ${{ secrets.TEST_BASIC_AUTH_PASSWORD }}
+        run: python3 -m scripts.test_env_acceptance
+      - name: Archive sanitized reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: test-acceptance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/test-acceptance/report.json
+            ${{ runner.temp }}/test-acceptance/report.md
+          if-no-files-found: error
+          retention-days: 14
+      - if: failure()
+        run: echo "::warning::测试环境验收或报告归档异常，请查看任务摘要。"

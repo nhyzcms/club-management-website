@@ -12,6 +12,7 @@ import {
   notificationTitle,
 } from "../types/messaging";
 import "../styles/mobile-work.css";
+import { errMessage } from "../utils/errors";
 
 /**
  * 手机版通知中心（/#/m/notifications）。
@@ -40,8 +41,8 @@ export default function MobileNotificationsPage() {
       setTotal(typeof data.count === "number" ? data.count : (data.results || []).length);
       setPage(nextPage);
       setError("");
-    } catch (e: any) {
-      setError(e?.message || "加载失败");
+    } catch (e) {
+      setError(errMessage(e, "加载失败"));
       if (replace) setItems([]);
     } finally {
       setLoading(false);
@@ -88,8 +89,8 @@ export default function MobileNotificationsPage() {
     try {
       await messagingApi.markAllNotificationsRead();
       await load(1, true);
-    } catch (e: any) {
-      setError(e?.message || "操作失败");
+    } catch (e) {
+      setError(errMessage(e, "操作失败"));
     } finally {
       setBusy(false);
     }

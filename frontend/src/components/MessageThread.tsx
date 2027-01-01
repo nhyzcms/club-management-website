@@ -9,6 +9,7 @@ import type { TaskUser } from "../types/tasks";
 import Avatar from "./Avatar";
 import { highlightMentions, MentionInput } from "./MentionField";
 import "../styles/messages.css";
+import { errMessage } from "../utils/errors";
 
 type MessageThreadProps = Parameters<typeof ConversationThread>[0];
 
@@ -163,8 +164,8 @@ function ConversationThread({
       setInput("");
       countRef.current += 1;
       onCountChange?.(countRef.current);
-    } catch (err: any) {
-      setError(err?.message || "发送失败");
+    } catch (err) {
+      setError(errMessage(err, "发送失败"));
     } finally {
       setSending(false);
     }
@@ -175,8 +176,8 @@ function ConversationThread({
     try {
       const updated = await messagingApi.retractMessage(conversationId, m.id);
       setMessages((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
-    } catch (err: any) {
-      setError(err?.message || "撤回失败");
+    } catch (err) {
+      setError(errMessage(err, "撤回失败"));
     }
   };
 

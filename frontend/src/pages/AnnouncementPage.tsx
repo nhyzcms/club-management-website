@@ -9,6 +9,7 @@ import { formatPublishedAt } from "../types/announcements";
 import { isMobileDevice } from "../utils/device";
 import { rememberAnnouncementSeen } from "../utils/announcementSeen";
 import "../styles/announcement.css";
+import { errMessage } from "../utils/errors";
 
 /**
  * 公告详情 ``/#/announcements/:id``（ADR-0042）。
@@ -38,8 +39,8 @@ export default function AnnouncementPage() {
         rememberAnnouncementSeen(data.id);
         announcementsApi.markRead(data.id).catch(() => {});
       })
-      .catch((e: any) => {
-        setError(e?.kind === "not_found" ? "公告不存在或已下线。" : (e?.message || "加载失败"));
+      .catch((e) => {
+        setError(e?.kind === "not_found" ? "公告不存在或已下线。" : (errMessage(e, "加载失败")));
       });
   }, [id]);
 

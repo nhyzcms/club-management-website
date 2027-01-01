@@ -7,6 +7,7 @@ import { tutorialApi } from "../api/tutorials";
 import "../styles/form.css";
 import "../styles/list.css";
 import "../styles/detail.css";
+import { errMessage } from "../utils/errors";
 
 export default function TutorialFormPage() {
   const navigate = useNavigate();
@@ -33,8 +34,8 @@ export default function TutorialFormPage() {
     try {
       const created = await tutorialApi.create(fd);
       navigate(`/tutorials/${created.id}`);
-    } catch (e: any) {
-      setError(e?.message || "上传失败");
+    } catch (e) {
+      setError(errMessage(e, "上传失败"));
     } finally {
       setSaving(false);
     }

@@ -14,14 +14,14 @@ test.describe("改密安全验证（独立账号 e2e_stepup）", () => {
 
   test("改密码需安全验证：安全问题作答复验一次，10 分钟内免复验", async ({ page }) => {
     // API 登录专属账号（独立会话）
-    await page.goto("/");
-    await page.request.get("/auth/csrf/");
+    // 先在空白页完成 API 登录，避免首页初始化与测试同时请求 CSRF、覆盖彼此的 Cookie。
+    expect((await page.request.get("/auth/csrf/")).status()).toBe(200);
     const csrf = (await page.context().cookies()).find((c) => c.name === "csrftoken")?.value ?? "";
     const resp = await page.request.post("/auth/login/", {
       headers: { "X-CSRFToken": csrf },
       data: { username: "e2e_stepup", password: "e2e-pass-123" },
     });
-    expect(resp.ok()).toBeTruthy();
+    expect(resp.status()).toBe(200);
 
     await page.goto("/#/security");
     await page.getByRole("button", { name: /修改密码/ }).click();

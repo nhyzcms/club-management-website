@@ -201,7 +201,7 @@ def _send_verification_email(user):
             recipient_list=[email],
             fail_silently=True,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 — 邮件发送/注册兜底失败记录日志并返回错误
         logger.exception("发送邮箱认证邮件失败: user_pk=%s", user.pk)
 
 
@@ -398,8 +398,10 @@ def verification_status_view(request):
     （见契约测试）。``is_verified`` 已含有效期判定（ADR-0041），键集契约保持不变。
 
     单一认证路径：账号已认证（任一通道 approved 且未过期）后，其余通道一律返回派生状态
-    ``not_required``（「无需再次认证」），前端据此收掉表单。该状态**不落库**——认证过期后
-    ``is_verified`` 回落为 False，通道自动恢复真实状态、可重新申请，无需数据迁移或补偿任务。
+    ``not_required``（「无需再次认证」），前端据此收掉表单；唯一例外是 **实名认证
+    （manual）**——通过邮箱 / 认证码 / 委任认证后仍可继续提交实名材料，状态按真实值返回，
+    方便需要实名核验的场景。该状态**不落库**——认证过期后 ``is_verified`` 回落为 False，
+    通道自动恢复真实状态、可重新申请，无需数据迁移或补偿任务。
     """
     user = request.user
     rows = {v.channel: v for v in user.verifications.all()}
@@ -416,8 +418,13 @@ def verification_status_view(request):
         v = rows.get(channel)
         status = v.status if v else "none"
         # 已认证时，除生效中的那条 approved 通道外都收口为「无需再次认证」。
-        # active_channels 非空是保险：万一 is_verified 与本次查询不一致，不要把每张卡都锁死。
-        if verified and active_channels and channel not in active_channels:
+        # 实名认证例外：其他通道认证通过后仍允许继续实名认证。
+        if (
+            verified
+            and active_channels
+            and channel not in active_channels
+            and channel != Verification.CHANNEL_MANUAL
+        ):
             status = Verification.STATUS_NOT_REQUIRED
         channels.append({
             "channel": channel,
@@ -480,7 +487,7 @@ def _send_bind_email(user, email: str) -> None:
             recipient_list=[email],
             fail_silently=True,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 — 邮件发送/注册兜底失败记录日志并返回错误
         logger.exception("发送邮箱绑定确认邮件失败: user_pk=%s", user.pk)
 
 
@@ -1063,7 +1070,7 @@ def stepup_email_send_view(request):
         stepup.send_email_code(user)
     except stepup.StepUpError as exc:
         return JsonResponse(exc.payload(message_key="error"), status=400)
-    except Exception:
+    except Exception:  # noqa: BLE001 — 邮件发送/注册兜底失败记录日志并返回错误
         logger.exception("发送安全验证码失败：user_pk=%s", user.pk)
         return JsonResponse({"error": "邮件发送失败，请稍后重试。"}, status=500)
     return JsonResponse({"message": "验证码已发送，请查收邮件。"})
@@ -1595,7 +1602,7 @@ def register_view(request):
             return _duplicate_registration_response(duplicate)
         logger.exception("注册建号约束失败: username=%s", username)
         return JsonResponse({"error": "注册失败，请稍后重试。"}, status=500)
-    except Exception:
+    except Exception:  # noqa: BLE001 — 邮件发送/注册兜底失败记录日志并返回错误
         logger.exception("注册建号失败: username=%s", username)
         return JsonResponse({"error": "注册失败，请稍后重试。"}, status=500)
 

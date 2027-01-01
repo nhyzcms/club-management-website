@@ -79,7 +79,17 @@ export interface SongQuotas {
   class_locked: boolean;
 }
 
+export interface SongRereviewJob {
+  submission_id: number;
+  job_id: string;
+  status: "running" | "succeeded" | "failed" | "skipped";
+  detail: string;
+  result?: SongSubmission;
+}
+
 export interface SongSubmission {
+  ai_checked_at?: string | null;
+  ai_rereview?: SongRereviewJob | null;
   id: number;
   title: string;
   artist: string;
@@ -663,6 +673,10 @@ export const songApi = {
       method: "POST",
       body: JSON.stringify({ action, version, note }),
     }),
+  startSubmissionRereview: (id: number): Promise<SongRereviewJob> =>
+    request(`/admin/submissions/${id}/ai-rereview/`, { method: "POST" }),
+  getSubmissionRereview: (id: number, job_id: string): Promise<SongRereviewJob> =>
+    request(withQuery(`/admin/submissions/${id}/ai-rereview/`, { job_id })),
   aiRetry: (id: number) =>
     request(`/admin/submissions/${id}/ai-retry/`, { method: "POST" }),
   pool: (seasonId?: number | null): Promise<{

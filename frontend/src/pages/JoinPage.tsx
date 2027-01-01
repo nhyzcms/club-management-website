@@ -8,6 +8,7 @@ import { recruitmentApi } from "../api/recruitment";
 import { newsApi } from "../api/news";
 import "../styles/detail.css";
 import "../styles/form.css";
+import { errMessage } from "../utils/errors";
 
 export default function JoinPage() {
   const navigate = useNavigate();
@@ -49,8 +50,8 @@ export default function JoinPage() {
       const saved = await recruitmentApi.updateNotice(draft);
       applyNotice(saved.content || draft);
       setEditing(false);
-    } catch (e: any) {
-      setSaveError(e?.message || "保存失败");
+    } catch (e) {
+      setSaveError(errMessage(e, "保存失败"));
     } finally {
       setSaving(false);
     }

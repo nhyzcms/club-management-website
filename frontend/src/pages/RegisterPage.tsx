@@ -11,6 +11,7 @@ import { useLoginModal } from "../components/LoginModalProvider";
 import { useTurnstile } from "../turnstile";
 import { CARD_NO_IDENTITIES, IDENTITY_OPTIONS, TEACHER_DEPARTMENT_OPTIONS } from "../types/profile";
 import type { MemberIdentityStatus } from "../types/member";
+import { errMessage, errKind } from "../utils/errors";
 
 /**
  * 注册页（ADR-0006 注册↔认证分离，2026-09 修订）：建登录身份（用户名 + 双密码 + Turnstile）
@@ -104,11 +105,11 @@ export default function RegisterPage() {
       setMemberLoading(true);
       api.memberIdentity()
         .then((d: any) => setMemberStatus(d as MemberIdentityStatus))
-        .catch((e: any) => setMemberErr(e.message || ""))
+        .catch((e) => setMemberErr(errMessage(e, "")))
         .finally(() => setMemberLoading(false));
-    } catch (err: any) {
-      setError(err?.message || "注册失败，请稍后重试。");
-      const kind = err?.apiError?.kind;
+    } catch (err) {
+      setError(errMessage(err, "注册失败，请稍后重试。"));
+      const kind = errKind(err);
       setDuplicate(kind === "account_exists" || kind === "account_deleted");
       resetTurnstile();
     } finally {

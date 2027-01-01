@@ -15,6 +15,7 @@ import MessageThread from "../components/MessageThread";
 import UserSearchSelect, { type SelectUser } from "../components/UserSearchSelect";
 import { useLoginModal } from "../components/LoginModalProvider";
 import "../styles/messages.css";
+import { errMessage } from "../utils/errors";
 
 const PAGE_SIZE = 20;
 
@@ -87,8 +88,8 @@ export default function MessagePage() {
       await refetch();
       setActiveConv(conv);
       navigate(`/messages/${conv.id}`, { replace: true });
-    } catch (e: any) {
-      setStartError(e?.message || "无法发起私信");
+    } catch (e) {
+      setStartError(errMessage(e, "无法发起私信"));
     } finally {
       setStarting(false);
     }

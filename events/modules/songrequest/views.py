@@ -31,9 +31,10 @@ from rest_framework.views import APIView
 from accounts.models import is_verified
 from common import ai_openai, ai_search
 from common.api_errors import PublicValueError
-from common.http_cache import revalidate_json
+from common.http_cache import revalidate_anonymous_json, revalidate_json
 
 from . import ai as ai_mod
+from . import rereview_jobs
 from . import announcements as announcement_mod
 from . import snapshots
 from .defaults import RULE_FIELDS, default_rule_values
@@ -440,6 +441,17 @@ def _grades_payload(season, *, include_inactive: bool = False) -> list[dict]:
     return rows
 
 
+def _portal_grades(season, *, authenticated: bool) -> list[dict]:
+    if season is None or authenticated:
+        return _grades_payload(season)
+    # 访客只展示选项。已登录学生和管理端始终看到最新配置。
+    return cache.get_or_set(
+        f"songrequest:public-grades:v1:{season.pk}",
+        lambda: _grades_payload(season),
+        timeout=15,
+    )
+
+
 def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
     data = {
         "id": sub.pk,
@@ -475,6 +487,7 @@ def _submission_payload(sub: SongSubmission, *, teacher: bool = False) -> dict:
             "grade_key": sub.student.grade.key if sub.student.grade_id else "",
             "class_name": sub.student.klass.name if sub.student.klass_id else "",
         }
+        data["ai_checked_at"] = sub.ai_checked_at.isoformat() if sub.ai_checked_at else None
         data["ai_verdict"] = sub.ai_verdict
         data["ai_confidence"] = sub.ai_confidence
         data["appeal_requested"] = sub.appeal_requested
@@ -634,7 +647,7 @@ class PortalView(APIView):
             "suspended": suspended,
             "suspend_reason": (season.suspend_reason or "") if suspended else "",
             "announcement": _announcement_payload(announcement, acknowledged=acknowledged, preview_only=True),
-            "grades": [] if suspended else _grades_payload(season),
+            "grades": [] if suspended else _portal_grades(season, authenticated=is_authenticated),
             "rule": None if suspended else _rule_payload(season),
             "me": None,
             "queue": [],
@@ -680,7 +693,7 @@ class PortalView(APIView):
                     and getattr(identity_record, "identity", "") in SONG_IDENTITIES
                 )
             )
-        return Response(payload)
+        return revalidate_anonymous_json(request, Response(payload))
 
 
 class ProfileView(APIView):
@@ -1563,6 +1576,7 @@ class AdminReviewQueueView(APIView):
         # 已归档学期只读，不再改写它的状态。
         if season.status != SongSeason.STATUS_ARCHIVED:
             ai_mod.sweep_stuck(season, actor=request.user)
+        jobs = rereview_jobs.active_jobs()
         rows = (
             SongSubmission.objects.filter(
                 season=season, status=SongSubmission.STATUS_MANUAL_PENDING,
@@ -1574,7 +1588,11 @@ class AdminReviewQueueView(APIView):
             "season": _season_payload(season),
             "writable": season.status != SongSeason.STATUS_ARCHIVED,
             "count": rows.count(),
-            "results": [_submission_payload(row, teacher=True) for row in rows],
+            "results": [
+                {**_submission_payload(row, teacher=True),
+                 "ai_rereview": rereview_jobs.public(jobs[row.pk]) if row.pk in jobs else None}
+                for row in rows
+            ],
         })
 
 
@@ -2003,6 +2021,36 @@ class AdminAISearchTestView(APIView):
         return Response(result)
 
 
+class AdminAISubmissionRereviewView(APIView):
+    permission_classes = [CanReviewSong]
+
+    def post(self, request, pk: int):
+        sub = SongSubmission.objects.select_related("season").filter(pk=pk).first()
+        if sub is None:
+            return Response({"detail": "投稿不存在"}, status=404)
+        blocked = _archived_guard(sub.season)
+        if blocked:
+            return blocked
+        try:
+            return Response(rereview_jobs.start(sub, request.user), status=202)
+        except rereview_jobs.Conflict as exc:
+            return Response(exc.payload(), status=409)
+        except rereview_jobs.RateLimited as exc:
+            return Response(exc.payload(), status=429)
+
+    def get(self, request, pk: int):
+        task = rereview_jobs.lookup(pk, request.query_params.get("job_id", ""))
+        if task is None:
+            return Response({"detail": "任务不存在或已过期，请刷新审核队列"}, status=404)
+        if task["status"] == "succeeded":
+            sub = SongSubmission.objects.select_related("student__grade", "student__klass").filter(pk=pk).first()
+            if sub is None or sub.status != SongSubmission.STATUS_MANUAL_PENDING:
+                task.update(status="skipped", detail="投稿已离开审核队列。")
+            else:
+                task["result"] = _submission_payload(sub, teacher=True)
+        return Response(task)
+
+
 class AdminAISubmissionRetryView(APIView):
     """AI 修好后，把「AI 不可用 / 超时」转人工的投稿重新送 AI 初审。"""
 
@@ -2340,6 +2388,7 @@ _AUDIT_ACTION_LABELS = {
     "ai_fallback": "AI 转人工",
     "ai_retry": "重试 AI 初审",
     "ai_rereview": "AI 重审",
+    "ai_rereview_single": "单曲重审任务",
     "ai_rereview_start": "开始 AI 重审",
     "ai_rereview_stop": "停止 AI 重审",
     "ai_rereview_finish": "AI 重审完成",

@@ -1,6 +1,6 @@
 {% extends "common/gate/base.html" %}
 {% load gate_assets %}
-{% block title %}读心验证{% endblock %}
+{% block title %}安全验证{% endblock %}
 {% block page %}challenge{% endblock %}
 {% block card_class %}gate-card--duo{% endblock %}
 {% block content %}
@@ -9,21 +9,21 @@
   {% satori_bubble "challenge" "greet" %}
 </div>
 <div class="gate-content">
-  <div class="gate-chip"><span class="gate-dot gate-dot--pulse"></span> 觉之瞳 · 读心验证 <em>Proof of Work</em></div>
-  <h1 class="gate-title">先让我读一读你的心声</h1>
+  <div class="gate-chip"><span class="gate-dot gate-dot--pulse"></span> 安全验证 <em>Proof of Work</em></div>
+  <h1 class="gate-title">完成一次安全验证</h1>
   <p class="gate-lede">这个网络刚刚惊动了不少怨灵。完成下面的小验证，确认你是正常来访的人类，就可以继续了。</p>
-  <div class="gate-progress" id="challenge-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="读心验证进度">
+  <div class="gate-progress" id="challenge-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="安全验证进度">
     <span class="gate-progress-bar" id="challenge-progress-bar"></span>
   </div>
   <p class="gate-status" id="challenge-status" role="status" aria-live="polite">点击下方按钮开始验证</p>
   <button class="gate-btn" id="challenge-start" type="button">开始验证并继续</button>
   <div class="gate-meta">
-    <span>读心小验证</span>
+    <span>人机验证</span>
     <span>· 在<b>本机浏览器</b>完成</span>
   </div>
   <p class="gate-note gate-note--center">验证只在本机计算，不上传个人信息；觉之瞳只负责看穿异常。</p>
   <a class="gate-link gate-hidden" id="challenge-continue" href="{{ next_url }}">验证通过后继续访问 →</a>
-  <noscript><p class="gate-note gate-note--warn">需要启用 JavaScript 才能完成这次读心验证。</p></noscript>
+  <noscript><p class="gate-note gate-note--warn">需要启用 JavaScript 才能完成这次安全验证。</p></noscript>
   {{ challenge_config|json_script:"challenge-config" }}
 </div>
 {% endblock %}

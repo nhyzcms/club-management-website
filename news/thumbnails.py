@@ -53,5 +53,5 @@ def make_cover_thumbnail(uploaded_file) -> ContentFile | None:
         buf = BytesIO()
         img.save(buf, format="JPEG", quality=_THUMB_QUALITY, optimize=True)
         return ContentFile(buf.getvalue())
-    except Exception:
+    except Exception:  # noqa: BLE001 — 缩略图生成失败按无缩略图处理
         return None

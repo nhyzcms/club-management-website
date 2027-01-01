@@ -63,7 +63,7 @@ def record_score_event(
     *, prefix: str, signal: str, category: str, points: int,
     score: int, band: str,
 ) -> ScoreEvent | None:
-    """写一条逐条加分记录；失败返回 None（fail-open，不影响计分/请求）。"""
+    """写一条逐条评分记录（可为负）；失败返回 None（fail-open，不影响计分/请求）。"""
     prefix = str(prefix or "").strip()
     if not prefix:
         return None
@@ -72,7 +72,7 @@ def record_score_event(
             prefix=prefix,
             signal=str(signal or "")[:48],
             category=str(category or "")[:24],
-            points=max(0, int(points)),
+            points=int(points),
             score_after=max(0, int(score)),
             band=str(band or "allow")[:16],
         )

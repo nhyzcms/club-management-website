@@ -191,6 +191,8 @@ MIDDLEWARE = [
     # test 环境 HTTP Basic 闸门：仅在 TEST_BASIC_AUTH_USER/PASSWORD 都配置时生效，
     # 生产是 no-op。放在最前，连维护页 / 静态 / 媒体一起挡。
     'common.middleware.BasicAuthGateMiddleware',
+    # 容器探测仍受测试站 Basic 保护，但不依赖会话、设备或策略缓存。
+    'common.readiness.readiness_middleware',
     # /admin/ 的 IP 白名单（issue #382）：ADMIN_ALLOWED_IPS 为空时是 no-op。
     'common.middleware.AdminIPAllowlistMiddleware',
     # 429 给浏览器导航一张人看的页面（SPA/API 仍是 JSON）。

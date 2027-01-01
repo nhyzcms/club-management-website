@@ -6,6 +6,7 @@ import MobilePage from "../components/MobilePage";
 import { isMobileDevice } from "../utils/device";
 import PasswordInput from "../components/PasswordInput";
 import { useLoginModal } from "../components/LoginModalProvider";
+import { errMessage } from "../utils/errors";
 
 export default function ResetPasswordPage() {
   const [searchParams] = useSearchParams();
@@ -33,8 +34,8 @@ export default function ResetPasswordPage() {
       await api.passwordResetConfirm(uid, token, newPassword);
       navigate("/");
       openLogin();
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(errMessage(err));
     } finally {
       setLoading(false);
     }

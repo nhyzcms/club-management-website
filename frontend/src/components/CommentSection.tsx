@@ -13,6 +13,7 @@ import type { Comment, CommentHost, CommentThread, ThreadStatus } from "../types
 import { THREAD_STATUS_LABELS, hostQuery, withinRetractWindow } from "../types/messaging";
 import type { TaskUser } from "../types/tasks";
 import "../styles/comments.css";
+import { errMessage } from "../utils/errors";
 
 function mapTree(nodes: Comment[], fn: (c: Comment) => Comment): Comment[] {
   return nodes.map((n) => {
@@ -263,8 +264,8 @@ function HostCommentSection({ host }: { host: CommentHost }) {
       if (!replyTo) setCount((c) => c + 1);
       setDraft("");
       setReplyTo(null);
-    } catch (err: any) {
-      setError(err?.message || "发表失败");
+    } catch (err) {
+      setError(errMessage(err, "发表失败"));
     } finally {
       setSending(false);
     }
@@ -276,8 +277,8 @@ function HostCommentSection({ host }: { host: CommentHost }) {
     try {
       const updated = await messagingApi.retractComment(c.id);
       setRoots((prev) => mapTree(prev, (n) => (n.id === updated.id ? { ...n, ...updated, replies: n.replies } : n)));
-    } catch (err: any) {
-      setError(err?.message || "撤回失败");
+    } catch (err) {
+      setError(errMessage(err, "撤回失败"));
     } finally {
       setBusyId(null);
     }
@@ -290,8 +291,8 @@ function HostCommentSection({ host }: { host: CommentHost }) {
     try {
       const updated = await messagingApi.deleteComment(c.id);
       setRoots((prev) => mapTree(prev, (n) => (n.id === updated.id ? { ...n, ...updated, replies: n.replies } : n)));
-    } catch (err: any) {
-      setError(err?.message || "删除失败");
+    } catch (err) {
+      setError(errMessage(err, "删除失败"));
     } finally {
       setBusyId(null);
     }
@@ -308,8 +309,8 @@ function HostCommentSection({ host }: { host: CommentHost }) {
     try {
       const updated = await messagingApi.patchThread(thread.id, status);
       setThread(updated);
-    } catch (err: any) {
-      setError(err?.message || "无法改评论区状态");
+    } catch (err) {
+      setError(errMessage(err, "无法改评论区状态"));
     }
   };
 

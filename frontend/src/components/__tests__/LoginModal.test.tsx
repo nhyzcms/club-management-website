@@ -32,7 +32,7 @@ import LoginModal from "../LoginModal";
 function setup(onClose = vi.fn()) {
   const utils = render(
     <MemoryRouter>
-      <LoginModal open onClose={onClose} />
+      <LoginModal open onClose={onClose} onLoggedIn={vi.fn()} />
     </MemoryRouter>,
   );
   const scrim = document.querySelector(".modal-scrim") as HTMLElement;
@@ -96,14 +96,14 @@ describe("LoginModal hook 顺序", () => {
     const onClose = vi.fn();
     const { rerender } = render(
       <MemoryRouter>
-        <LoginModal open={false} onClose={onClose} />
+        <LoginModal open={false} onClose={onClose} onLoggedIn={vi.fn()} />
       </MemoryRouter>,
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     rerender(
       <MemoryRouter>
-        <LoginModal open onClose={onClose} />
+        <LoginModal open onClose={onClose} onLoggedIn={vi.fn()} />
       </MemoryRouter>,
     );
     expect(screen.getByRole("dialog")).toBeInTheDocument();

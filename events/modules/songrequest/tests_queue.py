@@ -13,6 +13,7 @@ from threading import Barrier
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.core.management import CommandError, call_command
 from django.db import connections
 from django.test import TestCase, TransactionTestCase, override_settings, skipUnlessDBFeature
@@ -126,6 +127,21 @@ class QueueTestBase(SongFixture):
 
 
 class RefillTests(QueueTestBase):
+    def test_only_visitor_grade_options_reuse_cached_results(self):
+        from .views import _portal_grades
+
+        key = f"songrequest:public-grades:v1:{self.season.pk}"
+        cache.delete(key)
+        self.addCleanup(cache.delete, key)
+        with self.assertNumQueries(2):
+            initial = _portal_grades(self.season, authenticated=False)
+        self.grades[0].classes.update(active=False)
+        with self.assertNumQueries(0):
+            self.assertEqual(_portal_grades(self.season, authenticated=False), initial)
+        self.assertNotIn(self.grades[0].pk, [
+            row["id"] for row in _portal_grades(self.season, authenticated=True)
+        ])
+
     def test_empty_pool_and_grade_options_have_bounded_queries(self):
         from .views import _grades_payload
 

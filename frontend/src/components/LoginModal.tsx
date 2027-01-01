@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import { useSitePolicy } from "../api/sitePolicy";
 import { humanizeApiError, type ApiError } from "../api/shared";
 import PasswordInput from "./PasswordInput";
+import { errMessage, errStatus, apiErrorOf } from "../utils/errors";
 
 type Method = "username" | "email" | "phone";
 
@@ -104,8 +105,8 @@ export default function LoginModal({
     }
     try {
       await api.me();
-    } catch (selfErr: any) {
-      if (selfErr?.status === 401) {
+    } catch (selfErr) {
+      if (errStatus(selfErr) === 401) {
         onClose();
         return;
       }
@@ -132,8 +133,8 @@ export default function LoginModal({
       const result = await api.challengeVerify(payload);
       setChallenge(null);
       await finishLogin(result);
-    } catch (err: any) {
-      setError(err?.message || "验证未通过，请重试。");
+    } catch (err) {
+      setError(errMessage(err, "验证未通过，请重试。"));
     } finally {
       setChBusy(false);
     }
@@ -147,8 +148,8 @@ export default function LoginModal({
     try {
       await api.challengeSend(challenge.token);
       setChNotice("验证码已发送，请查收邮件。");
-    } catch (err: any) {
-      setError(err?.message || "发送失败，请稍后再试。");
+    } catch (err) {
+      setError(errMessage(err, "发送失败，请稍后再试。"));
     } finally {
       setChBusy(false);
     }
@@ -185,8 +186,8 @@ export default function LoginModal({
       }
 
       await finishLogin(result);
-    } catch (err: any) {
-      const apiError = err?.apiError as ApiError | undefined;
+    } catch (err) {
+      const apiError = apiErrorOf<ApiError>(err);
       // 登录保护期：类型化结果驱动 ETA 文案（删除手写分钟换算，#16）
       if (apiError?.kind === "login_protection") {
         setError(humanizeApiError(apiError));
@@ -207,7 +208,7 @@ export default function LoginModal({
         return;
       }
       // 登录专用英文串（Invalid credentials 等）优先映射；其余按类型回退通用中文文案（#7 故事 7）。
-      const raw = (err?.message as string) || "";
+      const raw = (errMessage(err) as string) || "";
       setError(LOGIN_ERROR_ZH[raw] ?? humanizeApiError(apiError ?? { kind: "http", status: 0 }));
     } finally {
       setLoading(false);

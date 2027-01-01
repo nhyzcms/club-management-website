@@ -738,7 +738,7 @@ body.gate-page {
 }
 
 /* ---------------------------------------------------------------------
-   古明地觉心声气泡
+   古明地觉气泡
    --------------------------------------------------------------------- */
 
 .gate-oracle {
@@ -1405,7 +1405,7 @@ body.gate-page {
   100% { transform: rotate(360deg); }
 }
 
-/* 正在读心：挑战页进入求解时心跳加速，立绘与气泡同步「听」 */
+/* 验证进行中：挑战页进入计算时立绘与气泡同步回应 */
 body.is-reading .gate-art--challenge .gate-art-img {
   animation-duration: 3.8s;
   filter: saturate(1.08) brightness(1.06);

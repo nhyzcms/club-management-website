@@ -147,10 +147,13 @@ REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 install -m 644 "$REPO_ROOT/deploy/docker-compose.yml" "$APP_DIR/docker-compose.yml"
 install -m 755 "$SCRIPT_DIR/deploy.sh" "$APP_DIR/scripts/deploy.sh"
 install -m 755 "$SCRIPT_DIR/deploy-wrapper.sh" "$APP_DIR/scripts/deploy-wrapper.sh"
+install -m 755 "$SCRIPT_DIR/prune-images.sh" "$APP_DIR/scripts/prune-images.sh"
 install -m 644 "$REPO_ROOT"/deploy/systemd/club-domain-maintenance.{service,timer} /etc/systemd/system/
 install -m 644 "$REPO_ROOT"/deploy/systemd/club-postcard-gc.{service,timer} /etc/systemd/system/
+install -m 644 "$REPO_ROOT"/deploy/systemd/club-image-prune.{service,timer} /etc/systemd/system/
 info "compose → $APP_DIR/docker-compose.yml"
 info "deploy  → $APP_DIR/scripts/deploy.sh"
+info "prune   → $APP_DIR/scripts/prune-images.sh"
 
 install -d -m 755 /var/log
 touch /var/log/club-deploy.log
@@ -225,6 +228,8 @@ systemctl daemon-reload
 systemctl enable --now club-db-backup.timer
 systemctl enable --now club-domain-maintenance.timer
 systemctl enable --now club-postcard-gc.timer
+systemctl enable --now club-image-prune.timer
+info "club-image-prune.timer 每天 04:40（上海）回收旧镜像，默认保留 3 个 sha-* + 2 个 test-*"
 
 # ── SSH 强制命令 ────────────────────────────────────────────────────────
 if [ -n "$DEPLOY_PUBKEY_FILE" ]; then

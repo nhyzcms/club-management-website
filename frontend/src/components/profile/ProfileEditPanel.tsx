@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { api } from "../../api/client";
 import { CARD_NO_IDENTITIES } from "../../types/profile";
 import "../../styles/form.css";
+import { errMessage } from "../../utils/errors";
 
 const GENDER_OPTIONS = [
   { value: "", label: "未设置" },
@@ -101,8 +102,8 @@ export default function ProfileEditPanel({ onSaved }: { onSaved: () => void }) {
       setSuccess("资料已更新");
       setTimeout(() => setSuccess(""), 3000);
       onSaved();
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(errMessage(err));
     } finally {
       setSaving(false);
     }

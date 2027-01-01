@@ -45,7 +45,7 @@ async function makePanoramaJpeg(page: Page): Promise<Buffer> {
  * 2. **结构性**：浏览页能打开、标题正确、渲染器脚本能加载（`window.Marzipano`）。
  * 3. **回归守卫**：查看器真实发出的取片必须 200，且 URL 不得含空路径段
  *    （`…/1//.jpg` 即 2026-10 线上 404 的畸形形态：模板混入 `{y}/{x}` 被替换为空串）。
- *    WebGL 不可用时走 CSS 舞台，同样会取图。
+ *    WebGL 不可用时回退到静态全景图，同样会取图。
  *
  * 注意：全站是 hash 路由，页面地址必须写 `/#/...`；写成 `/panorama/...` 会被
  * Django 的 `panorama/` 路由接走（config/urls.py 已把该前缀从 SPA catch-all 排除）。
@@ -55,7 +55,7 @@ async function makePanoramaJpeg(page: Page): Promise<Buffer> {
  */
 test.describe("校园全景图", () => {
   test("导入后层级图可访问（200），且取片模板未被百分号转义", async ({ page }) => {
-    // 本用例比其它 UI 用例重：传图 → 服务端同步切片。默认 30s 只是「点几下」的预算。
+    // 等待上传及服务端异步切片。
     test.setTimeout(90_000);
 
     const title = uniqueTitle("E2E 全景");
@@ -84,14 +84,18 @@ test.describe("校园全景图", () => {
       await page.getByPlaceholder("如：操场").fill(title);
       await page.getByRole("button", { name: "导入并切片" }).click();
 
-      await expect(page.getByText(/已导入/)).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByText(/原图已上传|已导入/)).toBeVisible({ timeout: 30_000 });
       await expect(page.locator(".pano-card-head strong")).toHaveText(title, { timeout: 10_000 });
 
       // ── 2. 接口层：层级图必须真能取到 200 ──────────────────────
       const origin = new URL(page.url()).origin;
-      const listed = await (await page.request.get(`${origin}/panorama/panoramas/`)).json();
-      expect(listed.count, `列表：${JSON.stringify(listed).slice(0, 300)}`).toBeGreaterThan(0);
-      const id = listed.results[0].id;
+      let id: number | undefined;
+      await expect.poll(async () => {
+        const listed = await (await page.request.get(`${origin}/panorama/panoramas/`)).json();
+        const item = listed.results.find((row: { title: string }) => row.title === title);
+        id = item?.id;
+        return item?.status;
+      }, { timeout: 30_000 }).toBe("ready");
       const detail = await (await page.request.get(`${origin}/panorama/panoramas/${id}/`)).json();
       expect(detail.status, `切片状态：${detail.status} / ${detail.error}`).toBe("ready");
 
@@ -143,6 +147,21 @@ test.describe("校园全景图", () => {
       ).toEqual([]);
       const failedTiles = watched.filter((w) => w.status >= 400);
       expect(failedTiles, `取片失败：${JSON.stringify(failedTiles.slice(0, 3))}`).toEqual([]);
+
+      // 即使运行器提供 GPU，也单独验证无 WebGL 时的真实图像加载。
+      await page.addInitScript(() => {
+        const getContext = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = new Proxy(getContext, {
+          apply(target, receiver, args) {
+            if (String(args[0]).includes("webgl")) return null;
+            return Reflect.apply(target, receiver, args);
+          },
+        });
+      });
+      await page.reload();
+      const fallback = page.getByRole("img", { name: title + "（静态全景图）" });
+      await expect(fallback).toBeVisible({ timeout: 15_000 });
+      await expect.poll(() => fallback.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
     } catch (err) {
       // 把现场带出 CI（标注可匿名读取，无需仓库日志权限）
       const text = await page.locator("body").innerText().catch(() => "");

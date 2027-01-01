@@ -20,6 +20,7 @@ from rest_framework.response import Response
 
 from accounts.models import is_verified
 from accounts.permissions import IsVerified
+from common.http_cache import revalidate_anonymous_json
 from common.survey_answers import InvalidSurveyAnswers, validate_answers
 from accounts.turnstile import passes_turnstile, turnstile_error_response
 
@@ -43,6 +44,7 @@ from .lifecycle import (
     can_submit,
     audience_visible_q,
     has_member_identity,
+    is_real_name_verified_member,
     is_verified_member,
     accepting_submissions,
     collection_close_target,
@@ -132,6 +134,9 @@ class ActivityViewSet(viewsets.ModelViewSet):
     # 默认顺序见 lifecycle.order_activities：进行中 / 待开始在前，已结束沉底，同档按发布时间倒序。
     # 客户端显式传 ?ordering= 时仍可覆盖（DRF OrderingFilter 后置）。
     ordering = ["_phase_rank", "-created_at"]
+
+    def list(self, request, *args, **kwargs):
+        return revalidate_anonymous_json(request, super().list(request, *args, **kwargs))
 
     def get_queryset(self):
         return order_activities(self._scoped_queryset())
@@ -324,6 +329,11 @@ class ActivityViewSet(viewsets.ModelViewSet):
         if activity.audience != "public":
             if user is None:
                 return Response({"detail": "仅成员可投票，请先登录"}, status=status.HTTP_401_UNAUTHORIZED)
+            if activity.audience == "real_name" and not is_real_name_verified_member(user):
+                return Response(
+                    {"detail": "该活动仅完成实名认证的成员可投票，请先完成实名认证。"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             if not is_verified(user):
                 return Response({"detail": "请先完成账号认证后再投票。"}, status=status.HTTP_403_FORBIDDEN)
             if activity.audience == "member_only" and not has_member_identity(user):
@@ -369,6 +379,11 @@ class ActivityViewSet(viewsets.ModelViewSet):
                 return Response({"detail": "当前不可作答"}, status=status.HTTP_400_BAD_REQUEST)
             if not request.user.is_authenticated:
                 return Response({"detail": "仅成员可作答，请先登录"}, status=status.HTTP_401_UNAUTHORIZED)
+            if activity.audience == "real_name" and not is_real_name_verified_member(request.user):
+                return Response(
+                    {"detail": "该活动仅完成实名认证的成员可参与，请先完成实名认证。"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             if activity.audience == "member_only" and not has_member_identity(request.user):
                 return Response(
                     {"detail": "该活动仅社员可参与，你的账号尚未绑定社员身份。"},
@@ -505,6 +520,11 @@ class ActivityViewSet(viewsets.ModelViewSet):
             # collecting（快照滞后），照 status 判会给出错误文案「当前不可投稿」。
             if not accepting_submissions(activity):
                 return Response({"detail": "征集已结束收件"}, status=status.HTTP_400_BAD_REQUEST)
+            if activity.audience == "real_name" and not is_real_name_verified_member(request.user):
+                return Response(
+                    {"detail": "该活动仅完成实名认证的成员可投稿，请先完成实名认证。"},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
             if activity.audience == "member_only" and not has_member_identity(request.user):
                 return Response(
                     {"detail": "该活动仅社员可参与，你的账号尚未绑定社员身份。"},

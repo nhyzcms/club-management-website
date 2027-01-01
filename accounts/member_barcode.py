@@ -114,7 +114,7 @@ def render_png(code: str, *, module_px: int = MODULE_PX) -> bytes:
         bbox = draw.textbbox((0, 0), code, font=font)
         text_w = bbox[2] - bbox[0]
         draw.text(((width - text_w) / 2, BAR_PX + TEXT_PAD_PX), code, fill="black", font=font)
-    except Exception:  # 极端字体退化：左对齐纯文本，绝不因文字渲染失败丢整张图
+    except Exception:  # noqa: BLE001 — 极端字体退化时退回纯文本绘制
         draw.text((QUIET_MODULES * module_px, BAR_PX + TEXT_PAD_PX), code, fill="black")
     buf = io.BytesIO()
     img.save(buf, format="PNG")

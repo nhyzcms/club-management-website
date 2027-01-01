@@ -181,6 +181,106 @@ cd frontend && npx playwright test        # 浏览器 E2E（首次需装 chromiu
 
 跑测试用 `.venv/bin/python` 直调，不要用 `uv run`——`uv run` 每次都会重写 `uv.lock`，给 diff 添噪音。
 
+### 可选的本地动态回归（#728）
+
+在仓库根目录运行。Windows 将下方 Python 路径换成 `.venv\Scripts\python.exe`。
+前端先在 `frontend/` 运行 `npm ci`。E2E 还需要 PATH 上的 Bash、uv 和
+对应的 Playwright 浏览器（例如在前端目录运行 `npx playwright install chromium`）。
+
+```bash
+.venv/bin/python scripts/dynamic_test.py --suite backend --module common.tests.test_version
+.venv/bin/python scripts/dynamic_test.py --suite frontend --module theme
+.venv/bin/python scripts/dynamic_test.py --suite e2e --browser chromium --module home
+.venv/bin/python scripts/dynamic_test.py --suite quick --issue 728
+.venv/bin/python scripts/dynamic_test.py --suite release --issue 728
+.venv/bin/python scripts/dynamic_test.py --suite smoke --browser chromium --issue 730
+.venv/bin/python scripts/dynamic_test.py --suite full
+```
+
+- 单套件省略 `--module` 跑整个套件。后端接受 Django 点分标签，前端与 E2E 按文件名片段筛选。
+- `smoke` 构建一次，在本机空白 SQLite 库完成迁移后检查存活、版本、策略、首页和入口资源。
+  需要安装所选 Playwright 浏览器。浏览器检查导航与登录弹窗，拦截写请求，不提交表单。
+  HTTP 失败时浏览器标记 BLOCKED。不接受远端地址、凭据或模块筛选。
+- `release` 仅做发布前回归，固定 SQLite 与 PostgreSQL 17 双库、三个浏览器，
+  共用一次前端单测与构建。不打标签、不发布、不部署。需要本机 Docker。
+  `post-deploy` 仅由下方受信部署任务运行，复用报告格式，隔离入口不能指定站点或传凭据。
+- `quick` 跑版本、主题和首页，`full` 跑完整回归。E2E 前自动构建，默认 Chromium，
+  `full` 默认三内核。可用 `--browser chromium|firefox|webkit|all` 指定。
+- 仅在开发工作树运行。子进程使用临时 SQLite 和媒体目录，禁用 Django 的 dotenv 加载，
+  不接受远端目标。动态 E2E 为每次内核运行分配回环端口、临时登录态和媒体目录。
+  构建目录仍由当前工作树共用，请勿在同一工作树并发构建。直接运行 Playwright 仍默认使用 8010。
+- 每次在 `run/dynamic-tests/<运行编号>/` 生成 `report.json` 和 `report.md`。
+  `--issue` 仅记录编号。未选项标记 SKIPPED，前置失败标记 BLOCKED，零用例或运行异常标记 ERROR。
+  用例失败标记 FAILED，中断标记 CANCELLED。只有整体 PASSED 返回 0。诊断产物可能含会话信息，请勿直接公开。
+
+### 测试站部署后只读验收（#730）
+
+Test Env 仅从 `develop` 运行。自动部署开关不变，手动运行请在分支菜单选择 `develop`。
+构建推送只表示镜像已登记。部署命令成功后，独立只读任务对固定测试站做 HTTP 与 Chromium 验收。
+报告记录本次构建的镜像摘要，用站点返回的 test 环境、完整提交、版本和构建时间核对实际运行版本。
+站点不直接报告容器摘要。浏览器不会提交表单或保存登录态。
+
+配置前先把 GitHub Environment `test-smoke` 的部署分支限制为 `develop`，
+再把测试站 Basic 凭据设为该环境的 `TEST_BASIC_AUTH_USER` 和 `TEST_BASIC_AUTH_PASSWORD`。
+不要改用仓库级密钥，不要在 Issue 或日志中粘贴凭据。未配置时只验证匿名探活与 Basic 闸门，
+受保护的业务检查标记 BLOCKED。构建清单只含提交、版本、构建时间和镜像摘要，按本次运行和尝试编号隔离。
+重跑请在 Actions 选择重新运行所有任务，避免使用旧部署的清单。
+验收异常只告警，不回滚、不阻断部署。查看任务摘要及保留 14 天的 `test-acceptance-*` 报告。
+需要停用时移除独立验收任务，原部署探活不变。
+
+### 在 GitHub Actions 手动回归（#728）
+
+工作流首次发布到默认分支 `main` 后，打开 **Actions → Dynamic Tests → Run workflow**，
+选择包含该工作流的待测分支。只运行隔离回归，不接收站点地址或部署凭据。
+这个入口不会改变常规 CI 的触发范围、必需检查或发布流程。
+
+| 输入 | 选择方式 |
+| --- | --- |
+| suite | 默认 `quick`。也可选 `smoke`、`full`、`backend`、`frontend`、`e2e`、`release` |
+| database | 默认 `auto`，release 选择双库，其他套件选择 SQLite。后端或 E2E 可指定 `postgres` 或 `both` |
+| module | 仅单套件可填。例如 backend 填 `common.tests.test_dynamic_workflow`，frontend 填 `theme`，e2e 填 `home` |
+| browser | 默认 `auto` 沿用 CLI 规则。backend 和 frontend 保留 auto，包含 E2E 时可指定单内核或 all |
+| issue | 可选正整数（例如 `728`），仅写入报告，不发评论 |
+
+在运行摘要核对提交、套件和各项结果。下载 `dynamic-tests-<运行编号>-<尝试次数>`
+可获得 JSON 与 Markdown（保留 30 天）。`complete` 标明结果是否完整，`first_failure`
+记录首个失败或异常步骤，`executed_browsers` 只计有实际业务用例结果的浏览器。
+测试进程非零退出时另存 `diagnostics-*`（7 天）。仅保留退出码、可用的 Playwright 操作
+类别序列和 12×8 分区明暗图，不能回放。原始 Trace、截图、请求和登录态不打包。
+工作流被强制终止时可能来不及上传报告，缺失报告不能算作通过。
+参数或依赖准备失败时检查失败步骤，未执行的选中项会显示 BLOCKED。强制取消或 runner
+失联时可能没有完整报告。手动任务不构建 Rust 原生扩展，相关专项检查仍以常规 backend CI 为准。
+
+### PostgreSQL 隔离回归（#729）
+
+本地示例：
+
+```bash
+.venv/bin/python scripts/dynamic_test.py --suite backend --database both --module common.tests.test_database_regression
+.venv/bin/python scripts/dynamic_test.py --suite e2e --database postgres --browser all --module home
+.venv/bin/python scripts/dynamic_test.py --suite full --database both
+```
+
+SQLite 不需要 Docker。PostgreSQL 使用本地 Docker 引擎（默认 Unix socket 或 Windows 命名管道，
+不设置 DOCKER_HOST），首次运行需拉取固定摘要的 PostgreSQL 17 Alpine。每次新建独立容器，
+随机生成凭据、库名和回环端口，只使用临时存储。先检查模型迁移漂移，再由 Django 从空库迁移并运行测试。
+仅新建的 PostgreSQL 容器内使用 `--keepdb`，避免异步连接退出前 Django 单独删库失败。
+执行器在任务退出时销毁整个临时集群，不跨运行复用数据。强制终止宿主进程可能残留容器。
+不得使用外部库或生产数据。
+双库模式分别记录 backend（SQLite）和 backend-postgres，不会因为一个失败而省略另一个。
+发布前用 full + both 复核，常规 PR 检查保持不变。
+
+E2E 每次只构建一次，再逐个运行所选浏览器和数据库组合。双库时，`chromium` 是 SQLite，
+`chromium-postgres` 是 PostgreSQL，其他内核同理。每项从空库迁移并运行 `seed_e2e`，
+登录准备步骤单独执行，不计入通过数。某项失败后仍尝试其余组合。切勿把既有数据库环境变量传给
+`scripts/e2e-server.sh`。PostgreSQL 必须由执行器创建，并通过临时容器标签与本地端口核验。
+
+可在本机有 Docker 时显式运行重叠集群、失败重试和清理验证：
+
+```bash
+CLUB_RUN_CONTAINER_TESTS=1 .venv/bin/python -m unittest common.tests.test_postgres_isolation.ContainerLifecycleTests
+```
+
 ---
 
 ## 发布流程

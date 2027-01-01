@@ -3,6 +3,7 @@ import { api } from "../../api/client";
 import { redirectToStepUp, stepupHeaders } from "../../api/stepup";
 import PasswordInput from "../PasswordInput";
 import "../../styles/form.css";
+import { errMessage, errStatus } from "../../utils/errors";
 
 export default function PasswordPanel() {
   const [oldPassword, setOldPassword] = useState("");
@@ -27,12 +28,12 @@ export default function PasswordPanel() {
       setOldPassword(""); setNewPassword(""); setConfirm("");
       setSuccess("密码已修改");
       setTimeout(() => setSuccess(""), 3000);
-    } catch (err: any) {
-      if (err?.status === 403) {
+    } catch (err) {
+      if (errStatus(err) === 403) {
         redirectToStepUp("change_password", "/security?tab=password");
         return;
       }
-      setError(err.message);
+      setError(errMessage(err));
       oldRef.current?.focus();
     } finally {
       setSaving(false);

@@ -31,7 +31,8 @@ export default function ExhibitionPanel({
   const votingActive = a.voting_enabled;
   const voted = a.my_selections !== null;
   const mySel = a.my_selections ?? [];
-  const canVote = votingActive && a.status === "open" && !voted;
+  const needRealName = a.audience === "real_name" && !!user && a.viewer_is_real_name_verified === false;
+  const canVote = votingActive && a.status === "open" && !voted && !needRealName;
   const total = a.total_ballots ?? 0;
   // 游客投票在启用 Turnstile 时逐票校验；成员按账号判重，不需要。
   const {
@@ -126,6 +127,11 @@ export default function ExhibitionPanel({
       {canVote && (
         <div className="hint" style={{ marginBottom: 8 }}>
           投票：可选 {a.max_choices_per_voter} 个展品（{a.max_choices_per_voter === 1 ? "一人一展品" : "一人多展品"}），一经投出不可更改。赞/踩另算、可随时改。
+        </div>
+      )}
+      {needRealName && votingActive && a.status === "open" && !voted && (
+        <div className="hint" style={{ marginBottom: 8 }}>
+          本次投票需要完成实名认证；请先到「账号认证」提交实名认证材料。
         </div>
       )}
       {canManageExhibits && (

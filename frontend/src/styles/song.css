@@ -286,7 +286,7 @@
 .song-review-links { margin-bottom: var(--s-3); }
 .song-review-links a { color: var(--brand-700); }
 .song-review .input { margin-top: 4px; }
-.song-review-actions { display: flex; gap: var(--s-3); margin-top: var(--s-3); }
+.song-review-actions { display: flex; flex-wrap: wrap; gap: var(--s-3); margin-top: var(--s-3); }
 
 .song-table-wrap { overflow-x: auto; }
 

@@ -1,5 +1,5 @@
 /**
- * AppShell 顶栏数据（收件箱/未读/通知/横幅）的短 TTL 单飞缓存。
+ * 适用于顶栏和公开概览等短时可复用的数据。
  *
  * AppShell 目前由各页面分别包裹；路由切换会重新挂载，但顶栏数据没必要每次重发。
  * 该模块把同一会话版本内的并发/短时间重复请求合并为一次；主动事件（WS）可 force 刷新。
@@ -34,27 +34,33 @@ export function cachedRequest<T>(
   }
   if (entry?.inflight) return entry.inflight;
 
+  const pending: CacheEntry<T> = {
+    hasValue: entry?.hasValue ?? false,
+    value: entry?.value,
+    at: entry?.at ?? 0,
+  };
   const inflight = load().then(
     (value) => {
-      store.set(key, { hasValue: true, value, at: Date.now() });
+      if (store.get(key) === pending) {
+        store.set(key, { hasValue: true, value, at: Date.now() });
+      }
       return value;
     },
     (err) => {
-      if (entry?.hasValue) {
-        store.set(key, { hasValue: true, value: entry.value, at: entry.at });
-      } else {
-        store.delete(key);
+      if (store.get(key) === pending) {
+        if (entry?.hasValue) store.set(key, entry);
+        else store.delete(key);
       }
       throw err;
     },
   );
-  store.set(key, {
-    hasValue: entry?.hasValue ?? false,
-    value: entry?.value,
-    at: entry?.at ?? 0,
-    inflight,
-  });
+  pending.inflight = inflight;
+  store.set(key, pending);
   return inflight;
+}
+
+export function invalidateCachedRequest(key: string): void {
+  store.delete(key);
 }
 
 export function clearAppShellDataCache(): void {

@@ -95,13 +95,13 @@ class SatoriThemeDataTest(SimpleTestCase):
 
 
 class GateThemeTemplateTest(SimpleTestCase):
-    """觉之瞳主题：心声气泡组件、二创署名组件与公共壳。"""
+    """觉之瞳主题：气泡组件、二创署名组件与公共壳。"""
 
     def test_satori_bubble_tag_injects_random_line_and_pools(self):
         rendered = Template("{% load gate_assets %}{% satori_bubble 'challenge' 'greet' %}").render(Context({}))
         self.assertIn('class="gate-oracle"', rendered)
         self.assertIn("古明地 觉", rendered)
-        self.assertIn("觉之瞳 · 读心者", rendered)
+        self.assertIn("地灵殿主人", rendered)
         self.assertIn('id="satori-line"', rendered)
         match = re.search(r'data-satori-pools="([^"]*)"', rendered)
         assert match is not None
@@ -119,7 +119,7 @@ class GateThemeTemplateTest(SimpleTestCase):
         self.assertIn("花夜（はなや）", rendered)
         self.assertIn("https://www.pixiv.net/artworks/109149355", rendered)
         self.assertIn("Pixiv #109149355", rendered)
-        self.assertIn(">读心<", rendered)
+        self.assertIn(">验证<", rendered)
         self.assertIn('role="img"', rendered)
         self.assertIn("第三只眼", rendered)
 
@@ -128,7 +128,8 @@ class GateThemeTemplateTest(SimpleTestCase):
             with override_settings(GATE_BUNDLE_DIR=Path(tmp) / "none"):
                 html_doc = render_to_string("common/gate/base.html", {})
         self.assertIn("访问提示 · 觉之瞳", html_doc)
-        self.assertIn("SATORI EYE · 读心风控", html_doc)
+        self.assertIn("SATORI EYE", html_doc)
+        self.assertNotIn("读心风控", html_doc)
         self.assertIn("gate-satori-theme", html_doc)
         self.assertIn("古明地觉", html_doc)
         self.assertIn("同人插画版权归各画师所有", html_doc)

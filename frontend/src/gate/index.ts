@@ -39,12 +39,12 @@ function applySatoriLine(text: string, ready = false): void {
   line.classList.add("is-changing");
 }
 
-/** 按状态切到对应台词池（读心、半程、成功、失败……）。 */
+/** 按状态切到对应台词池（开始、半程、成功、失败……）。 */
 function setSatoriState(state: string, fallback = "", ready = false): void {
   applySatoriLine(pickSatoriLine(state, fallback), ready);
 }
 
-/** 读心进行中：让气泡声波、立绘与徽记同步「听」。 */
+/** 验证进行中：让气泡声波、立绘与徽记同步回应。 */
 function setSatoriThinking(on: boolean): void {
   document.querySelector(".gate-oracle")?.classList.toggle("is-thinking", on);
   document.body.classList.toggle("is-reading", on);
@@ -133,7 +133,7 @@ function initCountdowns(): void {
     if (!pending && !readyNotified) {
       readyNotified = true;
       setReloadWaiting(false);
-      // 倒计时归零：觉之瞳换一句「门开了」的心声，随机避开当前台词
+      // 倒计时归零：觉之瞳换一句「门开了」的台词，随机避开当前台词
       const readyLine = pickSatoriLine("ready");
       if (readyLine) applySatoriLine(readyLine, true);
     }
@@ -197,10 +197,10 @@ function initChallenge(): void {
       const digest = await crypto.subtle.digest("SHA-256", encoder.encode(prefix + String(nonce)));
       if (leadingBitsZero(new Uint8Array(digest), cfg.difficulty)) return nonce;
       if ((nonce & 1023) === 1023) {
-        setStatus("正在读心… 请稍等片刻");
+        setStatus("正在验证… 请稍等片刻");
         if (!halfNotified && nonce + 1 >= 4096) {
           halfNotified = true;
-          setSatoriState("half", "已经读到一半了。你的心声很干净。");
+          setSatoriState("half", "已经完成一半了。");
         }
         await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
       }
@@ -211,24 +211,24 @@ function initChallenge(): void {
   const run = async () => {
     if (!(window.crypto && crypto.subtle && crypto.subtle.digest)) {
       setStatus("当前浏览器不支持安全验证，请更换现代浏览器后重试。");
-      setSatoriState("unsupported", "你的浏览器把心门关得太紧，我读不到呢。换一个现代浏览器试试吧。");
+      setSatoriState("unsupported", "当前浏览器不支持这项验证所需的计算。请更换现代浏览器后重试。");
       return;
     }
     if (cfg.expires * 1000 <= Date.now()) {
       setStatus("这次验证已过期，请刷新页面后重试。");
-      setSatoriState("expired", "这份证明放得太久了……刷新一下页面，我重新听。");
+      setSatoriState("expired", "这次验证已经过期了。刷新页面后再试一次。");
       return;
     }
     startBtn.disabled = true;
-    startBtn.textContent = "正在读心…";
+    startBtn.textContent = "正在验证…";
     progressEl?.classList.add("is-indeterminate");
-    setStatus("正在读心并计算证明…");
+    setStatus("正在验证并计算证明…");
     setSatoriThinking(true);
-    setSatoriState("reading", "正在听……你的心跳很平稳，不像在打什么坏主意。");
+    setSatoriState("reading", "正在本机计算验证结果，请稍等片刻。");
     try {
       const nonce = await solve();
       setStatus("计算完成，正在确认…");
-      setSatoriState("confirm", "嗯，读到了。让我把结果递上去。");
+      setSatoriState("confirm", "验证完成，正在确认结果。");
       const res = await fetch(cfg.verify, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -247,7 +247,7 @@ function initChallenge(): void {
       if (barEl) barEl.style.width = "100%";
       setSatoriThinking(false);
       setStatus("验证通过，正在继续…");
-      setSatoriState("success", "看吧，是正常来访的人类。进去吧。", true);
+      setSatoriState("success", "验证通过。可以继续访问了。", true);
       // Django renders the same-site destination on the continue link.
       if (continueLink instanceof HTMLAnchorElement) {
         continueLink.classList.remove("gate-hidden");
@@ -262,7 +262,7 @@ function initChallenge(): void {
       startBtn.disabled = false;
       startBtn.textContent = "重新验证";
       setStatus("验证未通过，请稍后再试一次。");
-      setSatoriState("failure", "唔……刚才的心声有点乱。再试一次吧。");
+      setSatoriState("failure", "验证没有完成。再试一次吧。");
     }
   };
 

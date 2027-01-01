@@ -3,6 +3,7 @@ import { api } from "../../api/client";
 import MemberClaimForm from "../member/MemberClaimForm";
 import { MEMBER_STATUS_LABELS, type MemberIdentityStatus } from "../../types/member";
 import "../../styles/member.css";
+import { errMessage } from "../../utils/errors";
 
 /**
  * 「社员身份」面板（Part A / ADR-0025）：展示绑定状态与识别码；未绑定时可自助认领。
@@ -17,7 +18,7 @@ export default function MemberIdentityPanel() {
   const load = () => {
     api.memberIdentity()
       .then((d: any) => setData(d as MemberIdentityStatus))
-      .catch((e: any) => setErr(e.message || "加载失败"));
+      .catch((e) => setErr(errMessage(e, "加载失败")));
   };
   useEffect(load, []);
 
