@@ -36,7 +36,7 @@ const CHANNEL_META: Record<string, { label: string; desc: string }> = {
     desc: "后台将账号委任为管理员或超级管理员时，身份即视为已认证，无需再走邮箱或人工通道。",
   },
   email: { label: "邮箱认证", desc: "绑定并认证一个邮箱即可成为已认证用户。" },
-  manual: { label: "实名认证", desc: "提交身份证明，由管理员审核通过即成为已认证用户。" },
+  manual: { label: "实名认证", desc: "提交身份证明，由管理员审核通过；用于需要实名认证的场景。" },
   authcode: { label: "认证码", desc: "持有管理员发放的认证码时，输入码即可完成认证。" },
 };
 
@@ -321,13 +321,17 @@ export default function VerificationPanel() {
   const approvedLabel = approved
     ? (CHANNEL_META[approved.channel]?.label ?? approved.channel)
     : "";
+  const manual = data.channels.find((c) => c.channel === "manual");
+  const canSupplementRealName =
+    !!approved && approved.channel !== "manual" && !!manual
+    && (manual.status === "none" || manual.status === "rejected");
 
   return (
     <div className="card card-pad">
       <h2 className="profile-panel-title">账号认证</h2>
       <p className="muted verify-overview">
         {data.is_verified
-          ? `你的账号已通过${approvedLabel ? `「${approvedLabel}」` : "认证通道"}完成认证，其余认证方式已自动标记为「无需再次认证」，无需重复操作。`
+          ? `你的账号已通过${approvedLabel ? `「${approvedLabel}」` : "认证通道"}完成认证，其余认证方式已自动标记为「无需再次认证」，无需重复操作${canSupplementRealName ? "；实名认证仍可继续提交，用于需要实名认证的场景" : ""}。`
           : "你的账号尚未认证（访客）——完成下列任一通道即成为已认证用户，解锁发帖 / 发消息 / 建申报等。"}
       </p>
       {validity && (
