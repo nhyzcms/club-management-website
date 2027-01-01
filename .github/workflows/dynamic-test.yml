@@ -9,12 +9,12 @@ on:
         type: choice
         required: true
         default: quick
-        options: [quick, full, backend, frontend, e2e, smoke]
+        options: [quick, full, backend, frontend, e2e, smoke, release]
       database:
-        description: 后端与浏览器数据库（frontend、smoke 保留 sqlite）
+        description: auto 默认 SQLite，release 固定双库三内核，仅回归不发版
         type: choice
-        default: sqlite
-        options: [sqlite, postgres, both]
+        default: auto
+        options: [auto, sqlite, postgres, both]
       module:
         description: 可选，仅单套件支持 Django 点分标签或前端测试文件名片段
         type: string
@@ -33,7 +33,7 @@ permissions:
 jobs:
   regression:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       TEST_SUITE: ${{ inputs.suite }}
       TEST_DATABASE: ${{ inputs.database }}
@@ -84,6 +84,15 @@ jobs:
           python=python3
           if [[ "$TEST_SUITE" != frontend ]]; then python=.venv/bin/python; fi
           "$python" -m scripts.dynamic_workflow run
+
+      - name: Upload sanitized failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dynamic-report/diagnostics/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Publish job summary
         if: always()
