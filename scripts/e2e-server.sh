@@ -58,9 +58,14 @@ from threading import Thread
 from time import sleep
 
 import django
+from django.conf import settings
 from django.core.management import call_command
 from django.db import close_old_connections
 
+# 仅临时 SQLite：并行的已读请求先取得写锁，避免读事务升级时直接报 database is locked。
+database = settings.DATABASES["default"]
+if database["ENGINE"] == "django.db.backends.sqlite3":
+    database.setdefault("OPTIONS", {}).update(transaction_mode="IMMEDIATE", timeout=15)
 django.setup()
 from about.services import process_next_panorama
 
