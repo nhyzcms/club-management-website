@@ -38,10 +38,6 @@ jobs:
     name: sync-build-deploy
     if: github.ref == 'refs/heads/develop' && (github.event_name == 'workflow_dispatch' || vars.TEST_ENV_ENABLED == 'true')
     outputs:
-      revision: ${{ steps.merge.outputs.full_sha }}
-      version: ${{ steps.metadata.outputs.version }}
-      built_at: ${{ steps.metadata.outputs.built_at }}
-      digest: ${{ steps.image.outputs.digest }}
       apply: ${{ steps.apply.outcome }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -95,11 +91,9 @@ jobs:
 
       # 版本号 / 更新说明进镜像：test 环境也要能回答「现在是哪个提交」。
       - name: Generate build info
-        id: metadata
         run: |
           set -euo pipefail
           bash scripts/gen-build-info.sh build_info.json
-          jq -er '"version=\(.version)\nbuilt_at=\(.built_at)"' build_info.json >> "$GITHUB_OUTPUT"
           python3 -c "import json;print(json.dumps(json.load(open('build_info.json')),ensure_ascii=False))"
           python3 scripts/gen_changelog.py --output changelog.json || true
 
@@ -166,6 +160,27 @@ jobs:
               -o BatchMode=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 \
               "$TEST_SSH_USER@$TEST_SSH_HOST" "deploy test-${{ steps.merge.outputs.sha }}"
 
+      # SHA 和版本里可能包含与短密钥相同的数字，跨 job 输出会被 Actions 整项丢弃。
+      # 只取公开的版本字段与镜像摘要，不传递完整构建上下文或环境。
+      - name: Record applied build
+        id: manifest
+        continue-on-error: true
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          jq -e --arg sha "$(git rev-parse HEAD)" --arg digest "$DIGEST" \
+            'select(.commit == $sha) | {commit, version, built_at, digest: $digest}' \
+            build_info.json > "$RUNNER_TEMP/applied.json"
+      - name: Share applied build
+        if: steps.manifest.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: applied-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/applied.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Job summary
         if: always()
         run: |
@@ -197,6 +212,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Load applied build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: applied-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/manifest
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: "22"
@@ -211,10 +231,6 @@ jobs:
         id: observe
         if: ${{ !cancelled() }}
         env:
-          EXPECTED_REVISION: ${{ needs.sync-build-deploy.outputs.revision }}
-          EXPECTED_VERSION: ${{ needs.sync-build-deploy.outputs.version }}
-          EXPECTED_BUILD_TIME: ${{ needs.sync-build-deploy.outputs.built_at }}
-          EXPECTED_DIGEST: ${{ needs.sync-build-deploy.outputs.digest }}
           APPLY_OUTCOME: ${{ needs.sync-build-deploy.outputs.apply }}
           BROWSER_SETUP: ${{ steps.browser.outcome }}
           TEST_BASIC_AUTH_USER: ${{ secrets.TEST_BASIC_AUTH_USER }}
