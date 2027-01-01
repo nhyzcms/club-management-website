@@ -34,6 +34,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
+  actions: read
   contents: read
   packages: write
 
@@ -44,7 +45,7 @@ jobs:
   image:
     name: image
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 135
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -216,6 +217,12 @@ jobs:
         run: docker logs club-smoke 2>&1 | tail -50 || true
 
       # ── 推送（只有 main 才推）────────────────────────────────────────
+      - name: Verify main CI
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/require_main_ci.py "$GITHUB_SHA"
+
       - name: Log in to GHCR
         # 手动 dispatch 也是「我要一个能部署的镜像」——只在 push 时推的话，
         # 补镜像的路径会构建成功、冒烟通过、然后悄悄什么都不推，直到 Deploy 报 manifest unknown。

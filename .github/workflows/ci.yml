@@ -1,7 +1,7 @@
 name: CI
 
 # 供应链：所有 action 固定到 commit SHA（审计 L-8）。升级时改 SHA 并在行尾注明版本；
-# 版本 tag 可变，SHA 不可变。release job 的 contents: write 仅在该 job 生效。
+# 版本 tag 可变，SHA 不可变。
 
 on:
   push:
@@ -22,6 +22,10 @@ concurrency:
 
 permissions:
   contents: read
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   source-guard:
@@ -53,7 +57,7 @@ jobs:
   docs-guard:
     name: docs-guard
     # 只在 main（push / 目标为 main 的 PR）检查：documentation 分支的 PR 本来就该带 docs/。
-    if: github.event_name == 'push' || github.base_ref == 'main'
+    if: github.event_name == 'push' || github.base_ref == 'main' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -112,6 +116,7 @@ jobs:
         run: |
           set -o pipefail
           uv run python manage.py test 2>&1 | tee "$RUNNER_TEMP/backend-test.log"
+          python3 scripts/ci_results.py django "$RUNNER_TEMP/backend-test.log"
 
       # 版本生成脚本自己也要被测：它坏了，只有等镜像构建（几分钟后）才会暴露，
       # 而那是发布链路上最贵的一次等待。
@@ -212,6 +217,9 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      - name: Verify E2E failure propagation
+        run: bash scripts/test-ci-e2e.sh
+
       - name: Run unit tests
         working-directory: frontend
         run: |
@@ -240,79 +248,24 @@ jobs:
 
   e2e:
     name: e2e
-    # 阶梯式：守卫 → 单测 → 浏览器全量。
-    # e2e 是最贵的一环（约 12–15 分钟：chromium / firefox / webkit 三内核各跑一遍），单测挂了就没必要跑它；
-    # 反过来说，单测全绿但 e2e 挂，才是真正值得盯的信号。
+    # 保留 main 的必需检查名。其他分支明确显示 skipped，手动补跑 main 也要真跑。
+    if: github.base_ref == 'main' || github.ref == 'refs/heads/main'
     needs: [backend, frontend, frontend-test]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      # ── 触发闸门 ──────────────────────────────────────────────────────
-      # e2e 只在「合入 main」这条链上真跑：
-      #   1. PR → main  —— 合并前的最后一道闸（发布 PR / 急修 PR）
-      #   2. push main  —— 合并后的完整验证
-      # develop 的集成验证交给 test 环境（test-env 分支 + Release 调试包），
-      # 不再每次推 develop 都烧一遍浏览器全量。
-      # 其余走 no-op —— 但 job 本身照常启动并报 success。
-      # 这是刻意的：job-level `if:` 会让检查停在 skipped，而 skipped 不会被
-      # 分支保护认作通过，PR 就永远合不进去。所以闸门放在 step 层。
-      - name: Decide whether to run
-        id: gate
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE_REF: ${{ github.base_ref }}
-          EVENT: ${{ github.event_name }}
-          REF: ${{ github.ref }}
-        run: |
-          set -uo pipefail
-          run=false
-          reason=""
-
-          if [ "$EVENT" = "push" ]; then
-            case "$REF" in
-              refs/heads/main) run=true; reason="push 到 main" ;;
-              *)               reason="push 到非 main 分支" ;;
-            esac
-          elif [ "$BASE_REF" = "main" ] && [ -n "$PR_NUMBER" ]; then
-            # 发布 PR（release→main）和急修 PR（hotfix→main）是最后一道闸，
-            # 这里省掉的每一分钟都要用一次线上事故去还。
-            run=true; reason="PR→main（发布/急修，必跑）"
-          else
-            reason="PR 指向 ${BASE_REF:-未知}，非 main 不跑"
-          fi
-
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-          echo "reason=$reason" >> "$GITHUB_OUTPUT"
-          echo "e2e gate: run=$run —— $reason"
-
-      - name: Skip notice
-        if: steps.gate.outputs.run != 'true'
-        run: |
-          {
-            echo "## E2E · 已跳过"
-            echo
-            echo "- **状态**: 跳过（原因：${{ steps.gate.outputs.reason }}）"
-            echo "- e2e 只在合入 \`main\` 时运行（PR→main / push main）。"
-            echo "- develop 的集成验证走 test 环境：\`test-env\` 分支自动合并 develop 并部署。"
-          } >> "$GITHUB_STEP_SUMMARY"
-          echo "::notice::e2e 跳过：${{ steps.gate.outputs.reason }}"
-
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        if: steps.gate.outputs.run == 'true'
 
       - name: Install uv
-        if: steps.gate.outputs.run == 'true'
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           python-version: "3.14"
           enable-cache: true
 
       - name: Install Python dependencies
-        if: steps.gate.outputs.run == 'true'
         run: uv sync --frozen
 
       - name: Set up Node
-        if: steps.gate.outputs.run == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: "22"
@@ -320,19 +273,16 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install frontend dependencies
-        if: steps.gate.outputs.run == 'true'
         working-directory: frontend
         run: npm ci
 
       - name: Download frontend dist
-        if: steps.gate.outputs.run == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: frontend-dist
           path: frontend/dist
 
       - name: Install Playwright browsers
-        if: steps.gate.outputs.run == 'true'
         working-directory: frontend
         run: |
           # 三种内核：chromium（主力）+ firefox + webkit（Safari 内核）。
@@ -353,32 +303,21 @@ jobs:
           echo "::error::Playwright 浏览器（chromium / firefox / webkit）安装失败"
           exit 1
 
-      - name: Run E2E tests
-        if: steps.gate.outputs.run == 'true'
+      - name: Run and verify all E2E projects
         working-directory: frontend
-        run: |
-          # 三个浏览器项目逐个跑：每次 --project 都会让 Playwright 重新拉起 webServer
-          # （scripts/e2e-server.sh 重建 e2e.sqlite3 + seed），所以三个内核各自从
-          # 干净数据库开始，互不污染状态（如「通知全部已读」「在线 1 / 3」）。
-          # 全部跑完再汇总退出码，不因第一个内核失败就跳过其余两个。
-          status=0
-          for browser in chromium firefox webkit; do
-            echo "::group::Playwright E2E — $browser"
-            npx playwright test --project="$browser" 2>&1 | tee -a "$RUNNER_TEMP/e2e.log" || status=1
-            echo "::endgroup::"
-          done
-          exit $status
+        run: bash ../scripts/ci-e2e.sh
 
       - name: Upload Playwright report
-        if: steps.gate.outputs.run == 'true' && !cancelled()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: playwright-report
-          path: frontend/playwright-report
+          path: ${{ runner.temp }}/playwright
+          if-no-files-found: error
           retention-days: 7
 
       - name: Job summary
-        if: steps.gate.outputs.run == 'true' && always()
+        if: always()
         run: |
           {
             echo "## E2E · 浏览器测试（Playwright / chromium · firefox · webkit）"
@@ -395,20 +334,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
 
-  # ── 最后一个：把可运行的运行时树打包，供其他开发者下载 ──────────────
-  # 不再喂更新器（那条链路已经是容器 CD）。两种出口：
-  #   · 该提交正好是版本发布点（有 v* tag）→ 挂到那个 Release 的资产里
-  #   · 普通提交 → 挂成本次 workflow 的 artifact（Actions 页面直接下）
-  # 刻意不恢复「每次提交建一个 club-<sha> Release」：那会立刻把 Releases 页面
-  # 堆回几百条噪声，之前刚清理过。
+  # 只打包，待整个 CI 成功后由 Release 工作流发布。
   release:
     name: release
     needs: [backend, frontend, frontend-test, e2e]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -431,43 +363,8 @@ jobs:
           path: |
             club-*.tar.gz
             club-*.tar.gz.sha256
+          if-no-files-found: error
           retention-days: 90
-
-      - name: Publish to Releases
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          # 等 release.yml 的 tag job 落 tag（跑在同一 push 上，通常更快）
-          TAG=""
-          for _ in $(seq 1 18); do
-            TAG=$(git tag --points-at HEAD --list 'v*' | sort -V | tail -1 || true)
-            [ -n "$TAG" ] && break
-            sleep 10
-          done
-          if [ -z "$TAG" ]; then
-            echo "本次提交不是版本发布点 —— 不作为发布包出口（每个版本只发一份）"
-            exit 0
-          fi
-
-          # 等 release.yml 把 Release 建好，别抢在它前面建出一个没有变更说明的空壳
-          for _ in $(seq 1 18); do
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              break
-            fi
-            sleep 10
-          done
-
-          ASSETS=("club-${GITHUB_SHA}.tar.gz" "club-${GITHUB_SHA}.tar.gz.sha256")
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
-            echo "已挂到 Release $TAG"
-          else
-            # 兜底：Release 迟迟没建（比如 release.yml 挂了），用现有 tag 建，
-            # 保证开发者总能从 Releases 页面拿到包。
-            gh release create "$TAG" "${ASSETS[@]}" --verify-tag --generate-notes
-            echo "Release 由本 job 兜底创建"
-          fi
 
       - name: Job summary
         if: always()

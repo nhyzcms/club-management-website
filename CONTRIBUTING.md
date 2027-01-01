@@ -143,8 +143,8 @@ GET /version/               ← 程序自报：version / channel / commit / 构�
 
 1. **base 是 `develop`**（文档改动 base 是 `documentation`；`release/*` / `hotfix/*` 才直接对 `main`）。
 2. **CI 必须绿**：`backend` / `frontend` / `frontend-test` 三个检查（`e2e` 见下）。
-   - `e2e` **只在合入 `main` 时真跑**（PR→main / push main）。`develop` 的集成验证走 test 环境，
-     不再每次推都烧一遍浏览器全量；跳过时也报 success，不阻塞合并。
+   - `e2e` 在 PR→main、push main 和手动补跑 main 时执行。`develop` 的集成验证走 test 环境，
+     其他分支显示 skipped。三个内核必须逐一完成，跳过用例、报告缺失或进程失败都会报错。
    - 改了登录、路由、上传、审核台、问卷这类跨页流程时，先在 test 环境点一遍。
 3. **至少 1 人 review 通过。** 不能自己批自己——你的 PR 必须由另一个人点 Approve。
 4. **分支与 `main` 无冲突。** 冲突自行 rebase，不要用 merge commit 把 `main` 拉进功能分支。
@@ -225,7 +225,7 @@ Test Env 仅从 `develop` 运行。自动部署开关不变，手动运行请在
 不要改用仓库级密钥，不要在 Issue 或日志中粘贴凭据。未配置时只验证匿名探活与 Basic 闸门，
 受保护的业务检查标记 BLOCKED。构建清单只含提交、版本、构建时间和镜像摘要，按本次运行和尝试编号隔离。
 重跑请在 Actions 选择重新运行所有任务，避免使用旧部署的清单。
-验收异常只告警，不回滚、不阻断部署。查看任务摘要及保留 14 天的 `test-acceptance-*` 报告。
+验收失败或受阻会使 Test Env 失败，已完成的部署不会因此回滚。查看任务摘要及保留 14 天的 `test-acceptance-*` 报告。
 需要停用时移除独立验收任务，原部署探活不变。
 
 ### 在 GitHub Actions 手动回归（#728）
