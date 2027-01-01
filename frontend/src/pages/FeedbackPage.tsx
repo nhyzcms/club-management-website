@@ -14,6 +14,7 @@ import { isMobileDevice } from "../utils/device";
 import { useTurnstile } from "../turnstile";
 import "../styles/list.css";
 import "../styles/mobile.css";
+import { errMessage, errStatus } from "../utils/errors";
 
 export default function FeedbackPage() {
   const navigate = useNavigate();
@@ -81,10 +82,10 @@ export default function FeedbackPage() {
       setFbAttributed(false);
       setFbFiles([]);
       setTimeout(() => setFbSuccess(false), 5000);
-    } catch (err: any) {
-      setError(err.status === 429
+    } catch (err) {
+      setError(errStatus(err) === 429
         ? "今日提交次数已达上限，请明天再试。"
-        : err.message);
+        : errMessage(err));
       reset();
     } finally {
       setFbSubmitting(false);

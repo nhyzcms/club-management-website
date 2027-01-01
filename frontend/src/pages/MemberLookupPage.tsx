@@ -8,6 +8,7 @@ import { isMobileDevice } from "../utils/device";
 import { useBarcodeScan } from "../hooks/useBarcodeScan";
 import "../styles/member.css";
 import "../styles/mobile.css";
+import { errMessage, errStatus } from "../utils/errors";
 
 /**
  * 编号查询入口（`/#/v`）：摄像头扫工牌条码 + 手动输入，两条路进同一个端点
@@ -49,10 +50,10 @@ export default function MemberLookupPage() {
         if (!data?.found && data?.quota?.remaining !== undefined) {
           setNotice(`本次未命中，今日还可查 ${data.quota.remaining ?? 0} 次。`);
         }
-      } catch (e: any) {
-        const status = e?.status as number | undefined;
+      } catch (e) {
+        const status = errStatus(e);
         if (status === 429) {
-          setNotice(e?.message || "查询次数已达上限，请稍后再试。");
+          setNotice(errMessage(e, "查询次数已达上限，请稍后再试。"));
         } else if (status === 400) {
           setNotice("请输入真实姓名，或 8 位识别码 / 12 位条码内容。");
         } else {

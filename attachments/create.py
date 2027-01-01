@@ -111,7 +111,7 @@ def copy_attachment(*, user, parent, source):
         new_att.file.save(source.file_name, content, save=False)
     try:
         new_att.save(force_insert=True)
-    except Exception:
+    except Exception:  # noqa: BLE001 — 保存失败时清理孤儿文件并原样上抛
         try:
             new_att.file.delete(save=False)
         except OSError:

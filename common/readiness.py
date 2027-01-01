@@ -53,7 +53,7 @@ def dependencies_ready():
                                 socket_timeout=0.5, retry=Retry(NoBackoff(), 0)) as client:
                 return bool(client.ping())
         return True
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — 探活异常只记录类型并返回未就绪
         # Driver messages may contain connection details.
         logger.warning("readiness failed: %s (%s)", dependency, type(exc).__name__)
         return False

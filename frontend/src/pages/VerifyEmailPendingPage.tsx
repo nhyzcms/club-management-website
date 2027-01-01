@@ -6,6 +6,7 @@ import MobilePage from "../components/MobilePage";
 import { isMobileDevice } from "../utils/device";
 import { useLoginModal } from "../components/LoginModalProvider";
 import { useTurnstile } from "../turnstile";
+import { errMessage } from "../utils/errors";
 
 /**
  * 邮箱认证待办 / 重发页（#29）：输入邮箱重发认证邮件。
@@ -38,8 +39,8 @@ export default function VerifyEmailPendingPage() {
     try {
       await api.resendVerification(email.trim(), token);
       setSuccess("如果该邮箱已注册且尚未认证，认证邮件已重发，请查收（含垃圾邮件箱）。");
-    } catch (err: any) {
-      setError(err?.message || "发送失败，请稍后重试。");
+    } catch (err) {
+      setError(errMessage(err, "发送失败，请稍后重试。"));
       reset();
     } finally {
       setLoading(false);

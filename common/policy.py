@@ -141,55 +141,77 @@ class SitePolicy:
 
     @classmethod
     def defaults(cls) -> SitePolicy:
-        return cls(
-            verification_enabled=DEFAULT_VERIFICATION_ENABLED,
-            content_review_enabled=DEFAULT_CONTENT_REVIEW_ENABLED,
-            registration_enabled=DEFAULT_REGISTRATION_ENABLED,
-            register_per_ip_per_day=DEFAULT_REGISTER_PER_IP_PER_DAY,
-            resend_verification_per_ip_per_hour=DEFAULT_RESEND_VERIFICATION_PER_IP_PER_HOUR,
-            login_per_ip_per_hour=DEFAULT_LOGIN_PER_IP_PER_HOUR,
-            login_per_username_per_hour=DEFAULT_LOGIN_PER_USERNAME_PER_HOUR,
-            feedback_anon_per_ip_per_day=DEFAULT_FEEDBACK_ANON_PER_IP_PER_DAY,
-            reports_per_user_per_day=DEFAULT_REPORTS_PER_USER_PER_DAY,
-            public_vote_per_ip_per_hour=DEFAULT_PUBLIC_VOTE_PER_IP_PER_HOUR,
-            authcode_redeem_per_user_per_hour=DEFAULT_AUTHCODE_REDEEM_PER_USER_PER_HOUR,
-            member_claim_enabled=DEFAULT_MEMBER_CLAIM_ENABLED,
-            member_claim_per_user_per_hour=DEFAULT_MEMBER_CLAIM_PER_USER_PER_HOUR,
-            member_claim_per_ip_per_day=DEFAULT_MEMBER_CLAIM_PER_IP_PER_DAY,
-            member_check_per_ip_per_hour=DEFAULT_MEMBER_CHECK_PER_IP_PER_HOUR,
-            member_lookup_per_ip_per_hour=DEFAULT_MEMBER_LOOKUP_PER_IP_PER_HOUR,
-            stepup_email_per_user_per_hour=DEFAULT_STEPUP_EMAIL_PER_USER_PER_HOUR,
-            stepup_email_per_ip_per_hour=DEFAULT_STEPUP_EMAIL_PER_IP_PER_HOUR,
-            survey_upload_per_ip_per_hour=DEFAULT_SURVEY_UPLOAD_PER_IP_PER_HOUR,
-            survey_upload_per_device_per_hour=DEFAULT_SURVEY_UPLOAD_PER_DEVICE_PER_HOUR,
-            device_token_issue_per_ip_per_day=DEFAULT_DEVICE_TOKEN_ISSUE_PER_IP_PER_DAY,
-            new_token_burst_per_ip_per_hour=DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR,
-            device_ip_hop_per_day=DEFAULT_DEVICE_IP_HOP_PER_DAY,
-            risk_ban_r2_enabled=DEFAULT_RISK_BAN_R2_ENABLED,
-            crawler_exempt_enabled=DEFAULT_CRAWLER_EXEMPT_ENABLED,
-            survey_respond_per_ip_per_hour=DEFAULT_SURVEY_RESPOND_PER_IP_PER_HOUR,
-            survey_respond_per_device_per_hour=DEFAULT_SURVEY_RESPOND_PER_DEVICE_PER_HOUR,
-            survey_upload_daily_bytes=DEFAULT_SURVEY_UPLOAD_DAILY_BYTES,
-            sync_upload_max_bytes=DEFAULT_SYNC_UPLOAD_MAX_BYTES,
-            tus_media_max_bytes=DEFAULT_TUS_MEDIA_MAX_BYTES,
-            comments_enabled=DEFAULT_COMMENTS_ENABLED,
-            comment_max_depth=DEFAULT_COMMENT_MAX_DEPTH,
-            dms_enabled=DEFAULT_DMS_ENABLED,
-            verification_valid_days=DEFAULT_VERIFICATION_VALID_DAYS,
-            admin_valid_days=DEFAULT_ADMIN_VALID_DAYS,
-            registration_verify_days=DEFAULT_REGISTRATION_VERIFY_DAYS,
-            risk_score_enabled=DEFAULT_RISK_SCORE_ENABLED,
-            risk_challenge_enabled=DEFAULT_RISK_CHALLENGE_ENABLED,
-            risk_throttle_enabled=DEFAULT_RISK_THROTTLE_ENABLED,
-            risk_throttle_rpm=DEFAULT_RISK_THROTTLE_RPM,
-            risk_score_ban_enabled=DEFAULT_RISK_SCORE_BAN_ENABLED,
-            challenge_mode=DEFAULT_CHALLENGE_MODE,
-            challenge_difficulty=DEFAULT_CHALLENGE_DIFFICULTY,
-            observe_intel_enabled=DEFAULT_OBSERVE_INTEL_ENABLED,
-            ipchaxun_api_key=DEFAULT_IPCHAXUN_API_KEY,
-            observe_intel_daily_limit=DEFAULT_OBSERVE_INTEL_DAILY_LIMIT,
-            observe_intel_high_band_probability=DEFAULT_OBSERVE_INTEL_HIGH_BAND_PROBABILITY,
-        )
+        return cls(**_default_policy_values())
+
+
+#: 策略字段的来源表 + 默认值（校验缓存形状 / 组装快照 / 生成默认值共用）。
+_POLICY_SPEC: dict[str, tuple[tuple[str, object], ...]] = {
+    "auth": (
+        ("verification_enabled", DEFAULT_VERIFICATION_ENABLED),
+        ("registration_enabled", DEFAULT_REGISTRATION_ENABLED),
+        ("member_claim_enabled", DEFAULT_MEMBER_CLAIM_ENABLED),
+        ("verification_valid_days", DEFAULT_VERIFICATION_VALID_DAYS),
+        ("admin_valid_days", DEFAULT_ADMIN_VALID_DAYS),
+        ("registration_verify_days", DEFAULT_REGISTRATION_VERIFY_DAYS),
+    ),
+    "rate": (
+        ("register_per_ip_per_day", DEFAULT_REGISTER_PER_IP_PER_DAY),
+        ("resend_verification_per_ip_per_hour", DEFAULT_RESEND_VERIFICATION_PER_IP_PER_HOUR),
+        ("login_per_ip_per_hour", DEFAULT_LOGIN_PER_IP_PER_HOUR),
+        ("login_per_username_per_hour", DEFAULT_LOGIN_PER_USERNAME_PER_HOUR),
+        ("feedback_anon_per_ip_per_day", DEFAULT_FEEDBACK_ANON_PER_IP_PER_DAY),
+        ("reports_per_user_per_day", DEFAULT_REPORTS_PER_USER_PER_DAY),
+        ("public_vote_per_ip_per_hour", DEFAULT_PUBLIC_VOTE_PER_IP_PER_HOUR),
+        ("authcode_redeem_per_user_per_hour", DEFAULT_AUTHCODE_REDEEM_PER_USER_PER_HOUR),
+        ("member_claim_per_user_per_hour", DEFAULT_MEMBER_CLAIM_PER_USER_PER_HOUR),
+        ("member_claim_per_ip_per_day", DEFAULT_MEMBER_CLAIM_PER_IP_PER_DAY),
+        ("member_check_per_ip_per_hour", DEFAULT_MEMBER_CHECK_PER_IP_PER_HOUR),
+        ("member_lookup_per_ip_per_hour", DEFAULT_MEMBER_LOOKUP_PER_IP_PER_HOUR),
+        ("stepup_email_per_user_per_hour", DEFAULT_STEPUP_EMAIL_PER_USER_PER_HOUR),
+        ("stepup_email_per_ip_per_hour", DEFAULT_STEPUP_EMAIL_PER_IP_PER_HOUR),
+        ("survey_upload_per_ip_per_hour", DEFAULT_SURVEY_UPLOAD_PER_IP_PER_HOUR),
+        ("survey_upload_per_device_per_hour", DEFAULT_SURVEY_UPLOAD_PER_DEVICE_PER_HOUR),
+        ("device_token_issue_per_ip_per_day", DEFAULT_DEVICE_TOKEN_ISSUE_PER_IP_PER_DAY),
+        ("new_token_burst_per_ip_per_hour", DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR),
+        ("device_ip_hop_per_day", DEFAULT_DEVICE_IP_HOP_PER_DAY),
+        ("risk_ban_r2_enabled", DEFAULT_RISK_BAN_R2_ENABLED),
+        ("crawler_exempt_enabled", DEFAULT_CRAWLER_EXEMPT_ENABLED),
+        ("survey_respond_per_ip_per_hour", DEFAULT_SURVEY_RESPOND_PER_IP_PER_HOUR),
+        ("survey_respond_per_device_per_hour", DEFAULT_SURVEY_RESPOND_PER_DEVICE_PER_HOUR),
+    ),
+    "upload": (
+        ("survey_upload_daily_bytes", DEFAULT_SURVEY_UPLOAD_DAILY_BYTES),
+        ("sync_upload_max_bytes", DEFAULT_SYNC_UPLOAD_MAX_BYTES),
+        ("tus_media_max_bytes", DEFAULT_TUS_MEDIA_MAX_BYTES),
+    ),
+    "content": (
+        ("content_review_enabled", DEFAULT_CONTENT_REVIEW_ENABLED),
+        ("comments_enabled", DEFAULT_COMMENTS_ENABLED),
+        ("comment_max_depth", DEFAULT_COMMENT_MAX_DEPTH),
+        ("dms_enabled", DEFAULT_DMS_ENABLED),
+    ),
+    "risk": (
+        ("risk_score_enabled", DEFAULT_RISK_SCORE_ENABLED),
+        ("risk_challenge_enabled", DEFAULT_RISK_CHALLENGE_ENABLED),
+        ("risk_throttle_enabled", DEFAULT_RISK_THROTTLE_ENABLED),
+        ("risk_throttle_rpm", DEFAULT_RISK_THROTTLE_RPM),
+        ("risk_score_ban_enabled", DEFAULT_RISK_SCORE_BAN_ENABLED),
+        ("challenge_mode", DEFAULT_CHALLENGE_MODE),
+        ("challenge_difficulty", DEFAULT_CHALLENGE_DIFFICULTY),
+        ("observe_intel_enabled", DEFAULT_OBSERVE_INTEL_ENABLED),
+        ("ipchaxun_api_key", DEFAULT_IPCHAXUN_API_KEY),
+        ("observe_intel_daily_limit", DEFAULT_OBSERVE_INTEL_DAILY_LIMIT),
+        ("observe_intel_high_band_probability", DEFAULT_OBSERVE_INTEL_HIGH_BAND_PROBABILITY),
+    ),
+}
+
+
+def _default_policy_values() -> dict[str, object]:
+    return {
+        name: default
+        for specs in _POLICY_SPEC.values()
+        for name, default in specs
+    }
 
 
 # 缓存无 TTL（``timeout=None``），而 dataclass 字段会随发版增删。旧快照反序列化后
@@ -198,6 +220,8 @@ class SitePolicy:
 # ``POST /activities/<pk>/respond/`` 因节流器初始化读缺失字段而全量 500）。
 # 缓存是派生物，形状不符就重建，代价只是一次 DB 读。
 _POLICY_FIELDS = frozenset(f.name for f in fields(SitePolicy))
+if frozenset(_default_policy_values()) != _POLICY_FIELDS:  # pragma: no cover - 开发期防漏字段
+    raise RuntimeError("common.policy._POLICY_SPEC 与 SitePolicy 字段不一致")
 
 
 def format_byte_cap(n: int) -> str:
@@ -210,147 +234,17 @@ def format_byte_cap(n: int) -> str:
 
 
 def _snapshot(rows) -> SitePolicy:
-    """把四张策略表的行组装成一个 ``SitePolicy``。
+    """把五张策略表的行组装成一个 ``SitePolicy``。
 
-    ``rows`` 是 ``{"auth": ..., "rate": ..., "upload": ..., "content": ...}``，
-    任一项可以是 ``None``（表里还没建行 / 迁移未跑）——那时用该字段的默认值，
-    而不是整份回落 defaults。这样「只配了频控、没配上传」也能正常工作。
+    任一行可以是 ``None``（表里还没建行 / 迁移未跑）——该表字段用各自默认值，
+    而不是整份回落 defaults，所以「只配了频控、没配上传」也能正常工作。
     """
-    auth = rows.get("auth")
-    rate = rows.get("rate")
-    upload = rows.get("upload")
-    content = rows.get("content")
-    risk = rows.get("risk")
-
-    def pick(row, name, default):
-        return getattr(row, name, default) if row is not None else default
-
-    return SitePolicy(
-        verification_enabled=pick(
-            auth, "verification_enabled", DEFAULT_VERIFICATION_ENABLED,
-        ),
-        content_review_enabled=pick(
-            content, "content_review_enabled", DEFAULT_CONTENT_REVIEW_ENABLED,
-        ),
-        registration_enabled=pick(
-            auth, "registration_enabled", DEFAULT_REGISTRATION_ENABLED,
-        ),
-        register_per_ip_per_day=pick(
-            rate, "register_per_ip_per_day", DEFAULT_REGISTER_PER_IP_PER_DAY,
-        ),
-        resend_verification_per_ip_per_hour=pick(
-            rate, "resend_verification_per_ip_per_hour",
-            DEFAULT_RESEND_VERIFICATION_PER_IP_PER_HOUR,
-        ),
-        login_per_ip_per_hour=pick(
-            rate, "login_per_ip_per_hour", DEFAULT_LOGIN_PER_IP_PER_HOUR,
-        ),
-        login_per_username_per_hour=pick(
-            rate, "login_per_username_per_hour", DEFAULT_LOGIN_PER_USERNAME_PER_HOUR,
-        ),
-        feedback_anon_per_ip_per_day=pick(
-            rate, "feedback_anon_per_ip_per_day", DEFAULT_FEEDBACK_ANON_PER_IP_PER_DAY,
-        ),
-        reports_per_user_per_day=pick(
-            rate, "reports_per_user_per_day", DEFAULT_REPORTS_PER_USER_PER_DAY,
-        ),
-        public_vote_per_ip_per_hour=pick(
-            rate, "public_vote_per_ip_per_hour", DEFAULT_PUBLIC_VOTE_PER_IP_PER_HOUR,
-        ),
-        authcode_redeem_per_user_per_hour=pick(
-            rate, "authcode_redeem_per_user_per_hour",
-            DEFAULT_AUTHCODE_REDEEM_PER_USER_PER_HOUR,
-        ),
-        member_claim_enabled=pick(
-            auth, "member_claim_enabled", DEFAULT_MEMBER_CLAIM_ENABLED,
-        ),
-        member_claim_per_user_per_hour=pick(
-            rate, "member_claim_per_user_per_hour",
-            DEFAULT_MEMBER_CLAIM_PER_USER_PER_HOUR,
-        ),
-        member_claim_per_ip_per_day=pick(
-            rate, "member_claim_per_ip_per_day", DEFAULT_MEMBER_CLAIM_PER_IP_PER_DAY,
-        ),
-        member_check_per_ip_per_hour=pick(
-            rate, "member_check_per_ip_per_hour", DEFAULT_MEMBER_CHECK_PER_IP_PER_HOUR,
-        ),
-        member_lookup_per_ip_per_hour=pick(
-            rate, "member_lookup_per_ip_per_hour", DEFAULT_MEMBER_LOOKUP_PER_IP_PER_HOUR,
-        ),
-        stepup_email_per_user_per_hour=pick(
-            rate, "stepup_email_per_user_per_hour", DEFAULT_STEPUP_EMAIL_PER_USER_PER_HOUR,
-        ),
-        stepup_email_per_ip_per_hour=pick(
-            rate, "stepup_email_per_ip_per_hour", DEFAULT_STEPUP_EMAIL_PER_IP_PER_HOUR,
-        ),
-        survey_upload_per_ip_per_hour=pick(
-            rate, "survey_upload_per_ip_per_hour", DEFAULT_SURVEY_UPLOAD_PER_IP_PER_HOUR,
-        ),
-        survey_upload_per_device_per_hour=pick(
-            rate, "survey_upload_per_device_per_hour",
-            DEFAULT_SURVEY_UPLOAD_PER_DEVICE_PER_HOUR,
-        ),
-        device_token_issue_per_ip_per_day=pick(
-            rate, "device_token_issue_per_ip_per_day",
-            DEFAULT_DEVICE_TOKEN_ISSUE_PER_IP_PER_DAY,
-        ),
-        new_token_burst_per_ip_per_hour=pick(
-            rate, "new_token_burst_per_ip_per_hour",
-            DEFAULT_NEW_TOKEN_BURST_PER_IP_PER_HOUR,
-        ),
-        device_ip_hop_per_day=pick(
-            rate, "device_ip_hop_per_day", DEFAULT_DEVICE_IP_HOP_PER_DAY,
-        ),
-        risk_ban_r2_enabled=pick(
-            rate, "risk_ban_r2_enabled", DEFAULT_RISK_BAN_R2_ENABLED,
-        ),
-        crawler_exempt_enabled=pick(
-            rate, "crawler_exempt_enabled", DEFAULT_CRAWLER_EXEMPT_ENABLED,
-        ),
-        survey_respond_per_ip_per_hour=pick(
-            rate, "survey_respond_per_ip_per_hour", DEFAULT_SURVEY_RESPOND_PER_IP_PER_HOUR,
-        ),
-        survey_respond_per_device_per_hour=pick(
-            rate, "survey_respond_per_device_per_hour",
-            DEFAULT_SURVEY_RESPOND_PER_DEVICE_PER_HOUR,
-        ),
-        survey_upload_daily_bytes=pick(
-            upload, "survey_upload_daily_bytes", DEFAULT_SURVEY_UPLOAD_DAILY_BYTES,
-        ),
-        sync_upload_max_bytes=pick(
-            upload, "sync_upload_max_bytes", DEFAULT_SYNC_UPLOAD_MAX_BYTES,
-        ),
-        tus_media_max_bytes=pick(
-            upload, "tus_media_max_bytes", DEFAULT_TUS_MEDIA_MAX_BYTES,
-        ),
-        comments_enabled=pick(content, "comments_enabled", DEFAULT_COMMENTS_ENABLED),
-        comment_max_depth=pick(content, "comment_max_depth", DEFAULT_COMMENT_MAX_DEPTH),
-        dms_enabled=pick(content, "dms_enabled", DEFAULT_DMS_ENABLED),
-        verification_valid_days=pick(
-            auth, "verification_valid_days", DEFAULT_VERIFICATION_VALID_DAYS,
-        ),
-        admin_valid_days=pick(auth, "admin_valid_days", DEFAULT_ADMIN_VALID_DAYS),
-        registration_verify_days=pick(
-            auth, "registration_verify_days", DEFAULT_REGISTRATION_VERIFY_DAYS,
-        ),
-        risk_score_enabled=pick(risk, "risk_score_enabled", DEFAULT_RISK_SCORE_ENABLED),
-        risk_challenge_enabled=pick(risk, "risk_challenge_enabled", DEFAULT_RISK_CHALLENGE_ENABLED),
-        risk_throttle_enabled=pick(risk, "risk_throttle_enabled", DEFAULT_RISK_THROTTLE_ENABLED),
-        risk_throttle_rpm=pick(risk, "risk_throttle_rpm", DEFAULT_RISK_THROTTLE_RPM),
-        risk_score_ban_enabled=pick(risk, "risk_score_ban_enabled", DEFAULT_RISK_SCORE_BAN_ENABLED),
-        challenge_mode=pick(risk, "challenge_mode", DEFAULT_CHALLENGE_MODE),
-        challenge_difficulty=pick(risk, "challenge_difficulty", DEFAULT_CHALLENGE_DIFFICULTY),
-        observe_intel_enabled=pick(risk, "observe_intel_enabled", DEFAULT_OBSERVE_INTEL_ENABLED),
-        ipchaxun_api_key=pick(risk, "ipchaxun_api_key", DEFAULT_IPCHAXUN_API_KEY),
-        observe_intel_daily_limit=pick(
-            risk, "observe_intel_daily_limit", DEFAULT_OBSERVE_INTEL_DAILY_LIMIT,
-        ),
-        observe_intel_high_band_probability=pick(
-            risk, "observe_intel_high_band_probability",
-            DEFAULT_OBSERVE_INTEL_HIGH_BAND_PROBABILITY,
-        ),
-    )
-
+    values: dict[str, object] = {}
+    for table, specs in _POLICY_SPEC.items():
+        row = rows.get(table)
+        for name, default in specs:
+            values[name] = getattr(row, name, default) if row is not None else default
+    return SitePolicy(**values)
 
 def get_policy() -> SitePolicy:
     """Return the cached site-policy snapshot.

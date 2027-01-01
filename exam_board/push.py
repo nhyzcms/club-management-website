@@ -17,7 +17,7 @@ def broadcast(event: str, payload: Mapping | None = None) -> None:
         return
     try:
         layer = get_channel_layer()
-    except Exception:
+    except Exception:  # noqa: BLE001 — channel layer 不可用或推送失败不影响主流程
         return
     if layer is None:
         return
@@ -26,5 +26,5 @@ def broadcast(event: str, payload: Mapping | None = None) -> None:
             GROUP,
             {"type": "exam.board.event", "event": event, "payload": dict(payload or {})},
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 — channel layer 不可用或推送失败不影响主流程
         logger.debug("exam board group_send failed event=%s", event, exc_info=True)

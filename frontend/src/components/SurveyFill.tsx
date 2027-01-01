@@ -3,6 +3,7 @@ import { Survey } from "survey-react-ui";
 import "survey-core/survey-core.css";
 import { createSurveyModel } from "../utils/survey";
 import "../styles/survey.css";
+import { errMessage } from "../utils/errors";
 
 /** SurveyJS fill widget shared by 调研 detail and 自我介绍问卷. */
 export default function SurveyFill({
@@ -24,8 +25,8 @@ export default function SurveyFill({
         setError("");
         try {
           await onCompleteRef.current(answers);
-        } catch (e: any) {
-          setError(e?.message || "提交失败");
+        } catch (e) {
+          setError(errMessage(e, "提交失败"));
         }
       }),
     [schema],

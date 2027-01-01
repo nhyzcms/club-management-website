@@ -7,6 +7,7 @@ import { ACTIVITY_TYPE_META } from "../types/activities";
 import { INBOX_REASON_LABELS, type InboxItem, type InboxResponse } from "../types/inbox";
 import { STATUS_LABELS } from "../types/tasks";
 import "../styles/mobile-work.css";
+import { errMessage } from "../utils/errors";
 
 /**
  * 手机版待办（/#/m/inbox）。
@@ -55,13 +56,13 @@ export default function MobileInboxPage() {
         }
         return (api.inbox() as Promise<InboxResponse>).then((body) => setItems(body.results));
       })
-      .catch((e: any) => {
+      .catch((e) => {
         if (e?.status === 403 || e?.status === 401) {
           setNeedVerify(true);
           setItems([]);
           return;
         }
-        setError(e?.message || "加载失败");
+        setError(errMessage(e, "加载失败"));
         setItems([]);
       });
   }, []);

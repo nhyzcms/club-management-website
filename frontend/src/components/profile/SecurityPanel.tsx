@@ -8,6 +8,7 @@ import {
   type StepupStatus,
 } from "../../api/stepup";
 import "../../styles/stepup.css";
+import { errMessage } from "../../utils/errors";
 
 /**
  * 「安全验证」面板（ADR-0026）：方式状态 / 安全问题管理 / 最近验证记录。
@@ -28,7 +29,7 @@ export default function SecurityPanel() {
   const [busy, setBusy] = useState(false);
 
   const load = () => {
-    stepupApi.status().then(setStatus).catch((e: any) => setErr(e.message || "加载失败"));
+    stepupApi.status().then(setStatus).catch((e) => setErr(errMessage(e, "加载失败")));
     stepupApi.questions().then((d) => { setMine(d.mine); setBank(d.bank); }).catch(() => {});
     stepupApi.events().then((d) => setEvents(d.results)).catch(() => {});
   };
@@ -68,12 +69,12 @@ export default function SecurityPanel() {
         setPassword("");
         load();
       })
-      .catch((e: any) => {
+      .catch((e) => {
         if (e?.status === 403) {
           redirectToStepUp("manage_questions", "/security?tab=questions");
           return;
         }
-        setErr(e.message || "保存失败");
+        setErr(errMessage(e, "保存失败"));
       })
       .finally(() => setBusy(false));
   };
@@ -87,12 +88,12 @@ export default function SecurityPanel() {
         setNotice("安全问题已清除。");
         load();
       })
-      .catch((e: any) => {
+      .catch((e) => {
         if (e?.status === 403) {
           redirectToStepUp("manage_questions", "/security?tab=questions");
           return;
         }
-        setErr(e.message || "清除失败");
+        setErr(errMessage(e, "清除失败"));
       })
       .finally(() => setBusy(false));
   };

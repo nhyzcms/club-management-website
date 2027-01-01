@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { messagingApi } from "../../api/messaging";
 import "../../styles/form.css";
+import { errMessage } from "../../utils/errors";
 
 export default function MuteUserPanel({ userId }: { userId: number }) {
   const [reason, setReason] = useState("");
@@ -33,8 +34,8 @@ export default function MuteUserPanel({ userId }: { userId: number }) {
       }
       await messagingApi.muteUser(userId, { reason: reason.trim(), ends_at });
       setNote("已全站禁言。对方不能发评论或私信，仍可登录、阅读、接收。");
-    } catch (err: any) {
-      setError(err?.message || "禁言失败");
+    } catch (err) {
+      setError(errMessage(err, "禁言失败"));
     } finally {
       setBusy(false);
     }
@@ -47,8 +48,8 @@ export default function MuteUserPanel({ userId }: { userId: number }) {
     try {
       await messagingApi.liftMute(userId);
       setNote("已解除全站禁言。");
-    } catch (err: any) {
-      setError(err?.message || "解除失败");
+    } catch (err) {
+      setError(errMessage(err, "解除失败"));
     } finally {
       setBusy(false);
     }

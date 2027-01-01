@@ -69,7 +69,7 @@ def store_survey_upload(file, *, device_id, owner_ip, user):
                 path=path, owner_ip=owner_ip, device_id=device_id, user=user, size=size,
                 sha256=digest.hexdigest(),
             )
-    except Exception:
+    except Exception:  # noqa: BLE001 — 清理已落盘文件后重新抛出
         if path is not None:
             try:
                 default_storage.delete(path)

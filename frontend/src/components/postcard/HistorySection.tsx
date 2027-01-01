@@ -3,6 +3,7 @@ import type { PostcardPortal, PostcardRegistrationSummary } from "../../api/post
 import { postcardApi } from "../../api/postcard";
 import SchoolPicker from "./SchoolPicker";
 import { hasAiFailedItem } from "./pure";
+import { errMessage } from "../../utils/errors";
 
 interface Props {
   regs: PostcardRegistrationSummary[];
@@ -92,8 +93,8 @@ export default function HistorySection({ regs, portal, fingerprint, isMobile, on
       }, fingerprint, reg.id);
       setEditing(null);
       onChanged();
-    } catch (err: any) {
-      setNotice(err?.message || "保存失败，请稍后重试。");
+    } catch (err) {
+      setNotice(errMessage(err, "保存失败，请稍后重试。"));
     } finally {
       setBusyId(null);
     }
@@ -108,8 +109,8 @@ export default function HistorySection({ regs, portal, fingerprint, isMobile, on
       await postcardApi.cancel(reg.reg_code, fingerprint, "one", reg.id);
       setConfirmingCancel(null);
       onChanged();
-    } catch (err: any) {
-      setNotice(err?.message || "取消失败，请稍后重试。");
+    } catch (err) {
+      setNotice(errMessage(err, "取消失败，请稍后重试。"));
     } finally {
       setBusyId(null);
     }
@@ -131,8 +132,8 @@ export default function HistorySection({ regs, portal, fingerprint, isMobile, on
       setBatchCode(null);
       setBatchInput("");
       onChanged();
-    } catch (err: any) {
-      setNotice(err?.message || "整批取消失败，请稍后重试。");
+    } catch (err) {
+      setNotice(errMessage(err, "整批取消失败，请稍后重试。"));
     } finally {
       setBusyId(null);
     }
@@ -149,8 +150,8 @@ export default function HistorySection({ regs, portal, fingerprint, isMobile, on
         : await postcardApi.requestReviewByToken(reg.access_token || "");
       setNotice(d.message);
       onChanged();
-    } catch (err: any) {
-      setNotice(err?.message || "提交复核失败，请稍后重试。");
+    } catch (err) {
+      setNotice(errMessage(err, "提交复核失败，请稍后重试。"));
     } finally {
       setBusyId(null);
     }

@@ -201,7 +201,7 @@ def _send_verification_email(user):
             recipient_list=[email],
             fail_silently=True,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 — 邮件发送/注册兜底失败记录日志并返回错误
         logger.exception("发送邮箱认证邮件失败: user_pk=%s", user.pk)
 
 
@@ -487,7 +487,7 @@ def _send_bind_email(user, email: str) -> None:
             recipient_list=[email],
             fail_silently=True,
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 — 邮件发送/注册兜底失败记录日志并返回错误
         logger.exception("发送邮箱绑定确认邮件失败: user_pk=%s", user.pk)
 
 
@@ -1070,7 +1070,7 @@ def stepup_email_send_view(request):
         stepup.send_email_code(user)
     except stepup.StepUpError as exc:
         return JsonResponse(exc.payload(message_key="error"), status=400)
-    except Exception:
+    except Exception:  # noqa: BLE001 — 邮件发送/注册兜底失败记录日志并返回错误
         logger.exception("发送安全验证码失败：user_pk=%s", user.pk)
         return JsonResponse({"error": "邮件发送失败，请稍后重试。"}, status=500)
     return JsonResponse({"message": "验证码已发送，请查收邮件。"})
@@ -1602,7 +1602,7 @@ def register_view(request):
             return _duplicate_registration_response(duplicate)
         logger.exception("注册建号约束失败: username=%s", username)
         return JsonResponse({"error": "注册失败，请稍后重试。"}, status=500)
-    except Exception:
+    except Exception:  # noqa: BLE001 — 邮件发送/注册兜底失败记录日志并返回错误
         logger.exception("注册建号失败: username=%s", username)
         return JsonResponse({"error": "注册失败，请稍后重试。"}, status=500)
 

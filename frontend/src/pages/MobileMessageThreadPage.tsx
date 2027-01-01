@@ -8,6 +8,7 @@ import MessageThread from "../components/MessageThread";
 import MobilePage from "../components/MobilePage";
 import "../styles/messages.css";
 import "../styles/mobile-work.css";
+import { errMessage } from "../utils/errors";
 
 /**
  * 手机版私信会话（/#/m/messages/:id）。
@@ -33,7 +34,7 @@ export default function MobileMessageThreadPage() {
     setError("");
     messagingApi.getConversation(Number(id))
       .then(setConv)
-      .catch((e: any) => setError(e?.message || "加载失败"));
+      .catch((e) => setError(errMessage(e, "加载失败")));
   }, [id]);
 
   const other = conv?.participants.find((p) => p.id !== user?.id) || null;

@@ -43,6 +43,7 @@ import "../styles/list.css";
 import "../styles/detail.css";
 import "../styles/form.css";
 import "../styles/mobile-work.css";
+import { errMessage } from "../utils/errors";
 
 /**
  * 手机版审核台（/#/m/review）。
@@ -154,9 +155,9 @@ export default function MobileReviewPage() {
         setPasswordResetItem(null);
         setPostcardItem(null);
         return row ? "ok" : "empty";
-      } catch (e: any) {
+      } catch (e) {
         if (token != null && token !== gen.current) return "ok";
-        setError(e?.message || "加载失败");
+        setError(errMessage(e, "加载失败"));
         setIdentityItem(null);
         setContentRow(null);
         setFeedbackItem(null);
@@ -326,8 +327,8 @@ export default function MobileReviewPage() {
       const r = await postcardAdminApi.reviewDecision(postcardItem.id, decision, note);
       setFlash(r.review_label);
       await afterAction(postcardItem.id, r.review_label);
-    } catch (e: any) {
-      setError(e?.message || "操作失败");
+    } catch (e) {
+      setError(errMessage(e, "操作失败"));
     } finally {
       setBusy(false);
     }
@@ -346,8 +347,8 @@ export default function MobileReviewPage() {
       const updated = await fn();
       setIdentityItem(updated);
       await afterAction(updated.id, notice);
-    } catch (e: any) {
-      setError(e?.message || "操作失败");
+    } catch (e) {
+      setError(errMessage(e, "操作失败"));
     } finally {
       setBusy(false);
     }
@@ -366,8 +367,8 @@ export default function MobileReviewPage() {
       const updated = await fn();
       setPasswordResetItem(updated);
       await afterAction(updated.id, notice);
-    } catch (e: any) {
-      setError(e?.message || "操作失败");
+    } catch (e) {
+      setError(errMessage(e, "操作失败"));
     } finally {
       setBusy(false);
     }
@@ -382,8 +383,8 @@ export default function MobileReviewPage() {
       setFeedbackItem(updated);
       setCloseNote("");
       await afterAction(updated.id, "已了结");
-    } catch (e: any) {
-      setError(e?.message || "操作失败");
+    } catch (e) {
+      setError(errMessage(e, "操作失败"));
     } finally {
       setBusy(false);
     }

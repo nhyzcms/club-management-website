@@ -4,6 +4,7 @@ import { useSitePolicy } from "../../api/sitePolicy";
 import { CARD_NO_IDENTITIES, IDENTITY_OPTIONS } from "../../types/profile";
 import { formatExpiry, formatRemaining, VALIDITY_CHANGED_EVENT, type ValiditySummary } from "../../utils/validity";
 import "../../styles/profile.css";
+import { errMessage } from "../../utils/errors";
 
 // 前后端契约（#36）：通道集 + 通道对象键集，与后端 /auth/verification/ 对齐
 // （accounts.tests_verification.VerificationPanelContractTest 钉死，防漂移）。
@@ -126,7 +127,7 @@ function EmailCard({ card, onChanged, closed }: { card: ChannelCard; onChanged: 
         setMsg(r?.message || "认证邮件已发送，请查收。");
         onChanged();
       })
-      .catch((e: any) => setErr(e?.message || "发送失败"))
+      .catch((e) => setErr(errMessage(e, "发送失败")))
       .finally(() => setSubmitting(false));
   };
 
@@ -194,7 +195,7 @@ function ManualCard({ card, onChanged, closed }: { card: ChannelCard; onChanged:
         setFiles(null);
         onChanged();
       })
-      .catch((e: any) => setErr(e.message || "提交失败"))
+      .catch((e) => setErr(errMessage(e, "提交失败")))
       .finally(() => setSubmitting(false));
   };
 
@@ -255,7 +256,7 @@ function CodeCard({ card, onChanged, closed }: { card: ChannelCard; onChanged: (
         setCodeInput("");
         onChanged();
       })
-      .catch((e: any) => setErr(e.message || "兑换失败"))
+      .catch((e) => setErr(errMessage(e, "兑换失败")))
       .finally(() => setSubmitting(false));
   };
 
@@ -287,7 +288,7 @@ export default function VerificationPanel() {
   const load = () => {
     api.verificationStatus()
       .then((d: any) => setData(d as VerificationStatus))
-      .catch((e: any) => setErr(e.message || "加载失败"));
+      .catch((e) => setErr(errMessage(e, "加载失败")));
     // 有效期口径与弹窗同源（ADR-0041），面板上直接给出「到期时间 / 剩余天数」。
     api.accountValidity()
       .then((d: any) => setValidity(d as ValiditySummary))

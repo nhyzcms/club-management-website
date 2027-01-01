@@ -14,6 +14,7 @@ import AppShell from "../components/AppShell";
 import MobilePage from "../components/MobilePage";
 import { isMobileDevice } from "../utils/device";
 import "../styles/detail.css";
+import { errMessage } from "../utils/errors";
 
 export default function FeedbackDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -44,7 +45,7 @@ export default function FeedbackDetailPage() {
     setLoading(true);
     feedbackApi.get(Number(id))
       .then(setItem)
-      .catch((err) => setError(err.message))
+      .catch((err) => setError(errMessage(err)))
       .finally(() => setLoading(false));
   }, [id]);
 
@@ -67,7 +68,7 @@ export default function FeedbackDetailPage() {
       } else {
         setItem(await feedbackApi.get(item.id));
       }
-    } catch (err: any) { setError(err.message); }
+    } catch (err) { setError(errMessage(err)); }
     finally { setAttUploading(false); setAttProgress(null); }
     e.target.value = "";
   };
@@ -77,7 +78,7 @@ export default function FeedbackDetailPage() {
     try {
       await attachmentApi.delete(attachmentId);
       setItem({ ...item, attachments: item.attachments.filter((a) => a.id !== attachmentId) });
-    } catch (err: any) { setError(err.message); }
+    } catch (err) { setError(errMessage(err)); }
   };
 
   const formatSize = (bytes: number) => {

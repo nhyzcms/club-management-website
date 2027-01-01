@@ -3,6 +3,7 @@ import { api } from "../../api/client";
 import { redirectToStepUp, stepupHeaders } from "../../api/stepup";
 import { EMAIL_DOMAIN_BLOCKED_MESSAGE } from "../../api/shared";
 import NoticeModal from "../NoticeModal";
+import { errMessage, errKind, errStatus } from "../../utils/errors";
 
 /**
  * 安全中心 · 邮箱绑定 / 改绑（2026-12-25 解构：邮箱绑定与认证分开）。
@@ -29,16 +30,16 @@ export default function EmailPanel() {
       const res: any = await api.verificationEmailBind(value, stepupHeaders("change_email"));
       setMsg(res?.message || "确认邮件已发送，请查收。");
       setEmail("");
-    } catch (e: any) {
-      if (e?.status === 403) {
+    } catch (e) {
+      if (errStatus(e) === 403) {
         redirectToStepUp("change_email", "/security");
         return;
       }
-      if (e?.apiError?.kind === "email_domain_not_allowed") {
+      if (errKind(e) === "email_domain_not_allowed") {
         setDomainBlocked(true);
         return;
       }
-      setErr(e?.message || "发送失败");
+      setErr(errMessage(e, "发送失败"));
     } finally {
       setBusy(false);
     }

@@ -265,5 +265,5 @@ def record_event(user, scope: str, method: str, result: str, request=None) -> No
         StepUpEvent.objects.create(
             user=user, scope=scope, method=method, result=result, ip=_request_ip(request),
         )
-    except Exception:  # 审计失败不影响主流程
+    except Exception:  # noqa: BLE001 — 审计写入失败不影响主流程
         logger.exception("记录 StepUpEvent 失败：user_pk=%s scope=%s", getattr(user, "pk", None), scope)

@@ -12,6 +12,7 @@ import { newsApi } from "../api/news";
 import { PANORAMA_PAGE_URL } from "../constants";
 import "../styles/detail.css";
 import "../styles/about.css";
+import { errMessage } from "../utils/errors";
 
 function isDocx(name: string, url: string | null) {
   const s = `${name} ${url || ""}`.toLowerCase();
@@ -140,7 +141,7 @@ export default function AboutPage() {
 
   useEffect(() => {
     document.title = "关于我们 · 南汇一中传媒社";
-    load().catch((e) => setError(e?.message || "加载失败")).finally(() => setLoading(false));
+    load().catch((e) => setError(errMessage(e, "加载失败"))).finally(() => setLoading(false));
     api.me()
       .then((d: any) => setCanEdit(!!d.user?.permissions?.can_edit_about))
       .catch(() => setCanEdit(false));
@@ -173,8 +174,8 @@ export default function AboutPage() {
       });
       await load();
       setEditingKey(null);
-    } catch (e: any) {
-      setSaveError(e?.message || "保存失败");
+    } catch (e) {
+      setSaveError(errMessage(e, "保存失败"));
     } finally {
       setSaving(false);
     }
@@ -186,8 +187,8 @@ export default function AboutPage() {
     try {
       await aboutApi.updateBlock(block.key, fd);
       await load();
-    } catch (e: any) {
-      setSaveError(e?.message || "上传失败");
+    } catch (e) {
+      setSaveError(errMessage(e, "上传失败"));
     }
   };
 

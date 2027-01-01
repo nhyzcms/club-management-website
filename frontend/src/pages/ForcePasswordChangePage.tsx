@@ -6,6 +6,7 @@ import MobilePage from "../components/MobilePage";
 import { isMobileDevice } from "../utils/device";
 import PasswordInput from "../components/PasswordInput";
 import { useLoginModal } from "../components/LoginModalProvider";
+import { errMessage, errKind, errStatus } from "../utils/errors";
 
 /**
  * 强制改密页（/#/change-password-required）。
@@ -42,11 +43,11 @@ export default function ForcePasswordChangePage() {
       await api.forceChangePassword(password, password2);
       notifyAuthChange();
       navigate("/");
-    } catch (err: any) {
-      if (err?.apiError?.kind === "http" && err?.apiError?.status === 400) {
-        setError(err.message || "修改失败，请重试。");
+    } catch (err) {
+      if (errKind(err) === "http" && errStatus(err) === 400) {
+        setError(errMessage(err, "修改失败，请重试。"));
       } else {
-        setError(err?.message || "修改失败，请稍后重试。");
+        setError(errMessage(err, "修改失败，请稍后重试。"));
       }
     } finally {
       setLoading(false);

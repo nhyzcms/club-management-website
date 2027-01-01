@@ -18,6 +18,7 @@ import { failedReviewTokens, needsReviewPoll, reviewOutcomeOf } from "../compone
 import { getPostcardFingerprint } from "../utils/fingerprint";
 import { isMobileDevice } from "../utils/device";
 import "../styles/postcard.css";
+import { errMessage } from "../utils/errors";
 
 /**
  * 明信片互寄独立页（`/#/postcard`，主页按钮新标签页打开）。
@@ -273,8 +274,8 @@ function PostcardContent({ isMobile }: { isMobile: boolean }) {
       setSubmitState({ kind: "granted", regCode: reg.reg_code, via: "manual" });
       pollCountRef.current = 0;
       void loadHistory();
-    } catch (err: any) {
-      setModalError(err?.message || "提交复核失败，请稍后重试。");
+    } catch (err) {
+      setModalError(errMessage(err, "提交复核失败，请稍后重试。"));
     } finally {
       setRequestingReview(false);
     }

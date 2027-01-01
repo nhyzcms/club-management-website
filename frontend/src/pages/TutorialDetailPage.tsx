@@ -7,6 +7,7 @@ import { useEmbedMode } from "../embed";
 import AuthorReviewBanner from "../components/AuthorReviewBanner";
 import { ICONS } from "../components/icons";
 import "../styles/detail.css";
+import { errMessage } from "../utils/errors";
 
 export default function TutorialDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -23,7 +24,7 @@ export default function TutorialDetailPage() {
     tutorialApi.get(Number(id)).then((d) => {
       setItem(d);
       document.title = `${d.title} · 教程集锦`;
-    }).catch((e) => setError(e?.message || "加载失败"));
+    }).catch((e) => setError(errMessage(e, "加载失败")));
     api.me().then(() => setAuthed(true)).catch(() => setAuthed(false));
   }, [id]);
 
@@ -32,8 +33,8 @@ export default function TutorialDetailPage() {
     setBusy(true);
     try {
       setItem(await tutorialApi.favorite(item.id));
-    } catch (e: any) {
-      setError(e?.message || "操作失败");
+    } catch (e) {
+      setError(errMessage(e, "操作失败"));
     } finally {
       setBusy(false);
     }
