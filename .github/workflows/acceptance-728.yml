@@ -1,0 +1,76 @@
+name: M1 acceptance
+on:
+  pull_request:
+    branches: [develop]
+    paths: [".github/workflows/acceptance-728.yml"]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.head_ref == 'feature/728-m1-finish' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TEST_SUITE: e2e
+      TEST_MODULE: m1probe
+      TEST_DATABASE: auto
+      TEST_BROWSER: auto
+      TEST_ISSUE: "728"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - run: python3 -m scripts.dynamic_workflow plan
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+        with:
+          python-version: "3.14"
+          enable-cache: false
+      - run: uv sync --frozen
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - working-directory: frontend
+        run: |
+          npm ci
+          npx --no-install playwright install --with-deps chromium
+          cat > e2e/m1probe.spec.ts <<'EOF'
+          import { test, expect } from "@playwright/test";
+          test("synthetic assertion", async ({page}) => {
+            await page.setContent("<input/>");
+            await page.locator("input").fill("sentinel-private-728");
+            expect(1).toEqual(2);
+          });
+          EOF
+      - name: Require a real failed assertion
+        run: |
+          rc=0
+          .venv/bin/python -m scripts.dynamic_workflow run || rc=$?
+          test "$rc" = 1
+          rc=0
+          RUN_STATUS=failure python3 -m scripts.dynamic_workflow summary || rc=$?
+          test "$rc" = 1
+          cd "$RUNNER_TEMP/dynamic-report"
+          cat report.md
+          jq -e '.status=="FAILED" and .first_failure=="chromium" and .executed_browsers==["chromium"]' report.json
+          test -s diagnostics/chromium/trace-0.json
+          test -s diagnostics/chromium/layout-0.png
+          test -s diagnostics/chromium/failure.log
+          if grep -arq 'sentinel-private-728' diagnostics report.*; then exit 1; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: m1-proof
+          path: |
+            ${{ runner.temp }}/dynamic-report/report.json
+            ${{ runner.temp }}/dynamic-report/report.md
+            ${{ runner.temp }}/dynamic-report/diagnostics/
+          retention-days: 7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: m1-proof
+          path: ${{ runner.temp }}/verified
+      - run: |
+          cd "$RUNNER_TEMP/verified"
+          test -s report.json && test -s report.md
+          test "$(find . -type f | wc -l)" = 5
+          diff -r diagnostics "$RUNNER_TEMP/dynamic-report/diagnostics"
