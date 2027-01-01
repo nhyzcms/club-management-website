@@ -27,6 +27,7 @@
 """
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 import json
 import urllib.error
 import urllib.parse
@@ -163,84 +164,110 @@ def _request_json(
     return parsed
 
 
-def _search_bocha(query: str, api_key: str, base_url: str, timeout: float, count: int) -> list[dict]:
-    url = base_url or SEARCH_PRESETS["bocha"]["base_url"]
-    payload = _request_json(
-        url,
-        data={"query": query, "summary": True, "count": count, "freshness": "noLimit"},
-        headers={"Authorization": f"Bearer {api_key}"},
-        timeout=timeout,
+class SearchProvider(ABC):
+    """一个搜索服务商的适配器基类：同一结果格式，各自实现请求与解析。"""
+
+    key: str = ""
+
+    @abstractmethod
+    def run(
+        self, query: str, api_key: str, base_url: str, timeout: float, count: int,
+    ) -> list[dict]:
+        raise NotImplementedError
+
+
+class BochaProvider(SearchProvider):
+    key = "bocha"
+
+    def run(self, query, api_key, base_url, timeout, count):
+        url = base_url or SEARCH_PRESETS[self.key]["base_url"]
+        payload = _request_json(
+            url,
+            data={"query": query, "summary": True, "count": count, "freshness": "noLimit"},
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=timeout,
+        )
+        code = payload.get("code")
+        if code not in (None, 200, 0, "200"):
+            raise SearchError(f"博查返回错误（code={code}）：{str(payload.get('msg') or '')[:80]}")
+        data = payload.get("data")
+        web_pages = (data.get("webPages") if isinstance(data, dict) else None) or {}
+        value = web_pages.get("value") if isinstance(web_pages, dict) else None
+        return _clean_results(value if isinstance(value, list) else [])
+
+
+class DeepseekProvider(SearchProvider):
+    key = "deepseek"
+
+    def run(self, query, api_key, base_url, timeout, count):
+        url = base_url or SEARCH_PRESETS[self.key]["base_url"]
+        payload = _request_json(
+            url,
+            data={"query": query, "count": count},
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=timeout,
+        )
+        results = payload.get("results")
+        if not isinstance(results, list):
+            return []
+        # DeepSeek 的 summary 是给模型读的长摘要（约 600–800 字），snippet 只有 100–200 字；
+        # 统一结果格式只有 snippet 字段，优先用 summary（_clean_results 再截到 SNIPPET_MAX）。
+        items = [
+            {**item, "snippet": item.get("summary") or item.get("snippet") or item.get("content")}
+            for item in results if isinstance(item, dict)
+        ]
+        return _clean_results(items)
+
+
+class TavilyProvider(SearchProvider):
+    key = "tavily"
+
+    def run(self, query, api_key, base_url, timeout, count):
+        url = base_url or SEARCH_PRESETS[self.key]["base_url"]
+        payload = _request_json(
+            url,
+            data={"query": query, "max_results": count, "search_depth": "basic"},
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=timeout,
+        )
+        results = payload.get("results")
+        return _clean_results(results if isinstance(results, list) else [])
+
+
+class SerperProvider(SearchProvider):
+    key = "serper"
+
+    def run(self, query, api_key, base_url, timeout, count):
+        url = base_url or SEARCH_PRESETS[self.key]["base_url"]
+        payload = _request_json(
+            url,
+            data={"q": query, "num": count},
+            headers={"X-API-KEY": api_key},
+            timeout=timeout,
+        )
+        organic = payload.get("organic")
+        return _clean_results(organic if isinstance(organic, list) else [])
+
+
+class SearxngProvider(SearchProvider):
+    key = "searxng"
+
+    def run(self, query, api_key, base_url, timeout, count):
+        base = str(base_url or "").strip().rstrip("/")
+        if not base:
+            raise SearchError("SearXNG 需要填写实例 Base URL")
+        qs = urllib.parse.urlencode({"q": query, "format": "json"})
+        payload = _request_json(f"{base}/search?{qs}", timeout=timeout)
+        results = payload.get("results")
+        cleaned = _clean_results(results if isinstance(results, list) else [])
+        return cleaned[:count]
+
+
+SEARCH_PROVIDERS: dict[str, SearchProvider] = {
+    provider.key: provider
+    for provider in (
+        BochaProvider(), DeepseekProvider(), TavilyProvider(), SerperProvider(), SearxngProvider(),
     )
-    code = payload.get("code")
-    if code not in (None, 200, 0, "200"):
-        raise SearchError(f"博查返回错误（code={code}）：{str(payload.get('msg') or '')[:80]}")
-    data = payload.get("data")
-    web_pages = (data.get("webPages") if isinstance(data, dict) else None) or {}
-    value = web_pages.get("value") if isinstance(web_pages, dict) else None
-    return _clean_results(value if isinstance(value, list) else [])
-
-
-def _search_deepseek(query: str, api_key: str, base_url: str, timeout: float, count: int) -> list[dict]:
-    url = base_url or SEARCH_PRESETS["deepseek"]["base_url"]
-    payload = _request_json(
-        url,
-        data={"query": query, "count": count},
-        headers={"Authorization": f"Bearer {api_key}"},
-        timeout=timeout,
-    )
-    results = payload.get("results")
-    if not isinstance(results, list):
-        return []
-    # DeepSeek 的 summary 是给模型读的长摘要（约 600–800 字），snippet 只有 100–200 字；
-    # 统一结果格式只有 snippet 字段，优先用 summary（_clean_results 再截到 SNIPPET_MAX）。
-    items = [
-        {**item, "snippet": item.get("summary") or item.get("snippet") or item.get("content")}
-        for item in results if isinstance(item, dict)
-    ]
-    return _clean_results(items)
-
-
-def _search_tavily(query: str, api_key: str, base_url: str, timeout: float, count: int) -> list[dict]:
-    url = base_url or SEARCH_PRESETS["tavily"]["base_url"]
-    payload = _request_json(
-        url,
-        data={"query": query, "max_results": count, "search_depth": "basic"},
-        headers={"Authorization": f"Bearer {api_key}"},
-        timeout=timeout,
-    )
-    results = payload.get("results")
-    return _clean_results(results if isinstance(results, list) else [])
-
-
-def _search_serper(query: str, api_key: str, base_url: str, timeout: float, count: int) -> list[dict]:
-    url = base_url or SEARCH_PRESETS["serper"]["base_url"]
-    payload = _request_json(
-        url,
-        data={"q": query, "num": count},
-        headers={"X-API-KEY": api_key},
-        timeout=timeout,
-    )
-    organic = payload.get("organic")
-    return _clean_results(organic if isinstance(organic, list) else [])
-
-
-def _search_searxng(query: str, api_key: str, base_url: str, timeout: float, count: int) -> list[dict]:
-    base = str(base_url or "").strip().rstrip("/")
-    if not base:
-        raise SearchError("SearXNG 需要填写实例 Base URL")
-    qs = urllib.parse.urlencode({"q": query, "format": "json"})
-    payload = _request_json(f"{base}/search?{qs}", timeout=timeout)
-    results = payload.get("results")
-    cleaned = _clean_results(results if isinstance(results, list) else [])
-    return cleaned[:count]
-
-
-_ADAPTERS = {
-    "bocha": _search_bocha,
-    "deepseek": _search_deepseek,
-    "tavily": _search_tavily,
-    "serper": _search_serper,
-    "searxng": _search_searxng,
 }
 
 
@@ -270,7 +297,7 @@ def search(
     except (TypeError, ValueError):
         count = 5
     try:
-        results = _ADAPTERS[key](
+        results = SEARCH_PROVIDERS[key].run(
             text, str(api_key or "").strip(),
             str(base_url or "").strip(), timeout, count,
         )
