@@ -13,10 +13,11 @@ import tempfile
 import time
 
 if __package__:
-    from . import smoke
+    from . import smoke, test_diagnostics
     from .test_postgres import postgres
 else:
     import smoke
+    import test_diagnostics
     from test_postgres import postgres
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,12 +31,17 @@ QUICK = {"backend": "common.tests.test_version", "frontend": "theme"}
 
 def options(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", required=True, choices=("backend", "frontend", "e2e", "quick", "full", "smoke"))
+    parser.add_argument("--suite", required=True, choices=("backend", "frontend", "e2e", "quick", "full", "smoke", "release"))
     parser.add_argument("--module", help="Django 点分标签，或前端测试文件名片段")
     parser.add_argument("--browser", choices=(*BROWSERS, "all"))
     parser.add_argument("--issue", type=int)
-    parser.add_argument("--database", choices=("sqlite", "postgres", "both"), default="sqlite")
+    parser.add_argument("--database", choices=("sqlite", "postgres", "both"))
     args = parser.parse_args(argv)
+    if args.suite == "release":
+        if args.database not in (None, "both") or args.browser not in (None, "all"):
+            parser.error("release 回归固定使用双库和三个浏览器")
+        args.database, args.browser = "both", "all"
+    args.database = args.database or "sqlite"
     if args.database != "sqlite" and args.suite in ("frontend", "smoke"):
         parser.error("该套件不支持 PostgreSQL")
     if args.module is not None and (args.suite not in ("backend", "frontend", "e2e")
@@ -121,10 +127,11 @@ def counts(step, output):
             yield from tests(child)
 
     statuses = list(tests(data))
-    return statuses.count("expected"), statuses.count("unexpected"), statuses.count("skipped")
+    return statuses.count("expected"), statuses.count("unexpected") + statuses.count("flaky"), statuses.count("skipped")
 
 
 def execute(step, module, directory):
+    diagnostics = directory.parent / "diagnostics" / step
     directory.mkdir()
     with ExitStack() as stack:
         # 缩短 Windows 下嵌套测试上传文件的路径，同时保留每次调用的隔离。
@@ -159,11 +166,15 @@ def execute(step, module, directory):
             with output.open("wb") as log:
                 code = subprocess.run(cmd, cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
             log_text = output.read_text(encoding="utf-8", errors="replace")
-            print(log_text, flush=True)
+            if not os.getenv("GITHUB_ACTIONS"):
+                print(log_text, flush=True)
         else:
             if step in BROWSERS:
-                cmd.append(f"--output={directory / 'artifacts'}")
-            code = subprocess.run(cmd, cwd=FRONT, env=env).returncode
+                cmd.append(f"--output={Path(tmp) / 'artifacts'}")
+            quiet = subprocess.DEVNULL if os.getenv("GITHUB_ACTIONS") else None
+            code = subprocess.run(cmd, cwd=FRONT, env=env, stdout=quiet, stderr=quiet).returncode
+        if code:
+            test_diagnostics.export(Path(tmp) / "artifacts" if step in BROWSERS else None, diagnostics, code)
         if step == "build":
             return {"status": "ERROR", "reason": "前端构建失败"} if code else {"status": "PASSED"}
         try:
@@ -172,7 +183,8 @@ def execute(step, module, directory):
             return {"status": "ERROR", "reason": "未取得有效测试结果，请检查依赖与控制台输出"}
         result = dict(passed=passed, failed=failed, skipped=skipped)
         if step == "backend" and skipped:
-            reasons = sorted(set(re.findall(r"\.\.\. skipped ['\"](.+)['\"]$", log_text, re.M)))
+            reasons = sorted({skip_category(reason) for reason in
+                              re.findall(r"\.\.\. skipped ['\"](.+)['\"]$", log_text, re.M)})
             if reasons:
                 result["skip_reasons"] = reasons
         if failed:
@@ -184,8 +196,29 @@ def execute(step, module, directory):
         return dict(result, status="PASSED", reason="、".join(result.get("skip_reasons", [])))
 
 
+def skip_category(reason):
+    for word in ("NOWAIT", "PostgreSQL", "SQLite", "Docker", "Bash", "Redis"):
+        if word.lower() in reason.lower():
+            return f"{word} 专项条件未满足"
+    return "用例前置条件未满足"
+
+
 def save(directory, report):
+    results = report["results"]
+    report["complete"] = report["status"] not in ("BLOCKED", "CANCELLED", "ERROR") and not any(
+        item["status"] in ("BLOCKED", "CANCELLED") for item in results)
+    for item in results:
+        if item["status"] in ("FAILED", "ERROR"):
+            report.setdefault("first_failure", item["name"])
+            break
+    executed = [item["name"] for item in results if item["name"].removesuffix("-postgres") in BROWSERS
+                and (item.get("passed", 0) or item.get("failed", 0))]
+    report["executed_browsers"] = executed
+    label = "浏览器只读验收" if report["suite"] in ("smoke", "post-deploy") else "E2E"
     lines = [f"# Dynamic tests · {report['status']}", "",
+             f"环境 `{report['environment']}` · 耗时 {report.get('duration_seconds', '—')} 秒 · "
+             f"报告{'完整' if report['complete'] else '不完整'} · 首个失败项 `{report.get('first_failure', '—')}`",
+             f"{label} 已执行并报告用例的浏览器：{'、'.join(executed) or '无'}",
              f"Run `{report['run_id']}` · Commit `{report['commit']}` · DB `{report.get('database', '—')}`",
              f"Suite `{report['suite']}` · Module `{report['module'] or '—'}` · Issue {report['issue'] or '—'}",
              report.get("reason", ""),
@@ -194,7 +227,9 @@ def save(directory, report):
         totals = " / ".join(str(item.get(k, "—")) for k in ("passed", "failed", "skipped"))
         lines.append(f"| {item['name']} | {item['status']} | {totals} | "
                      f"{item.get('duration_seconds', 0)} | {item.get('reason', '')} |")
-    (directory / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = directory / "report.json.tmp"
+    tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(directory / "report.json")
     (directory / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
