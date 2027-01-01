@@ -56,6 +56,8 @@ def main():
     dynamic_test.save(directory, report)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         summary.write((directory / "report.md").read_text(encoding="utf-8"))
+    for item in report["results"]:
+        print("Acceptance", item["name"], item["status"], item.get("reason", ""))
     if report["status"] != "PASSED":
         print("::warning::测试站只读验收未通过或受阻，请检查验收报告。不会自动回滚。")
         return 1
