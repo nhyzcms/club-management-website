@@ -24,6 +24,7 @@ import AccountDeletionPanel from "../components/profile/AccountDeletionPanel";
 import { messagingApi } from "../api/messaging";
 import { ROLE_BADGE, type UserProfileData } from "../types/profile";
 import "../styles/profile.css";
+import { errMessage } from "../utils/errors";
 
 const SELF_TABS = [
   { key: "profile", label: "资料编辑" },
@@ -63,10 +64,10 @@ export default function UserProfile() {
     setLoadErr("");
     api.getUserProfile(uid)
       .then((d: any) => setProfile(d))
-      .catch((e: any) => {
+      .catch((e) => {
         if (e.status === 401) openLogin();
         else if (e.status === 404) setNotFound(true);
-        else setLoadErr(e.message || "加载失败");
+        else setLoadErr(errMessage(e, "加载失败"));
       });
     api.me()
       .then((d: any) => {
@@ -179,15 +180,15 @@ export default function UserProfile() {
     try {
       const conv = await messagingApi.startPrivate(uid);
       navigate(isMobile ? `/m/messages/${conv.id}` : `/messages/${conv.id}`);
-    } catch (e: any) {
-      setDmError(e?.message || "无法发起私信");
+    } catch (e) {
+      setDmError(errMessage(e, "无法发起私信"));
     } finally {
       setDmBusy(false);
     }
   };
 
   const onProfileSaved = () => {
-    api.getUserProfile(uid).then((d: any) => setProfile(d)).catch((e: any) => console.warn("profile refetch failed", e));
+    api.getUserProfile(uid).then((d: any) => setProfile(d)).catch((e) => console.warn("profile refetch failed", e));
     notifyAuthChange();
   };
 

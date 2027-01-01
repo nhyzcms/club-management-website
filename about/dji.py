@@ -115,7 +115,7 @@ def _exif_strings(img: Image.Image) -> tuple[str, str]:
         exif = img.getexif()
         make = str(exif.get(271, "") or "").strip()
         model = str(exif.get(272, "") or "").strip()
-    except Exception:
+    except Exception:  # noqa: BLE001 — EXIF 解析失败按缺失处理
         return "", ""
     return make, model
 

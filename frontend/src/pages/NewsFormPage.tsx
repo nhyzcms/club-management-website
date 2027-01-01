@@ -13,6 +13,7 @@ import type { ThreadStatus } from "../types/messaging";
 import CommentThreadStatusField from "../components/CommentThreadStatusField";
 import "../styles/news.css";
 import "../styles/form.css";
+import { errMessage } from "../utils/errors";
 
 const fmtTime = (ts: number) => {
   const d = new Date(ts);
@@ -180,7 +181,7 @@ export default function NewsFormPage({ mobile = false }: Props = {}) {
           .then((t) => setCommentThreadStatus(t.status))
           .catch(() => {});
       })
-      .catch((e) => setError(e.message))
+      .catch((e) => setError(errMessage(e)))
       .finally(() => setLoading(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
@@ -340,10 +341,10 @@ export default function NewsFormPage({ mobile = false }: Props = {}) {
       setCoverRef(url);
       setCoverPreview(url);
       setCoverDirty(true);
-    } catch (e: any) {
-      const reason = e?.message === "Failed to fetch"
+    } catch (e) {
+      const reason = errMessage(e) === "Failed to fetch"
         ? "请求没有发出去（网络问题）"
-        : (e?.message || "未知错误");
+        : (errMessage(e, "未知错误"));
       setError(`封面上传失败：${reason}。可重试，或先保存正文、稍后再补封面。`);
     } finally {
       setCoverUploading(false);
@@ -359,8 +360,8 @@ export default function NewsFormPage({ mobile = false }: Props = {}) {
     if (!rowId) return;
     try {
       await newsApi.discardDraft(rowId);
-    } catch (e: any) {
-      setError(e?.message || "放弃修改失败，请重试");
+    } catch (e) {
+      setError(errMessage(e, "放弃修改失败，请重试"));
       return;
     }
     let base: FormSnap = { title: "", summary: "", content: "" };
@@ -434,8 +435,8 @@ export default function NewsFormPage({ mobile = false }: Props = {}) {
       await messagingApi.applyHostThreadStatus({ news: saved.id }, commentThreadStatus);
       localStorage.removeItem(legacyDraftKey());
       navigate(mobile ? `/m/news/${saved.id}` : `/news/${saved.id}`);
-    } catch (e: any) {
-      setError(e.message || "保存失败");
+    } catch (e) {
+      setError(errMessage(e, "保存失败"));
     } finally {
       setSaving(false);
     }

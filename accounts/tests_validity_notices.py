@@ -12,7 +12,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from accounts.models import ValidityNotice, Verification
-from accounts.validity_notices import send_expiry_notices
+from accounts.validity_notices import NoticeLevel, send_expiry_notices
 from messaging.models import Notification, NotificationSubscription
 
 
@@ -32,6 +32,13 @@ def make_verification(user, channel=Verification.CHANNEL_EMAIL, days=None):
 
 
 class ExpiryNoticeTest(TestCase):
+    def test_notice_levels_order_by_remaining_days(self):
+        two_months = NoticeLevel("60d", 60, "expiring_2m", "还剩两个月")
+        one_month = NoticeLevel("30d", 30, "expiring_1m", "还剩一个月")
+        self.assertLess(one_month, two_months)
+        self.assertEqual(min(two_months, one_month), one_month)
+        self.assertEqual(max(two_months, one_month), two_months)
+
     def setUp(self):
         self.user = User.objects.create_user(
             username="member", password="x", email="member@163.com",

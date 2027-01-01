@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
+from functools import total_ordering
 
 from django.utils import timezone
 
@@ -26,21 +27,30 @@ from messaging.services import notify
 from .models import ValidityNotice, Verification
 
 
+@total_ordering
 @dataclass(frozen=True)
 class NoticeLevel:
-    """一个提醒档位：台账 key、触发天数、通知事件、中文档位名。"""
+    """一个提醒档位：台账 key、触发天数、通知事件、中文档位名。
+
+    同类型只按触发天数排序（``days`` 越小越紧迫）。
+    """
 
     key: str
     days: int
     event: str
     label: str
 
+    def __lt__(self, other: object) -> bool:
+        if not isinstance(other, NoticeLevel):
+            return NotImplemented
+        return self.days < other.days
+
 
 LEVELS = (
     NoticeLevel(ValidityNotice.LEVEL_60D, 60, "expiring_2m", "还剩两个月"),
     NoticeLevel(ValidityNotice.LEVEL_30D, 30, "expiring_1m", "还剩一个月"),
 )
-HORIZON_DAYS = max(level.days for level in LEVELS)
+HORIZON_DAYS = max(LEVELS).days
 
 # 通知源 key（与 messaging.notifications.sources.ValiditySource 一致）。
 CATEGORY = "validity"
@@ -77,7 +87,7 @@ def pending_level(expires_at, now, sent_levels) -> NoticeLevel | None:
     pending = [level for level in due if floor is None or level.days < floor]
     if not pending:
         return None
-    return min(pending, key=lambda level: level.days)
+    return min(pending)
 
 
 def expiring_verifications(now=None):

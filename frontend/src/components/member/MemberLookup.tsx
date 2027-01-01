@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { api } from "../../api/client";
 import MemberResultCard, { type MemberPublicResult } from "./MemberResultCard";
 import "../../styles/member.css";
+import { errMessage } from "../../utils/errors";
 
 /** 后端 accounts/member_lookup.py 的额度快照：limit=null 表示不限。 */
 export interface MemberLookupQuota {
@@ -67,9 +68,9 @@ export default function MemberLookup() {
       setResults((data?.results ?? []) as MemberPublicResult[]);
       setQuota((data?.quota ?? null) as MemberLookupQuota | null);
       setOpen(true);
-    } catch (ex: any) {
+    } catch (ex) {
       // 429（额度用尽）/ 400（空输入）都会带服务端中文原因，直接展示
-      setErr(ex?.message || "查询失败，请稍后重试。");
+      setErr(errMessage(ex, "查询失败，请稍后重试。"));
       loadQuota();
     } finally {
       setBusy(false);

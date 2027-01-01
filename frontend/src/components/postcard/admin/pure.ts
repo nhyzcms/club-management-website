@@ -22,19 +22,7 @@ export function localInputToIso(value: string): string | null {
   return d.toISOString();
 }
 
-/** 统一错误文案：后端 detail / 校验字段错误 / 网络异常都能落成一句人话。 */
-export function errMessage(e: unknown): string {
-  const anyErr = e as { message?: string; status?: number; apiError?: { kind?: string } };
-  if (anyErr?.apiError?.kind === "network") return "网络异常，请稍后重试。";
-  if (anyErr?.apiError?.kind === "forbidden") return "没有权限执行该操作。";
-  if (typeof anyErr?.message === "string" && anyErr.message.trim()) return anyErr.message;
-  if (typeof anyErr?.status === "number" && anyErr.status > 0) return `请求失败（${anyErr.status}）`;
-  return "操作失败，请稍后重试。";
-}
-
-export function isForbidden(e: unknown): boolean {
-  return (e as { apiError?: { kind?: string } })?.apiError?.kind === "forbidden";
-}
+export { errMessage, errStatus, isForbidden, isNetworkError } from "../../../utils/errors";
 
 export interface VerdictSummary {
   matched: boolean | null;

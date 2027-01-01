@@ -253,7 +253,7 @@ def _intrinsic_size_cached(url_path):
             if img.getexif().get(274, 1) in (5, 6, 7, 8):
                 return (img.height, img.width)
             return (img.width, img.height)
-    except Exception:
+    except Exception:  # noqa: BLE001 — 图片解码或转码失败时降级
         # 坏图 / 没装 Pillow / 解码炸弹，都只意味着「不知道尺寸」。
         return None
 
@@ -631,7 +631,7 @@ def _convert_pillow(source, target, size=None, fit_width=0):
             # 不完整尺寸排版，图片解码完又不重排，配 CSS 百分比宽度就是「首帧被拉长、
             # 拖一下窗口才回正」。基线 JPEG 没有这个中间态，现代浏览器照常显示。
             img.save(tmp, "JPEG", quality=JPEG_QUALITY, optimize=True)
-    except Exception:
+    except Exception:  # noqa: BLE001 — 图片解码或转码失败时降级
         # Pillow 抛的异常类型很多（UnidentifiedImageError / OSError /
         # DecompressionBombError…），这里只关心「没转成」，不该把页面打 500。
         _discard(tmp)

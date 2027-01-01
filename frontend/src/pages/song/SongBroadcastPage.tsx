@@ -3,6 +3,7 @@ import AppShell from "../../components/AppShell";
 import { api } from "../../api/client";
 import { songApi, type SongBroadcastQueue, type SongQueueItem } from "../../api/song";
 import "../../styles/song.css";
+import { errMessage } from "../../utils/errors";
 
 function QueueMeta({ row }: { row: SongQueueItem }) {
   return (
@@ -49,8 +50,8 @@ export default function SongBroadcastPage() {
     setError("");
     try {
       setState(await songApi.broadcastQueue());
-    } catch (err: any) {
-      setError(err?.message || "加载失败");
+    } catch (err) {
+      setError(errMessage(err, "加载失败"));
     } finally {
       setLoading(false);
     }
@@ -76,8 +77,8 @@ export default function SongBroadcastPage() {
       await songApi.broadcastQueueAction(row.id, action);
       setNotice(action === "played" ? "已标记为已播放。" : "已作废，已尝试原位补位。");
       await load();
-    } catch (err: any) {
-      setError(err?.message || "操作失败");
+    } catch (err) {
+      setError(errMessage(err, "操作失败"));
     } finally {
       setLoading(false);
     }
@@ -94,8 +95,8 @@ export default function SongBroadcastPage() {
       await songApi.broadcastQueueUndo(row.id, action);
       setNotice(action === "played" ? "已撤销播放标记。" : "已撤销链接失效。");
       await load();
-    } catch (err: any) {
-      setError(err?.message || "操作失败");
+    } catch (err) {
+      setError(errMessage(err, "操作失败"));
     } finally {
       setLoading(false);
     }

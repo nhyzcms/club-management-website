@@ -46,7 +46,7 @@ def purge_photo_file(photo: PostcardPhoto) -> bool:
         return False
     try:
         current.file.delete(save=False)
-    except Exception:
+    except Exception:  # noqa: BLE001 — 旧文件清理失败记录日志并返回未完成
         logger.exception("清理明信片照片失败 photo_id=%s", current.pk)
         return False
     current.save(update_fields=["file", "updated_at"])

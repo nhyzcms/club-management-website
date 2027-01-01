@@ -12,6 +12,7 @@ import {
   type DraftItem,
   type RegisterFormValues,
 } from "./pure";
+import { errMessage } from "../../utils/errors";
 
 function PhotoPreview({ file, alt }: { file: File; alt: string }) {
   const [preview, setPreview] = useState<{ file: File; url: string }>();
@@ -122,8 +123,8 @@ export default function RegisterForm({ portal, fingerprint, isMobile, onRegister
       setManualCode("");
       reset();
       onRegistered(result);
-    } catch (err: any) {
-      setError(err?.message || "登记失败，请稍后重试。");
+    } catch (err) {
+      setError(errMessage(err, "登记失败，请稍后重试。"));
       reset();
     } finally {
       setBusy(false);

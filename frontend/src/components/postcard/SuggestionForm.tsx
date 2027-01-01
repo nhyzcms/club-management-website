@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { postcardApi } from "../../api/postcard";
 import { useTurnstile } from "../../turnstile";
+import { errMessage } from "../../utils/errors";
 
 interface Props {
   isMobile: boolean;
@@ -38,8 +39,8 @@ export default function SuggestionForm({ isMobile }: Props) {
       setDone(true);
       reset();
       window.setTimeout(() => setDone(false), 5000);
-    } catch (err: any) {
-      setError(err?.message || "提交失败，请稍后重试。");
+    } catch (err) {
+      setError(errMessage(err, "提交失败，请稍后重试。"));
       reset();
     } finally {
       setBusy(false);

@@ -16,6 +16,7 @@ import SongRejectModal from "../../components/song/SongRejectModal";
 import ConfirmModal from "../../components/ConfirmModal";
 import { isMobileDevice } from "../../utils/device";
 import "../../styles/song.css";
+import { errMessage } from "../../utils/errors";
 
 const STATUS_BADGE: Record<string, string> = {
   ai_pending: "badge-warning",
@@ -142,8 +143,8 @@ function SongContent() {
         setMine([]);
         setTracks([]);
       }
-    } catch (err: any) {
-      setError(err?.message || "加载失败，请刷新重试");
+    } catch (err) {
+      setError(errMessage(err, "加载失败，请刷新重试"));
     } finally {
       setLoading(false);
     }
@@ -241,8 +242,8 @@ function SongContent() {
       await songApi.acknowledgeAnnouncement();
       setAckedAnnouncementId(announcement.id);
       setNotice("已记录公告阅读确认。");
-    } catch (err: any) {
-      setError(err?.message || "确认失败，请重试");
+    } catch (err) {
+      setError(errMessage(err, "确认失败，请重试"));
     } finally {
       setBusy(false);
     }
@@ -274,8 +275,8 @@ function SongContent() {
             }));
           }
         })
-        .catch((err: any) => {
-          if (alive) setLinkError(err?.message || "平台元数据读取失败，按你填写的信息校验");
+        .catch((err) => {
+          if (alive) setLinkError(errMessage(err, "平台元数据读取失败，按你填写的信息校验"));
         })
         .finally(() => {
           if (alive) setLinkBusy(false);
@@ -324,8 +325,8 @@ function SongContent() {
       await songApi.saveProfile(profileForm);
       setNotice("登记完成，班级已锁定到本学期末。");
       await load();
-    } catch (err: any) {
-      setError(err?.message || "登记失败");
+    } catch (err) {
+      setError(errMessage(err, "登记失败"));
     } finally {
       setBusy(false);
     }
@@ -346,8 +347,8 @@ function SongContent() {
       setLinkInfo(null);
       setNotice("投稿已提交，AI / 教师审核结果会在「我的投稿」里更新。");
       await load();
-    } catch (err: any) {
-      setError(err?.message || "提交失败");
+    } catch (err) {
+      setError(errMessage(err, "提交失败"));
     } finally {
       setBusy(false);
     }
@@ -361,8 +362,8 @@ function SongContent() {
       await songApi.action(id, action);
       setNotice(action === "withdraw" ? "已撤回。" : "已申请人工复核。");
       await load();
-    } catch (err: any) {
-      setError(err?.message || "操作失败");
+    } catch (err) {
+      setError(errMessage(err, "操作失败"));
     } finally {
       setBusy(false);
     }

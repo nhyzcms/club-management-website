@@ -1,6 +1,7 @@
 import { Model } from "survey-core";
 import { activityApi } from "../api/activities";
 import { SURVEY_LOCALE } from "./surveyLocale";
+import { errMessage } from "./errors";
 
 /** Shared SurveyJS fill model: responsive width + a complete handler. Used by join and 调研. */
 export function createSurveyModel(
@@ -23,8 +24,8 @@ export function createSurveyModel(
         try {
           const { url } = await activityApi.surveyUpload(file);
           uploaded.push({ file, content: url });
-        } catch (e: any) {
-          errors.push(e?.message || `「${file.name}」上传失败`);
+        } catch (e) {
+          errors.push(errMessage(e) || `「${file.name}」上传失败`);
         }
       }
       options.callback(uploaded, errors.length ? errors : undefined);

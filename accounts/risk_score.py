@@ -281,6 +281,16 @@ def note_signal(prefix: str, signal: str, *, points: int | None = None) -> int:
     return score
 
 
+def _category_points(mx: int, sm: int) -> float:
+    """同类别得分：最高一条全额 + 其余折半。"""
+    return mx + 0.5 * max(0, sm - mx)
+
+
+def _clamp_score(total: float) -> int:
+    """把总分截断到 0..MAX_SCORE 并取整。"""
+    return int(max(0, min(MAX_SCORE, round(total))))
+
+
 def score_of(prefix: str, *, bucket: int | None = None) -> int:
     """某 IP 前缀当前（1 小时桶）的总分：Σ(类别最高 + 其余 ×0.5)，截断 0–100。"""
     if not prefix:
@@ -298,9 +308,9 @@ def score_of(prefix: str, *, bucket: int | None = None) -> int:
         sm = int(values.get(sum_key) or 0)
         if mx <= 0:
             continue
-        total += mx + 0.5 * max(0, sm - mx)
+        total += _category_points(mx, sm)
     total += int(values.get(adj_key) or 0)
-    return int(max(0, min(MAX_SCORE, round(total))))
+    return _clamp_score(total)
 
 
 def score_categories(prefix: str, *, bucket: int | None = None) -> list[dict]:
@@ -317,7 +327,7 @@ def score_categories(prefix: str, *, bucket: int | None = None) -> list[dict]:
             continue
         if mx <= 0:
             continue
-        pts = mx + 0.5 * max(0, sm - mx)
+        pts = _category_points(mx, sm)
         cats.append({"cat": cat, "max": mx, "sum": sm, "points": round(pts, 1)})
     adj = intel_adjustment(prefix, bucket=b)
     if adj:
@@ -474,14 +484,14 @@ def active_scores(bucket: int | None = None, limit: int = 500) -> list[dict]:
         for cat in sorted(cat_max):
             mx = cat_max[cat]
             sm = sums.get(prefix, {}).get(cat, mx)
-            pts = mx + 0.5 * max(0, sm - mx)
+            pts = _category_points(mx, sm)
             total += pts
             cats.append({"cat": cat, "max": mx, "sum": sm, "points": round(pts, 1)})
         adj = intel_adj.get(prefix, 0)
         if adj:
             total += adj
             cats.append({"cat": "intel", "max": adj, "sum": adj, "points": float(adj)})
-        score = int(max(0, min(MAX_SCORE, round(total))))
+        score = _clamp_score(total)
         signals = sorted(flags.get(prefix, []))
         if adj and "intel_adjust" not in signals:
             signals.append("intel_adjust")

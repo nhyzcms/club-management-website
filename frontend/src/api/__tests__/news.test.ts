@@ -17,7 +17,7 @@ describe("newsApi 请求接线（与后端路径契约一致）", () => {
     const out = await newsApi.uploadCover(file);
     expect(out.url).toContain("/media/news_covers/");
 
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("/news/news/upload_cover/");
     expect(init.method).toBe("POST");
     const body = init.body as FormData;
@@ -30,7 +30,7 @@ describe("newsApi 请求接线（与后端路径契约一致）", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await newsApi.uploadImage(new File(["x"], "inline.png", { type: "image/png" }));
-    const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const [url] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("/news/news/upload_image/");
   });
 
@@ -39,7 +39,7 @@ describe("newsApi 请求接线（与后端路径契约一致）", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await newsApi.update(7, new FormData());
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("/news/news/7/");
     expect(init.method).toBe("PATCH");
   });

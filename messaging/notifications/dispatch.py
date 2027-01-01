@@ -221,7 +221,7 @@ def deliver(delivery: NotificationDelivery) -> bool:
         return False
     try:
         channel.deliver(delivery)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — 同步投递失败标记失败并留痕
         delivery.status = NotificationDelivery.STATUS_FAILED
         delivery.last_error = str(exc)[:500]
         delivery.save(update_fields=["status", "last_error", "attempts"])

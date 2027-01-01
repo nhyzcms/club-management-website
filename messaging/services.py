@@ -522,7 +522,7 @@ def _group_send(group: str, event: str, payload: Mapping | None) -> None:
         return
     try:
         layer = get_channel_layer()
-    except Exception:
+    except Exception:  # noqa: BLE001 — channel layer 不可用或推送失败不影响主流程
         return
     if layer is None:
         return
@@ -531,5 +531,5 @@ def _group_send(group: str, event: str, payload: Mapping | None) -> None:
             group,
             {"type": "messaging.event", "event": event, "payload": dict(payload or {})},
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 — channel layer 不可用或推送失败不影响主流程
         logger.debug("channel layer group_send failed group=%s event=%s", group, event, exc_info=True)

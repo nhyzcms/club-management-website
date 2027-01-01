@@ -408,8 +408,8 @@ export default function AITab({
   let headersError = "";
   try {
     parsedHeaders = parseHeaders(draft.extra_headers_text);
-  } catch (err: any) {
-    headersError = err?.message || "请求头 JSON 不合法";
+  } catch (err) {
+    headersError = errMessage(err, "请求头 JSON 不合法");
   }
   const opencodeBase = draft.base_url.toLowerCase().includes("opencode.ai");
   const opencodeRequired = ["user-agent", "x-opencode-client", "x-opencode-session"];

@@ -82,7 +82,7 @@ def daily_limit() -> int:
     policy = _policy()
     try:
         return max(1, int(getattr(policy, "observe_intel_daily_limit", 200) or 200))
-    except Exception:
+    except Exception:  # noqa: BLE001 — 策略读取失败回落默认值
         return 200
 
 

@@ -11,6 +11,7 @@ import { isMobileDevice } from "../utils/device";
 import { SURVEY_LOCALE } from "../utils/surveyLocale";
 import "../styles/detail.css";
 import "../styles/survey.css";
+import { errMessage } from "../utils/errors";
 
 export default function SurveyStatsPage() {
   const { id } = useParams<{ id: string }>();
@@ -27,7 +28,7 @@ export default function SurveyStatsPage() {
     setLoading(true);
     Promise.all([activityApi.get(activityId), activityApi.responses(activityId)])
       .then(([a, r]) => { setActivity(a); setData(r); })
-      .catch((e: any) => setError(e?.message || "加载失败"))
+      .catch((e) => setError(errMessage(e, "加载失败")))
       .finally(() => setLoading(false));
   }, [activityId]);
 
@@ -43,8 +44,8 @@ export default function SurveyStatsPage() {
         allowHideQuestions: true,
       });
       dashboard.render(panel);
-    } catch (e: any) {
-      panel.textContent = "无法渲染统计：" + (e?.message || e);
+    } catch (e) {
+      panel.textContent = "无法渲染统计：" + (errMessage(e) || e);
     }
     return () => { panel.innerHTML = ""; };
   }, [data]);

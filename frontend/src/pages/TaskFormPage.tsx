@@ -14,6 +14,7 @@ import { isMobileDevice } from "../utils/device";
 import UserSearchSelect, { type SelectUser } from "../components/UserSearchSelect";
 import CommentThreadStatusField from "../components/CommentThreadStatusField";
 import "./TaskFormPage.css";
+import { errMessage } from "../utils/errors";
 
 // 任务详情返回的 TaskUser → 选择器最小形状
 const toSelect = (u: { id: number; username: string; nickname: string; avatar: string | null }): SelectUser => ({
@@ -78,7 +79,7 @@ export default function TaskFormPage() {
           .then((t) => setCommentThreadStatus(t.status))
           .catch(() => {});
       })
-      .catch((err) => setError(err.message))
+      .catch((err) => setError(errMessage(err)))
       .finally(() => setLoading(false));
   }, [id, isEdit]);
 
@@ -113,8 +114,8 @@ export default function TaskFormPage() {
         : await taskApi.create(data);
       await messagingApi.applyHostThreadStatus({ task: result.id }, commentThreadStatus);
       navigate(`/tasks/${result.id}`);
-    } catch (err: any) {
-      setError(err.message);
+    } catch (err) {
+      setError(errMessage(err));
     } finally {
       setSaving(false);
     }

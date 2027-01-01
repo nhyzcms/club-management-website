@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { messagingApi } from "../../api/messaging";
 import type { NotificationPreferences } from "../../types/messaging";
+import { errMessage } from "../../utils/errors";
 
 /** 通知订阅面板：源 × 通道矩阵，勾选即时保存；所有通道均可开关（用户可选择拒绝接收）。 */
 export default function NotificationPreferencesPanel() {
@@ -12,7 +13,7 @@ export default function NotificationPreferencesPanel() {
   useEffect(() => {
     messagingApi.getNotificationPreferences()
       .then(setPrefs)
-      .catch((e: any) => setError(e?.message || "加载失败"))
+      .catch((e) => setError(errMessage(e, "加载失败")))
       .finally(() => setLoading(false));
   }, []);
 
@@ -31,9 +32,9 @@ export default function NotificationPreferencesPanel() {
       setPrefs(next);
       setSaveState("ok");
       setTimeout(() => setSaveState("idle"), 1600);
-    } catch (e: any) {
+    } catch (e) {
       setSaveState("err");
-      setError(e?.message || "保存失败");
+      setError(errMessage(e, "保存失败"));
       messagingApi.getNotificationPreferences().then(setPrefs).catch(() => {});
     }
   };

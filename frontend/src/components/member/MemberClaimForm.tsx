@@ -2,6 +2,7 @@ import { useState } from "react";
 import { api } from "../../api/client";
 import type { MemberIdentityCandidate } from "../../types/member";
 import "../../styles/member.css";
+import { errMessage } from "../../utils/errors";
 
 /**
  * 认领表单（Part A / ADR-0025）：从候选身份中选一条 + 手机号后四位 → 绑定。
@@ -29,7 +30,7 @@ export default function MemberClaimForm({
     setErr("");
     api.memberClaim(picked, last4)
       .then(() => onDone())
-      .catch((e: any) => setErr(e.message || "认领失败，请稍后重试。"))
+      .catch((e) => setErr(errMessage(e, "认领失败，请稍后重试。")))
       .finally(() => setBusy(false));
   };
 

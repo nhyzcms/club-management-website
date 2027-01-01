@@ -15,6 +15,7 @@ import {
 } from "../types/tasks";
 import "../styles/comments.css";
 import "../styles/mobile-work.css";
+import { errMessage } from "../utils/errors";
 
 /**
  * 手机版任务详情（/#/m/tasks/:id）。
@@ -53,7 +54,7 @@ export default function MobileTaskDetailPage() {
         setTask(t);
         document.title = `${t.title} · 任务`;
       })
-      .catch((e: any) => setError(e?.message || "加载失败"))
+      .catch((e) => setError(errMessage(e, "加载失败")))
       .finally(() => setLoading(false));
   }, [id]);
 
@@ -67,8 +68,8 @@ export default function MobileTaskDetailPage() {
     setError("");
     try {
       setTask(await fn());
-    } catch (e: any) {
-      setError(e?.message || "操作失败");
+    } catch (e) {
+      setError(errMessage(e, "操作失败"));
     } finally {
       setActionLoading(false);
     }
@@ -82,8 +83,8 @@ export default function MobileTaskDetailPage() {
       await taskApi.claim(task.id, claimReason);
       await reload();
       setClaimReason("");
-    } catch (e: any) {
-      setError(e?.message || "操作失败");
+    } catch (e) {
+      setError(errMessage(e, "操作失败"));
     } finally {
       setClaiming(false);
     }
@@ -94,8 +95,8 @@ export default function MobileTaskDetailPage() {
     setActionLoading(true);
     try {
       setTask(await taskApi.approveClaim(task.id, claimId));
-    } catch (e: any) {
-      setError(e?.message || "操作失败");
+    } catch (e) {
+      setError(errMessage(e, "操作失败"));
     } finally {
       setActionLoading(false);
     }
@@ -107,8 +108,8 @@ export default function MobileTaskDetailPage() {
     try {
       await taskApi.rejectClaim(task.id, claimId);
       await reload();
-    } catch (e: any) {
-      setError(e?.message || "操作失败");
+    } catch (e) {
+      setError(errMessage(e, "操作失败"));
     } finally {
       setActionLoading(false);
     }
@@ -126,8 +127,8 @@ export default function MobileTaskDetailPage() {
       setTask(await taskApi.rejectCompletion(task.id, reason));
       setShowRejectForm(false);
       setRejectReason("");
-    } catch (e: any) {
-      setError(e?.message || "操作失败");
+    } catch (e) {
+      setError(errMessage(e, "操作失败"));
     } finally {
       setActionLoading(false);
     }
@@ -147,8 +148,8 @@ export default function MobileTaskDetailPage() {
       });
       if (att) setTask({ ...task, attachments: [...task.attachments, att] });
       else setTask(await taskApi.get(task.id)); // tus：服务端 finished 钩子异步建附件
-    } catch (err: any) {
-      setError(err?.message || "上传失败");
+    } catch (err) {
+      setError(errMessage(err, "上传失败"));
     } finally {
       setAttUploading(false);
       setAttProgress(null);
@@ -161,8 +162,8 @@ export default function MobileTaskDetailPage() {
     try {
       await attachmentApi.delete(attachmentId);
       setTask({ ...task, attachments: task.attachments.filter((a) => a.id !== attachmentId) });
-    } catch (e: any) {
-      setError(e?.message || "删除失败");
+    } catch (e) {
+      setError(errMessage(e, "删除失败"));
     }
   };
 

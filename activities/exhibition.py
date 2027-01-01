@@ -159,7 +159,7 @@ def import_submissions(*, activity, user, collection_id, submission_ids):
                 for attachment in attachments[sub.pk]:
                     copies.append(copy_attachment(user=user, parent=exhibit, source=attachment))
                 created.append(exhibit)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 — 失败时清理已复制附件并转成业务错误
         for attachment in copies:
             try:
                 attachment.file.delete(save=False)

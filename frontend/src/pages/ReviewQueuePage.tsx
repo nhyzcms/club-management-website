@@ -45,6 +45,7 @@ import {
 import "../styles/list.css";
 import "../styles/form.css";
 import "../styles/detail.css";
+import { errMessage } from "../utils/errors";
 
 const ADVANCE_MS = 900;
 
@@ -154,9 +155,9 @@ export default function ReviewQueuePage() {
         setPostcardItem(null);
         return row ? "ok" : "empty";
       }
-    } catch (e: any) {
+    } catch (e) {
       if (token != null && token !== gen.current) return "ok";
-      setError(e.message || "加载失败");
+      setError(errMessage(e, "加载失败"));
       setIdentityItem(null);
       setContentRow(null);
       setFeedbackItem(null);
@@ -318,8 +319,8 @@ export default function ReviewQueuePage() {
       const updated = await fn();
       setIdentityItem(updated);
       await afterAction(updated.id, notice);
-    } catch (e: any) {
-      setError(e.message || "操作失败");
+    } catch (e) {
+      setError(errMessage(e, "操作失败"));
     } finally {
       setBusy(false);
     }
@@ -338,8 +339,8 @@ export default function ReviewQueuePage() {
       const updated = await fn();
       setPasswordResetItem(updated);
       await afterAction(updated.id, notice);
-    } catch (e: any) {
-      setError(e.message || "操作失败");
+    } catch (e) {
+      setError(errMessage(e, "操作失败"));
     } finally {
       setBusy(false);
     }
@@ -353,8 +354,8 @@ export default function ReviewQueuePage() {
       const r = await postcardAdminApi.reviewDecision(postcardItem.id, decision, note);
       setFlash(r.review_label);
       await afterAction(postcardItem.id, r.review_label);
-    } catch (e: any) {
-      setError(e.message || "操作失败");
+    } catch (e) {
+      setError(errMessage(e, "操作失败"));
     } finally {
       setBusy(false);
     }
@@ -369,8 +370,8 @@ export default function ReviewQueuePage() {
       setFeedbackItem(updated);
       setCloseNote("");
       await afterAction(updated.id, "已了结");
-    } catch (e: any) {
-      setError(e.message || "操作失败");
+    } catch (e) {
+      setError(errMessage(e, "操作失败"));
     } finally {
       setBusy(false);
     }

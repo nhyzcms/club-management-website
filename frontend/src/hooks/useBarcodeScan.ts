@@ -11,6 +11,7 @@ import {
   pointOfInterestConstraints,
   type TrackCapabilities,
 } from "../utils/barcodeCamera";
+import { errName } from "../utils/errors";
 
 /**
  * 摄像头条码扫描（明信片条码 / 工牌条码共用）。
@@ -179,10 +180,10 @@ export function useBarcodeScan({ onCode, label, appDeniedHint }: BarcodeScanOpti
       }
 
       void frame();
-    } catch (e: any) {
+    } catch (e) {
       if (!isCurrent()) return;
       stop();
-      const name = e?.name || "";
+      const name = errName(e);
       if (name === "NotAllowedError") {
         setError(
           isAppShell()

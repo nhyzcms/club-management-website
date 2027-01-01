@@ -107,7 +107,7 @@ def _get_searcher():
         with open(path, "rb") as fh:
             buffer = fh.read()
         _searcher = Searcher(util.IPv4, None, None, buffer)
-    except Exception:
+    except Exception:  # noqa: BLE001 — GeoIP/情报查询失败静默降级
         # 库文件损坏 / 依赖缺失 → 静默降级，不影响登录流程
         return None
     return _searcher
@@ -131,7 +131,7 @@ def _search_ip2region(ip: str) -> tuple[str, str, str] | None:
         return None
     try:
         region = searcher.search(ip)
-    except Exception:
+    except Exception:  # noqa: BLE001 — GeoIP/情报查询失败静默降级
         return None
     if not region:
         return None
@@ -174,7 +174,7 @@ def _lookup_ipchaxun(ip: str) -> dict | None:
         from accounts import observe_intel
 
         intel = observe_intel.lookup_intel(ip, timeout=_GEO_TIMEOUT)
-    except Exception:
+    except Exception:  # noqa: BLE001 — GeoIP/情报查询失败静默降级
         return None
     return _from_intel(intel)
 
@@ -210,7 +210,7 @@ def geolocate_for_login(ip: str | None) -> dict:
         return {**_EMPTY, **result}
     try:
         cached = cache.get(f"geo:v1:{ip}")
-    except Exception:
+    except Exception:  # noqa: BLE001 — GeoIP/情报查询失败静默降级
         cached = None
     if isinstance(cached, dict):
         return {**_EMPTY, **cached}

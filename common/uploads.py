@@ -93,7 +93,7 @@ def sniff_image_extension(file, allowed: frozenset[str] | set[str] | None = None
             image.verify()  # 真正解析结构：伪造的 txt/html 声明成图片会在这里炸
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError) as exc:
         raise ValidationError("文件内容不是有效的图片，请重新选择。") from exc
-    except Exception as exc:  # Pillow 的 DecompressionBomb 等异常
+    except Exception as exc:  # noqa: BLE001 — Pillow 解码炸弹等异常统一转为公开校验错误
         raise ValidationError("图片无法解析，请换一张试试。") from exc
     finally:
         try:

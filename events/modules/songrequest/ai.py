@@ -751,7 +751,7 @@ def run_rereview_batch(job_id: str, season_id: int, ids: list[int], actor_id: in
                 break
             try:
                 outcome = rereview_submission(pk, actor=actor)
-            except Exception:
+            except Exception:  # noqa: BLE001 — 单曲重审失败隔离并继续批次
                 logger.exception("点歌重审失败 submission_id=%s job_id=%s", pk, job_id)
                 outcome = {"ok": False, "reason": "该歌曲暂时无法重审，请稍后重试。"}
             current = cache.get(_REREVIEW_STATE_KEY)
@@ -792,7 +792,7 @@ def run_rereview_batch(job_id: str, season_id: int, ids: list[int], actor_id: in
                     "rejected": state.get("rejected", 0),
                 },
             )
-    except Exception:
+    except Exception:  # noqa: BLE001 — 单曲重审失败隔离并继续批次
         logger.exception("点歌批量重审失败 job_id=%s", job_id)
         try:
             current = cache.get(_REREVIEW_STATE_KEY)

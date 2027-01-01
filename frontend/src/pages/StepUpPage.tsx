@@ -12,6 +12,7 @@ import {
   type StepupStatus,
 } from "../api/stepup";
 import "../styles/stepup.css";
+import { errMessage } from "../utils/errors";
 
 /**
  * 安全验证页（/#/verify，ADR-0026；2026-10-25 起走因子注册表）：
@@ -56,9 +57,9 @@ export default function StepUpPage() {
           return current && keys.includes(current) ? current : keys[0] || "";
         });
       })
-      .catch((e: any) => {
+      .catch((e) => {
         if (e?.status === 401) openLogin();
-        else setErr(e.message || "加载失败");
+        else setErr(errMessage(e, "加载失败"));
       });
   };
   useEffect(loadStatus, [openLogin, scope]);
@@ -89,8 +90,8 @@ export default function StepUpPage() {
         setSent(true);
         setCooldown(60);
       })
-      .catch((e: any) => {
-        setErr(e.message || "发送失败，请稍后重试。");
+      .catch((e) => {
+        setErr(errMessage(e, "发送失败，请稍后重试。"));
         loadStatus(); // 刷新冷却状态（后端 429 带 retry_after）
       })
       .finally(() => setSending(false));
@@ -123,7 +124,7 @@ export default function StepUpPage() {
         storeGrant(scope, d.grant);
         navigate(next || "/", { replace: true });
       })
-      .catch((e: any) => setErr(e.message || "验证失败，请重试。"))
+      .catch((e) => setErr(errMessage(e, "验证失败，请重试。")))
       .finally(() => setBusy(false));
   };
 

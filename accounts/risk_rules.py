@@ -21,7 +21,7 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import timedelta
-from enum import Enum
+from enum import StrEnum
 from typing import ClassVar
 
 from django.conf import settings
@@ -145,7 +145,7 @@ def _enforce() -> bool:
 # 规则上下文与抽象基类
 # ---------------------------------------------------------------------------
 
-class RuleEvent(str, Enum):
+class RuleEvent(StrEnum):
     RESPONSE = "response"
     LOGIN_FAILURE = "login_failure"
     DEVICE_FLAG = "device_flag"

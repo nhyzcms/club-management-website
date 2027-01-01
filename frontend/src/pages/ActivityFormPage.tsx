@@ -11,6 +11,7 @@ import type { ActivityType, ExhibitionFormData, SurveyAudience, SurveyFormData }
 import type { ThreadStatus } from "../types/messaging";
 import { EMPTY_SURVEY_SCHEMA, countSurveyQuestions, summarizeSurveySchema, type SurveySchema } from "../utils/surveySchema";
 import "../styles/form.css";
+import { errMessage } from "../utils/errors";
 
 // 问卷设计器体积大（survey-creator-*），只在打开弹层时按需加载。
 const SurveyDesignerModal = lazy(() => import("../components/SurveyDesignerModal"));
@@ -180,7 +181,7 @@ export default function ActivityFormPage({ mobile = false }: Props = {}) {
       messagingApi.getThread({ activity: a.id })
         .then((t) => setCommentThreadStatus(t.status))
         .catch(() => {});
-    }).catch((e: any) => setError(e?.message || "加载失败"));
+    }).catch((e) => setError(errMessage(e, "加载失败")));
   }, [editId]);
 
   const submit = async (e: React.FormEvent) => {
@@ -289,8 +290,8 @@ export default function ActivityFormPage({ mobile = false }: Props = {}) {
       }
       await messagingApi.applyHostThreadStatus({ activity: saved.id }, commentThreadStatus);
       navigate(mobile ? `/m/activity/${saved.id}` : `/activity/${saved.id}`);
-    } catch (err: any) {
-      setError(err.message || (editId ? "保存失败" : "创建失败"));
+    } catch (err) {
+      setError(errMessage(err) || (editId ? "保存失败" : "创建失败"));
     } finally {
       setSubmitting(false);
     }
