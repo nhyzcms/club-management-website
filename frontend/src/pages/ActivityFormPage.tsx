@@ -110,7 +110,8 @@ export default function ActivityFormPage({ mobile = false }: Props = {}) {
     <div className="field">
       <label className="label">受众{editId ? "（已固定）" : ""}</label>
       <div className="seg" role="radiogroup">
-        <button type="button" className="seg-btn" aria-selected={audience === "members"} disabled={!!editId} onClick={() => !editId && setAudience("members")}>仅成员</button>
+        <button type="button" className="seg-btn" aria-selected={audience === "members"} disabled={!!editId} onClick={() => !editId && setAudience("members")}>需要认证</button>
+        <button type="button" className="seg-btn" aria-selected={audience === "real_name"} disabled={!!editId} onClick={() => !editId && setAudience("real_name")}>需要实名认证</button>
         <button type="button" className="seg-btn" aria-selected={audience === "member_only"} disabled={!!editId} onClick={() => !editId && setAudience("member_only")}>仅社员</button>
         <button type="button" className="seg-btn" aria-selected={audience === "public"} disabled={!!editId} onClick={() => !editId && setAudience("public")}>公开</button>
       </div>
@@ -384,7 +385,7 @@ export default function ActivityFormPage({ mobile = false }: Props = {}) {
                   <span>秘密投票 —— 仅聚合计数可见，个人投票明细仅超级管理员可见</span>
                 </label>
               </div>
-              {audienceField("公开：未登录访客也能投票（按设备防重复）；仅成员：须登录并完成账号认证后投票；仅社员：另须绑定社员名册。创建后不可改。")}
+              {audienceField("公开：未登录访客也能投票（按设备防重复）；需要认证：须登录并完成账号认证后投票；需要实名认证：须登录并完成实名认证；仅社员：另须绑定社员名册。创建后不可改。")}
             </>
           ) : type === "collection" ? (
             <>
@@ -408,7 +409,7 @@ export default function ActivityFormPage({ mobile = false }: Props = {}) {
                   <input className="input" type="number" min={1} value={maxSub} onChange={(e) => setMaxSub(e.target.value)} placeholder="不限" />
                 </div>
               </div>
-              {audienceField("公开 / 仅成员：均须登录并完成认证；仅社员：另须绑定社员名册。创建后不可改。")}
+              {audienceField("公开 / 需要认证：均须登录并完成认证；需要实名认证：须完成实名认证；仅社员：另须绑定社员名册。创建后不可改。")}
               {endAtField("收件截止")}
               <div className="field">
                 <label className="fb-attrib">
@@ -450,7 +451,7 @@ export default function ActivityFormPage({ mobile = false }: Props = {}) {
                   </div>
                 </div>
               )}
-              {audienceField("公开：未登录访客可浏览，启用投票时也能直接投票（按设备防重复）；仅成员：须登录并完成账号认证；仅社员：另须绑定社员名册。创建后不可改。")}
+              {audienceField("公开：未登录访客可浏览，启用投票时也能直接投票（按设备防重复）；需要认证：须登录并完成账号认证；需要实名认证：须完成实名认证；仅社员：另须绑定社员名册。创建后不可改。")}
             </>
           ) : (
             <>
@@ -483,7 +484,7 @@ export default function ActivityFormPage({ mobile = false }: Props = {}) {
                     : "在弹层里增删题目，点「完成」后回填本页，题目会随「发起活动」一起创建。"}
                 </div>
               </div>
-              {audienceField("公开：访客可列出、打开、提交；仅成员：须登录并完成账号认证；仅社员：另须绑定社员名册。创建后不可改。问卷题目可在本页设计。")}
+              {audienceField("公开：访客可列出、打开、提交；需要认证：须登录并完成账号认证；需要实名认证：须完成实名认证；仅社员：另须绑定社员名册。创建后不可改。问卷题目可在本页设计。")}
               {endAtField("征答截止")}
             </>
           )}

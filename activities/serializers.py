@@ -14,7 +14,10 @@ from tasks.serializers import CommentThreadHostMixin, SimpleUserSerializer  # �
 
 from .debt import owed_for
 from .device import device_id_from_request
-from .lifecycle import can_edit, can_edit_schema, has_member_identity, initial_status
+from .lifecycle import (
+    can_edit, can_edit_schema, has_member_identity, initial_status,
+    is_real_name_verified_member, is_verified_member,
+)
 from .models import (
     Activity,
     Ballot,
@@ -187,8 +190,10 @@ class ActivityDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializ
     my_response = serializers.SerializerMethodField()
     response_count = serializers.SerializerMethodField()
     schema_editable = serializers.SerializerMethodField()
-    # 受众=仅社员时，前端据此提前禁用参与按钮（不必等提交后才 403）
+    # 受众=仅社员 / 需认证 / 需实名认证时，前端据此提前禁用参与按钮（不必等提交后才 403）
     viewer_is_member = serializers.SerializerMethodField()
+    viewer_is_verified = serializers.SerializerMethodField()
+    viewer_is_real_name_verified = serializers.SerializerMethodField()
     schema = serializers.JSONField(required=False)
     # 众议写侧：创建时给选项文本（开放即锁定，无后续编辑）
     option_texts = serializers.ListField(
@@ -205,7 +210,7 @@ class ActivityDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializ
             "allowed_extensions", "max_file_size", "max_files_per_submission", "max_submissions",
             "review_enabled", "voting_enabled",
             "audience", "schema", "my_response", "response_count", "schema_editable",
-            "viewer_is_member",
+            "viewer_is_member", "viewer_is_verified", "viewer_is_real_name_verified",
             "options", "ballots", "my_selections", "total_ballots",
             "my_submission", "submissions",
             "exhibits",
@@ -215,13 +220,22 @@ class ActivityDetailSerializer(CommentThreadHostMixin, serializers.ModelSerializ
         ]
         read_only_fields = [
             "creator", "status", "review_status", "review_comment", "owed",
-            "my_response", "response_count", "schema_editable", "viewer_is_member",
+            "my_response", "response_count", "schema_editable",
+            "viewer_is_member", "viewer_is_verified", "viewer_is_real_name_verified",
             "created_at", "updated_at",
         ]
 
     def get_viewer_is_member(self, obj):
         request = self.context.get("request")
         return has_member_identity(getattr(request, "user", None))
+
+    def get_viewer_is_verified(self, obj):
+        request = self.context.get("request")
+        return is_verified_member(getattr(request, "user", None))
+
+    def get_viewer_is_real_name_verified(self, obj):
+        request = self.context.get("request")
+        return is_real_name_verified_member(getattr(request, "user", None))
 
     def get_review_status(self, obj):
         return status_of(obj)

@@ -126,12 +126,15 @@ export default function MobileActivityDetailPage() {
     const options = a.options ?? [];
     const total = a.total_ballots ?? 0;
     const needMember = a.audience === "member_only" && !a.viewer_is_member;
+    const needRealName = a.audience === "real_name" && !!user && a.viewer_is_real_name_verified === false;
     const canVote =
       isDeliberation && a.status === "open" && a.my_selections === null &&
+      !needRealName &&
       (a.audience === "public" || (!!user && !needMember));
     const surveyApproved = !a.review_status || a.review_status === "approved";
     const canFillSurvey =
       isSurvey && a.status === "open" && surveyApproved && a.my_response == null &&
+      !needRealName &&
       (a.audience === "public" || (!!user && !needMember));
 
     body = (
@@ -187,6 +190,9 @@ export default function MobileActivityDetailPage() {
                 {needMember && a.my_selections === null && (
                   <p className="m-hint">本次投票仅社员可参与；你的账号尚未绑定社员名册。</p>
                 )}
+                {needRealName && a.my_selections === null && (
+                  <p className="m-hint">本次投票需要完成实名认证；请先到「账号认证」提交实名认证材料。</p>
+                )}
                 {a.my_selections !== null && (
                   <p className="m-hint">你投了：{a.my_selections.map((oid) => options.find((o) => o.id === oid)?.text).filter(Boolean).join("、")}</p>
                 )}
@@ -216,6 +222,9 @@ export default function MobileActivityDetailPage() {
               <p className="m-hint">
                 {user ? "本调研仅社员可参与；你的账号尚未绑定社员名册。" : "本调研仅社员可参与，请先登录。"}
               </p>
+            )}
+            {a.status === "open" && surveyApproved && a.my_response == null && needRealName && (
+              <p className="m-hint">本调研需要完成实名认证后才能参与。</p>
             )}
             {a.status === "open" && surveyApproved && a.my_response != null && <p className="m-hint">你已经提交过了。</p>}
             {a.status === "closed" && (

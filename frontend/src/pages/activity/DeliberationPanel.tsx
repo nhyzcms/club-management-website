@@ -11,9 +11,11 @@ export default function DeliberationPanel({
   const [selected, setSelected] = useState<number[]>(a.my_selections ?? []);
   const total = a.total_ballots ?? 0;
   const needMember = a.audience === "member_only" && !a.viewer_is_member;
+  const needRealName = a.audience === "real_name" && !!user && a.viewer_is_real_name_verified === false;
   const canVote =
     a.status === "open" &&
     a.my_selections === null &&
+    !needRealName &&
     (a.audience === "public" || (!!user && !needMember));
   const options = a.options ?? [];
   // 游客投票在启用 Turnstile 时逐票校验；成员按账号判重，不需要。
@@ -77,6 +79,11 @@ export default function DeliberationPanel({
           {needMember && a.my_selections === null && (
             <div className="hint" style={{ marginBottom: 8 }}>
               本次投票仅社员可参与；你的账号尚未绑定社员名册，如需参与请联系社长或管理员。
+            </div>
+          )}
+          {needRealName && a.my_selections === null && (
+            <div className="hint" style={{ marginBottom: 8 }}>
+              本次投票需要完成实名认证；请先到「账号认证」提交实名认证材料。
             </div>
           )}
           {a.my_selections !== null && (

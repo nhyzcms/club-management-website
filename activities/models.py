@@ -231,11 +231,13 @@ class Activity(models.Model):
         ("exhibition", "展示"),
         ("survey", "调研"),
     ]
-    # 受众：public=游客可参与；members=须登录；member_only=须绑定社员名册
-    # （毕业 / 退社也算，2026-11 口径）。众议 / 征集 / 展示 / 调研通用。
+    # 受众：public=游客可参与；members=须登录 + 任一认证；real_name=须登录 + 实名认证
+    # （manual 通道 approved 未过期）；member_only=须绑定社员名册（毕业 / 退社也算，
+    # 2026-11 口径）。众议 / 征集 / 展示 / 调研通用。
     AUDIENCE_CHOICES = [
         ("public", "公开"),
-        ("members", "仅成员"),
+        ("members", "需要认证"),
+        ("real_name", "需要实名认证"),
         ("member_only", "仅社员"),
     ]
     # 状态语义随类型而异（状态机见 lifecycle.py）：

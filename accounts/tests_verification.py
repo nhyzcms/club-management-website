@@ -13,7 +13,7 @@ from django.db.migrations.executor import MigrationExecutor
 from django.test import Client, RequestFactory, TestCase, TransactionTestCase
 from django.utils import timezone
 
-from accounts.models import Verification, is_verified
+from accounts.models import Verification, is_real_name_verified, is_verified
 from accounts.permissions import IsVerified
 
 
@@ -73,6 +73,48 @@ class IsVerifiedComputationTest(TestCase):
             user=self.user, channel=Verification.CHANNEL_APPOINTMENT,
         ).delete()
         self.assertFalse(is_verified(self.user))
+
+
+class RealNameVerifiedComputationTest(TestCase):
+    """实名认证判定只认 manual 通道 approved 且未过期。"""
+
+    def setUp(self):
+        self.user = User.objects.create_user(username="rn", password="p")
+
+    def test_email_only_is_not_real_name_verified(self):
+        Verification.objects.create(
+            user=self.user, channel=Verification.CHANNEL_EMAIL,
+            status=Verification.STATUS_APPROVED, identifier="rn@e.com",
+        )
+        self.assertTrue(is_verified(self.user))
+        self.assertFalse(is_real_name_verified(self.user))
+
+    def test_manual_approved_is_real_name_verified(self):
+        Verification.objects.create(
+            user=self.user, channel=Verification.CHANNEL_MANUAL,
+            status=Verification.STATUS_APPROVED, verified_at=timezone.now(),
+        )
+        self.assertTrue(is_real_name_verified(self.user))
+
+    def test_expired_manual_is_not_real_name_verified(self):
+        Verification.objects.create(
+            user=self.user, channel=Verification.CHANNEL_MANUAL,
+            status=Verification.STATUS_APPROVED,
+            verified_at=timezone.now() - timedelta(days=400),
+            expires_at=timezone.now() - timedelta(days=1),
+        )
+        self.assertFalse(is_real_name_verified(self.user))
+
+    def test_prefetched_path_matches_sql_path(self):
+        Verification.objects.create(
+            user=self.user, channel=Verification.CHANNEL_MANUAL,
+            status=Verification.STATUS_APPROVED, verified_at=timezone.now(),
+        )
+        fresh = User.objects.prefetch_related("verifications").get(pk=self.user.pk)
+        self.assertTrue(is_real_name_verified(fresh))  # 走 prefetch 缓存分支
+
+    def test_anonymous_not_real_name_verified(self):
+        self.assertFalse(is_real_name_verified(AnonymousUser()))
 
 
 class IsVerifiedGateTest(TestCase):
@@ -309,7 +351,8 @@ class SingleVerificationPathTest(TestCase):
         self.assertTrue(data["is_verified"])
         self.assertEqual(channels["email"]["status"], "approved")
         self.assertEqual(channels["email"]["identifier"], "u@163.com")  # 标识仍下发（登录 / 找回密码展示）
-        self.assertEqual(channels["manual"]["status"], "not_required")
+        # 实名认证例外：其他通道通过后仍可继续实名认证，按真实状态返回。
+        self.assertEqual(channels["manual"]["status"], "none")
         self.assertEqual(channels["authcode"]["status"], "not_required")
 
     def test_rejected_channel_masked_when_verified(self):
@@ -324,7 +367,32 @@ class SingleVerificationPathTest(TestCase):
             user=u, channel=Verification.CHANNEL_MANUAL, status=Verification.STATUS_REJECTED,
         )
         channels = self._status(u)[1]
-        self.assertEqual(channels["manual"]["status"], "not_required")
+        # 实名认证不被收口：历史驳回仍显示 rejected，可继续重新提交。
+        self.assertEqual(channels["manual"]["status"], "rejected")
+        self.assertEqual(channels["authcode"]["status"], "not_required")
+
+    def test_manual_stays_available_after_authcode_or_appointment(self):
+        """任一其他通道认证通过后，manual 的真实状态仍对前端可见。"""
+        for channel, identifier in (
+            (Verification.CHANNEL_EMAIL, "u@163.com"),
+            (Verification.CHANNEL_AUTHCODE, "code"),
+            (Verification.CHANNEL_APPOINTMENT, "staff"),
+        ):
+            with self.subTest(channel=channel):
+                u = User.objects.create_user(
+                    username=f"u_{channel}", password="p",
+                    is_staff=(channel == Verification.CHANNEL_APPOINTMENT),
+                )
+                if channel != Verification.CHANNEL_APPOINTMENT:
+                    Verification.objects.create(
+                        user=u, channel=channel, status=Verification.STATUS_APPROVED,
+                        identifier=identifier, verified_at=timezone.now(),
+                        expires_at=timezone.now() + timedelta(days=30),
+                    )
+                data, channels = self._status(u)
+                self.assertTrue(data["is_verified"])
+                self.assertEqual(channels["manual"]["status"], "none")
+                self.assertEqual(channels[channel]["status"], "approved")
 
     def test_expired_verification_does_not_lock_other_channels(self):
         """认证过期 → 账号回落访客，其余通道恢复真实状态，仍可重新申请。"""
