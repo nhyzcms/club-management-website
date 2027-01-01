@@ -169,6 +169,47 @@ sudo -u clubdeploy /opt/club/scripts/deploy.sh rollback sha-<旧sha> --restore-d
 配置 `CLUB_DEPLOY_OFFSITE_DIR` 可将日备份写到维护者提供的异机挂载点，目的地未挂载时保留本机副本并记录失败。
 异机保留策略由存储端管理。定期将副本恢复到隔离数据库并记录最近可恢复时间与恢复用时。
 
+## 旧镜像自动回收（`club-image-prune.timer`）
+
+生产机每天上海时间 **04:40** 执行 `/opt/club/scripts/prune-images.sh`，只处理
+`ghcr.io/nhyzcms/club-management-website` 的 `sha-*` / `test-*` 标签：
+
+- **永远保留**：任意容器（运行中或已退出）正在使用的镜像；
+  `/opt/club/run` 与 `/opt/club-test/run` 里 `applied-release` / `pending-release` /
+  `failed-release` 记录指向的 tag（当前、上一版、待发布、失败待排查）。
+- **其余按创建时间保留**：`sha-*` 最近 3 个、`test-*` 最近 2 个（可用环境变量
+  `CLUB_IMAGE_PRUNE_KEEP_SHA` / `CLUB_IMAGE_PRUNE_KEEP_TEST` 调整），其余删除。
+- 其它仓库、`:latest`、无标签镜像不碰。
+
+查看预览（不删除）：
+
+```bash
+sudo /opt/club/scripts/prune-images.sh --dry-run --verbose
+```
+
+手工立即执行 / 查看定时器：
+
+```bash
+sudo /opt/club/scripts/prune-images.sh
+systemctl list-timers club-image-prune.timer
+journalctl -u club-image-prune.service -n 50
+```
+
+> 为什么脚本要调用 `ctr -n moby images ls`：生产 Docker 26 使用 containerd image store，
+> ``docker image ls`` 列不出 OCI index 镜像（但 `docker image inspect <tag>` 可用），
+> 只靠 `docker image ls` 的清理会误以为没有旧镜像。脚本以 root 运行并合并 `ctr` 的标签清单；
+> containerd 里的镜像用 `ctr -n moby images rm` 删除（`docker rmi` 会残留 ctr refs / snapshots），
+> 普通 Docker 存储才回退到 `docker image rm`。
+
+已部署主机补装/更新：
+
+```bash
+sudo install -m 755 scripts/prune-images.sh /opt/club/scripts/prune-images.sh
+sudo install -m 644 deploy/systemd/club-image-prune.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now club-image-prune.timer
+```
+
 ## 已知取舍
 
 - **容器内以 root 运行**。与旧 systemd unit（`User=root`）一致，不是本次放宽；
