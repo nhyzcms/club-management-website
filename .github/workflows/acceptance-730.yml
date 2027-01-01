@@ -1,0 +1,45 @@
+name: Issue 730 acceptance
+on:
+  pull_request:
+    branches: [develop]
+    paths: [".github/workflows/acceptance-730.yml"]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.head_ref == 'feature/730-smoke' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+        with:
+          python-version: "3.14"
+          enable-cache: false
+      - run: uv sync --frozen
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - working-directory: frontend
+        run: |
+          npm ci
+          npx --no-install playwright install --with-deps chromium firefox webkit
+      - name: Run smoke suite
+        env:
+          TEST_SUITE: smoke
+          TEST_BROWSER: all
+          TEST_DATABASE: sqlite
+          TEST_ISSUE: "730"
+        run: |
+          python3 -m scripts.dynamic_workflow plan
+          .venv/bin/python -m scripts.dynamic_workflow run
+      - if: always()
+        env:
+          RUN_STATUS: ${{ job.status }}
+        run: |
+          cat "$RUNNER_TEMP/dynamic-report/report.md"
+          python3 -m scripts.dynamic_workflow summary
+          jq -e '[.results[] | select(.status == "PASSED" and .passed == 1)] | length == 4' "$RUNNER_TEMP/dynamic-report/report.json"
