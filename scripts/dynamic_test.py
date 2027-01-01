@@ -13,8 +13,10 @@ import tempfile
 import time
 
 if __package__:
+    from . import smoke
     from .test_postgres import postgres
 else:
+    import smoke
     from test_postgres import postgres
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,13 +30,13 @@ QUICK = {"backend": "common.tests.test_version", "frontend": "theme"}
 
 def options(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", required=True, choices=("backend", "frontend", "e2e", "quick", "full"))
+    parser.add_argument("--suite", required=True, choices=("backend", "frontend", "e2e", "quick", "full", "smoke"))
     parser.add_argument("--module", help="Django 点分标签，或前端测试文件名片段")
     parser.add_argument("--browser", choices=(*BROWSERS, "all"))
     parser.add_argument("--issue", type=int)
     parser.add_argument("--database", choices=("sqlite", "postgres", "both"), default="sqlite")
     args = parser.parse_args(argv)
-    if args.database != "sqlite" and args.suite == "frontend":
+    if args.database != "sqlite" and args.suite in ("frontend", "smoke"):
         parser.error("该套件不支持 PostgreSQL")
     if args.module is not None and (args.suite not in ("backend", "frontend", "e2e")
                         or not re.fullmatch(r"[A-Za-z0-9_][\w-]*(?:\.\w+)*", args.module)):
@@ -50,6 +52,8 @@ def base_plan(args):
     if args.suite in ("backend", "frontend"):
         return [args.suite]
     browser = args.browser or ("all" if args.suite == "full" else "chromium")
+    if args.suite == "smoke":
+        return ["build", "http", *(BROWSERS if browser == "all" else [browser])]
     steps = [] if args.suite == "e2e" else ["backend", "frontend"]
     return steps + ["build"] + (list(BROWSERS) if browser == "all" else [browser])
 
@@ -201,11 +205,38 @@ def initial_report(args, run_id):
         sha = "unknown"
     selected = plan(args)
     items = {}
-    for step in database_steps(STEPS, "sqlite" if args.database == "sqlite" else "both"):
+    steps = (*STEPS[:3], "http", *BROWSERS) if args.suite == "smoke" else STEPS
+    for step in database_steps(steps, "sqlite" if args.database == "sqlite" else "both"):
         items[step] = dict(name=step, status="BLOCKED", reason="未完成") if step in selected else dict(
             name=step, status="SKIPPED", reason="未选择")
     return dict(schema_version=1, run_id=run_id, commit=sha, environment=f"isolated-{args.database}",
                 **vars(args), results=list(items.values()), status="BLOCKED")
+
+
+def run_smoke(args, directory, report, items):
+    current = items["build"]
+    try:
+        start = time.monotonic()
+        current["reason"] = ""
+        current.update(execute("build", None, directory / "build"))
+        current["duration_seconds"] = round(time.monotonic() - start, 3)
+        if current["status"] != "PASSED":
+            return
+        current = items["http"]
+        current["reason"] = ""
+        with tempfile.TemporaryDirectory(dir=directory) as tmp, smoke.isolated(MANAGE, environment(Path(tmp))) as origin:
+            current.update(smoke.check(lambda: smoke.check_http(origin)))
+            if current["status"] != "PASSED":
+                return
+            for browser in plan(args)[2:]:
+                save(directory, report)
+                current = items[browser]
+                current["reason"] = ""
+                current.update(smoke.check(lambda: smoke.check_browser(origin, browser)))
+    except (OSError, subprocess.SubprocessError):
+        current.update(status="ERROR", reason="隔离环境初始化或清理失败")
+    except KeyboardInterrupt:
+        current.update(status="CANCELLED", reason="用户中断")
 
 
 def run(args, directory, report):
@@ -213,6 +244,19 @@ def run(args, directory, report):
     start = time.monotonic()
     items = {item["name"]: item for item in report["results"]}
     save(directory, report)
+    if args.suite == "smoke":
+        run_smoke(args, directory, report, items)
+    else:
+        run_regression(args, directory, report, items)
+    statuses = {item["status"] for item in items.values()}
+    report["status"] = next(s for s in ("CANCELLED", "ERROR", "FAILED", "BLOCKED", "PASSED") if s in statuses)
+    report["duration_seconds"] = round(time.monotonic() - start, 3)
+    save(directory, report)
+    print(report["status"], directory / "report.md")
+    return {"PASSED": 0, "CANCELLED": 130}.get(report["status"], 1)
+
+
+def run_regression(args, directory, report, items):
     for step in plan(args):
         item = items[step]
         base = step.removesuffix("-postgres")
@@ -234,12 +278,6 @@ def run(args, directory, report):
         save(directory, report)
         if result["status"] == "CANCELLED":
             break
-    statuses = {item["status"] for item in items.values()}
-    report["status"] = next(s for s in ("CANCELLED", "ERROR", "FAILED", "BLOCKED", "PASSED") if s in statuses)
-    report["duration_seconds"] = round(time.monotonic() - start, 3)
-    save(directory, report)
-    print(report["status"], directory / "report.md")
-    return {"PASSED": 0, "CANCELLED": 130}.get(report["status"], 1)
 
 
 def main(argv=None):

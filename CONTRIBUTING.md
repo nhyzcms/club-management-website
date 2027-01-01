@@ -192,11 +192,15 @@ cd frontend && npx playwright test        # 浏览器 E2E（首次需装 chromiu
 .venv/bin/python scripts/dynamic_test.py --suite frontend --module theme
 .venv/bin/python scripts/dynamic_test.py --suite e2e --browser chromium --module home
 .venv/bin/python scripts/dynamic_test.py --suite quick --issue 728
+.venv/bin/python scripts/dynamic_test.py --suite smoke --browser chromium --issue 730
 .venv/bin/python scripts/dynamic_test.py --suite full
 ```
 
 - 单套件省略 `--module` 跑整个套件。后端接受 Django 点分标签，前端与 E2E 按文件名片段筛选。
-- `quick` 跑版本、主题和首页，`full` 跑全部。E2E 前自动构建，默认 Chromium，
+- `smoke` 构建一次，在本机空白 SQLite 库完成迁移后检查存活、版本、策略、首页和入口资源。
+  需要安装所选 Playwright 浏览器。浏览器检查导航与登录弹窗，拦截写请求，不提交表单。
+  HTTP 失败时浏览器标记 BLOCKED。不接受远端地址、凭据或模块筛选。
+- `quick` 跑版本、主题和首页，`full` 跑完整回归。E2E 前自动构建，默认 Chromium，
   `full` 默认三内核。可用 `--browser chromium|firefox|webkit|all` 指定。
 - 仅在开发工作树运行。子进程使用临时 SQLite 和媒体目录，禁用 Django 的 dotenv 加载，
   不接受远端目标。动态 E2E 为每次内核运行分配回环端口、临时登录态和媒体目录。
@@ -213,7 +217,7 @@ cd frontend && npx playwright test        # 浏览器 E2E（首次需装 chromiu
 
 | 输入 | 选择方式 |
 | --- | --- |
-| suite | 默认 `quick`。也可选 `full`、`backend`、`frontend`、`e2e` |
+| suite | 默认 `quick`。也可选 `smoke`、`full`、`backend`、`frontend`、`e2e` |
 | database | 默认 `sqlite`。包含后端或 E2E 的套件可选 `postgres` 或 `both`。纯前端套件保留默认值 |
 | module | 仅单套件可填。例如 backend 填 `common.tests.test_dynamic_workflow`，frontend 填 `theme`，e2e 填 `home` |
 | browser | 默认 `auto` 沿用 CLI 规则。backend 和 frontend 保留 auto，包含 E2E 时可指定单内核或 all |
