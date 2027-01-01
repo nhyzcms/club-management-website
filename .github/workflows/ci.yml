@@ -7,7 +7,7 @@ on:
   push:
     # release/* 与 hotfix/* 也要跑：前者是冻结窗口（发版前最后一次全量验证），
     # 后者是线上救火，两条都可能在没有任何 PR 的情况下被直接提交。
-    branches: [main, develop, "release/**", "hotfix/**"]
+    branches: [main, develop, "release/**", "hotfix/**", "feature/ci-verification-integrity"]
   pull_request:
     branches: [main, develop]
   # 手动点火：GitHub 事件投递抽风时（实测 2026-11-13 全组织 0 条 run）
