@@ -9,6 +9,7 @@ const ACTIONS = [
   ["ai_fallback", "AI 转人工"],
   ["ai_retry", "重试 AI 初审"],
   ["ai_rereview", "AI 重审"],
+  ["ai_rereview_single", "单曲重审任务"],
   ["ai_rereview_start", "开始 AI 重审"],
   ["ai_rereview_stop", "停止 AI 重审"],
   ["ai_rereview_finish", "AI 重审完成"],
