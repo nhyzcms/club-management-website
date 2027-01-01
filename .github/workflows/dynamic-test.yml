@@ -9,9 +9,9 @@ on:
         type: choice
         required: true
         default: quick
-        options: [quick, full, backend, frontend, e2e]
+        options: [quick, full, backend, frontend, e2e, smoke]
       database:
-        description: 后端与浏览器数据库（frontend 保留 sqlite）
+        description: 后端与浏览器数据库（frontend、smoke 保留 sqlite）
         type: choice
         default: sqlite
         options: [sqlite, postgres, both]
