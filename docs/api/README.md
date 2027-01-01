@@ -42,7 +42,8 @@
 
 ### 错误格式
 
-- DRF 视图错误：`{"detail": "…"}`；函数式视图错误：`{"error": "…"}`。
+- DRF 视图错误：`{"detail": "…"}`；函数式视图错误：`{"error": "…"}`。业务拒绝类 400 可能另带 `code` 字段（如 `metadata_mismatch`）。
+- 未捕获异常（`DEBUG=False`）统一回 `500` `{"detail": "服务器暂时无法处理请求，请稍后重试。", "code": "internal_error", "request_id": "<hex>"}`（`common/api_errors.py`；`request_id` 同时写服务端日志，便于按编号定位）。
 - 常见状态码：
 
 | 状态码 | 含义 |

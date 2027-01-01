@@ -112,7 +112,7 @@
 | 像素数 ≤ 2 亿 | 400 `too_many_pixels` |
 | zip 内至少有一张可识别图片，解压总量 ≤ 同步上限 × 4 | 400 `no_image_in_archive` / `archive_too_large` |
 
-**响应 `201 Created`**
+**响应 `201 Created`**：校验通过即建记录、原图落盘，**切片异步进行**——`status` 初始为 `processing`（`tiling_queued=true`），后台维护任务（`maintain_domain_state`，每分钟）按队列切片，完成后变 `ready`、失败置 `failed`（可 `reprocess`）。响应示例为切片完成后的形状：
 
 ```json
 {
@@ -122,6 +122,8 @@
   "order": 1,
   "is_published": true,
   "status": "ready",
+  "tiling_queued": false,
+  "tiling_failed": false,
   "error": "",
   "origin": "dji",
   "device_model": "FC7303",
@@ -157,7 +159,7 @@
 ```
 
 `source_url` 仅对持 `about.manage_panoramas` 者返回（字段掩码），其余人为 `null`。
-`status` 可能是 `failed`（切片失败）——此时记录已建、HTTP 仍为 201，请读 `error` 并调 `reprocess`。
+列表与详情另含只读布尔字段 `tiling_queued`（在后台切片队列中）/ `tiling_failed`（`error` 非空）。切片是后台任务：导入 / 重新切片的响应里 `status` 可能是 `processing`（排队或进行中）；失败后 `status=failed`，请读 `error` 并调 `reprocess`。
 
 **错误**
 
@@ -200,17 +202,17 @@
 
 **认证**：登录；**权限**：`about.manage_panoramas`
 
-用存档原图重跑流水线（换源图后、切片失败后、想重调层级）。先清旧产物再重建，`tile_dir` 会换新（旧目录已回收）。
+用存档原图重跑流水线（换源图后、切片失败后、想重调层级）。**登记后台任务**、立即返回：已有产物继续可用直到新切片就绪（原 `ready` 条目保持 `ready`，其余置 `processing`；`tiling_queued=true`）；切片成功后 `tile_dir` 换新（旧目录已回收），失败记 `error=processing_failed` 且不破坏已发布产物。
 
-**响应 `200 OK`**：详情结构（同上）。
+**响应 `202 Accepted`**：详情结构（同上）。
 
 **错误**
 
 | 状态码 | 场景 |
 |---|---|
-| 400 | 该条目没有存档原图；或切片失败（`reason: processing_failed`，`detail` 带底层原因） |
+| 400 | 该条目没有存档原图 |
 | 403 | 无 `about.manage_panoramas` |
-| 404 | 条目不存在 |
+| 404 | 条目不存在（含排队期间被删除） |
 
 ## 前端取片（Marzipano）
 

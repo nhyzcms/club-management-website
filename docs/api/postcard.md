@@ -159,7 +159,7 @@
 
 `GET /events/postcard/my/?fingerprint=<hash>`
 
-**认证**：公开。按 `device_token` 设备号 + 指纹哈希 + 登录用户三轨并集归集当前活动下的登记单，`-created_at` 排序。返回 `{"results": [...]}`（不分页）；每条附 `access_token` 供本人轮询。
+**认证**：公开。按 `device_token` 设备号 + 指纹哈希 + 登录用户三轨并集归集当前活动下的登记单，`-created_at` 排序（次级 `-pk`）。**分页**（页码信封 `{count, next, previous, results}`，默认每页 20 条）；每条附 `access_token` 供本人轮询。
 
 ### 查询（登记码 / 姓名）
 
@@ -349,7 +349,7 @@
 
 `GET admin/ai/config/` 只回 `{configured, enabled, ready, base_url, model, extra_headers, timeout_seconds, temperature, ip_blacklist, prompt_prefix, api_key_set, search_provider, search_provider_label, search_api_key_set, search_base_url, search_max_results, agent_max_steps, search_ready}`——**`api_key` / `search_api_key` 永不回显**。`ready` = 启用 + `base_url` + `model` 齐备（部分兼容服务可免鉴权）。字段 `model` 在界面上叫「模型 ID」。
 
-`PUT admin/ai/config/`：`base_url`（http/https）、`api_key`（留空 = 保持原值）、`model`、`extra_headers`（字符串键值对）、`timeout_seconds`（5–120，默认 20）、`temperature`（0–2，步进 0.1，默认 0；越低越确定）、`ip_blacklist`（动漫形象黑名单，默认 38 条）、`prompt_prefix`（前置提示词，≤4000 字，可多行；空 = 不附加；有默认文案）、`enabled`、`search_provider`（`bocha` / `deepseek` DeepSeek（联网搜索）/ `tavily` / `serper` / `searxng`，空 = 不挂载联网搜索）、`search_api_key`（留空 = 保持原值，写后不可读）、`search_base_url`（仅 SearXNG 必填）、`search_max_results`（1–10，默认 5）、`agent_max_steps`（2–12，默认 6）。`prompt_prefix` 会并入每次请求的首条 system 消息——审图 / 样例解读 / 海报识别 / 测试连接统一生效；审计只记长度（`prompt_prefix_len`），不落正文。**升级迁移 `0008` 会把已存配置的黑名单与前置提示词整体覆盖为新默认值**（旧清单是早期摘录，留旧值等于线上用过期名单）。
+`PUT admin/ai/config/`：`base_url`（http/https）、`api_key`（留空 = 保持原值）、`model`、`extra_headers`（字符串键值对）、`timeout_seconds`（5–120，默认 20）、`temperature`（0–2，步进 0.1，默认 0；越低越确定）、`ip_blacklist`（动漫形象黑名单，默认 38 条）、`prompt_prefix`（前置提示词，≤4000 字，可多行；空 = 不附加；有默认文案）、`enabled`、`search_provider`（`bocha` / `deepseek` DeepSeek（联网搜索）/ `tavily` / `serper` / `searxng`，空 = 不挂载联网搜索）、`search_api_key`（留空 = 保持原值，写后不可读）、`search_base_url`（仅 SearXNG 必填）、`search_max_results`（1–10，默认 5）、`agent_max_steps`（2–12，默认 6）。`prompt_prefix` 会并入每次请求的首条 system 消息——审图 / 样例解读 / 海报识别 / 测试连接统一生效；审计只记长度（`prompt_prefix_len`），不落正文。**升级迁移 `0008` 会把已存配置的黑名单与前置提示词整体覆盖为新默认值**（旧清单是早期摘录，留旧值等于线上用过期名单）。`base_url` 必须解析到公网地址（拒绝本机 / 内网 / 保留地址），出站请求不跟随跳转（3xx 报「AI 服务返回跳转，请填写最终服务地址」）。
 
 **草稿参数（不落库）**：下列所有管理端 AI 端点都以 `_admin_ai_cfg` 为唯一取值入口，接受请求体覆盖任一 AI 配置字段（`base_url` / `model` / `api_key` / `extra_headers` / `timeout_seconds` / `temperature` / `prompt_prefix` / `ip_blacklist` / `search_provider` / `search_api_key` / `search_base_url` / `search_max_results` / `agent_max_steps`），缺省回落到已保存配置，**只在本次请求生效**。管理员「填完没保存」时，读样例 / 导入海报也能用这套参数试跑。
 

@@ -49,6 +49,7 @@
 | POST | `/events/song/admin/ai/rereview/stop/` | `manage_songrequest` | 停止进行中的 AI 重审（当前歌曲跑完后停） |
 | GET | `/events/song/admin/review/` | `review_songrequest` 或 `manage_songrequest` | 待人工审核队列 |
 | POST | `/events/song/admin/review/{pk}/` | 同上 | 通过 / 不通过 |
+| POST | `/events/song/admin/review/{pk}/change/` | 同上 | 审计页改判（`action` + `note` + `version`；复用审核 / 队列驳回流程） |
 | POST | `/events/song/admin/review/{pk}/undo/` | 同上 | 撤销人工审核，回到待人工审核 |
 | GET | `/events/song/admin/pool/` | 同上 | 已通过、待抽取的投稿池 |
 | POST | `/events/song/admin/pool/{submission_id}/reject/` | `review_songrequest` 或 `manage_songrequest` | 待播池兜底驳回（`note` 必填）：`approved` → `rejected`，不回到审核队列 |
@@ -115,8 +116,8 @@
              "suspended": false, "suspend_reason": ""},
   "suspended": false,
   "suspend_reason": "",
-  "announcement": {"id": 5, "file_name": "跑操点歌公告.pdf", "text": "……提取出的正文……",
-                   "extract_note": "", "uploaded_at": "2026-12-13T10:00:00+08:00",
+  "announcement": {"id": 5, "file_name": "跑操点歌公告.pdf", "text": "……提取出的正文（前 1000 字预览）……",
+                   "has_more_text": true, "extract_note": "", "uploaded_at": "2026-12-13T10:00:00+08:00",
                    "file_url": "/events/song/announcement/file/?season=2", "acknowledged": false},
   "grades": [{"id": 3, "key": "g1", "label": "高一", "sort": 2, "round_no": 1, "active": true,
               "classes": [{"id": 7, "name": "1班", "sort": 0, "active": true}]}],
@@ -139,8 +140,9 @@
 ### 学期公告
 
 - `GET /events/song/announcement/file/?season=<id>`：返回原文件（`Content-Disposition: inline`）。缺省 = 进行中学期；**非进行中学期需要 `manage_songrequest`**。
+- `GET /events/song/announcement/<pk>/text/`：公告全文（`{"text": "…"}`）。`portal` 首屏只回前 1000 字预览（`has_more_text` 表示还有更多），阅读页按需再请求本端点；非进行中学期需要 `manage_songrequest`，否则 403。
 - `POST /events/song/announcement/ack/`：登录 + 点歌资格（在校生 / 教师）；幂等，返回 `{"acknowledged": true}`。确认只做留痕，**不拦截投稿**。
-- 公告正文由服务端提取：PDF 用 pypdf、`.docx` 用 docx2txt；旧版 `.doc` 与提取失败不拒绝上传，`extract_note` 写明原因，学生仍可下载原文件。
+- 公告正文由**后台维护任务**提取（`maintain_domain_state`，每分钟；PDF 用 pypdf、`.docx` 用内置 XML 解析）；提取期间 `extract_note` 为「公告正文正在后台提取，可以先阅读原文件。」。旧版 `.doc` 与提取失败不拒绝上传，`extract_note` 写明原因，学生仍可下载原文件。
 
 ### `POST /events/song/profile/`
 
@@ -251,7 +253,7 @@
 
 ### AI 配置 `GET / PUT /events/song/admin/ai/`
 
-全局单例；`GET` 只回配置与 `api_key_set`，**`api_key` 永不回显**。`GET` 另含联网搜索与 Agent 字段：`search_provider` / `search_provider_label` / `search_api_key_set` / `search_base_url` / `search_max_results` / `agent_max_steps` / `search_ready`。`PUT` 字段：`enabled` / `base_url` / `api_key`（留空 = 保持原值）/ `model` / `extra_headers`（字符串键值对）/ `timeout_seconds`（5–120）/ `temperature`（0–2，步进 0.1）/ `prompt_prefix`（≤4000 字）/ `search_provider`（`bocha` 博查 / `deepseek` DeepSeek（联网搜索）/ `tavily` / `serper` / `searxng`，空 = 不挂载联网搜索）/ `search_api_key`（留空 = 保持原值，写后不可读）/ `search_base_url`（仅 SearXNG 必填）/ `search_max_results`（1–10，默认 5）/ `agent_max_steps`（2–12，默认 6）。管理页的模型 ID **从服务商 `/models` 列表下拉选择**（打开页面用已保存的连接参数自动拉一次；列表拉取失败才显示手填入口，保存时不允许空模型）；`enabled` 关闭或缺少 Base URL / 模型时，投稿直接转人工。AI 审核为 LangGraph agent：可调用 `web_search` / `fetch_page` 查证公开网页（受控抓取 + SSRF 防护），最终必须调用结构化工具 `SongVerdict` 提交判定；每次运行的模型轮数与工具调用轨迹落 `common.AIReviewTrace`（Django 后台「通用 → AI 审核轨迹」只读可查）；后台调度为固定 2 worker + 进程内有界队列（队列满立即转人工）。保存前自动写快照，`POST /events/song/admin/ai/undo/` 撤销上一次保存（快照不保存明文 Key，撤销不会还原 `api_key`）。
+全局单例；`GET` 只回配置与 `api_key_set`，**`api_key` 永不回显**。`GET` 另含联网搜索与 Agent 字段：`search_provider` / `search_provider_label` / `search_api_key_set` / `search_base_url` / `search_max_results` / `agent_max_steps` / `search_ready`。`PUT` 字段：`enabled` / `base_url` / `api_key`（留空 = 保持原值）/ `model` / `extra_headers`（字符串键值对）/ `timeout_seconds`（5–120）/ `temperature`（0–2，步进 0.1）/ `prompt_prefix`（≤4000 字）/ `search_provider`（`bocha` 博查 / `deepseek` DeepSeek（联网搜索）/ `tavily` / `serper` / `searxng`，空 = 不挂载联网搜索）/ `search_api_key`（留空 = 保持原值，写后不可读）/ `search_base_url`（仅 SearXNG 必填）/ `search_max_results`（1–10，默认 5）/ `agent_max_steps`（2–12，默认 6）。管理页的模型 ID **从服务商 `/models` 列表下拉选择**（打开页面用已保存的连接参数自动拉一次；列表拉取失败才显示手填入口，保存时不允许空模型）；`enabled` 关闭或缺少 Base URL / 模型时，投稿直接转人工。AI 审核为 LangGraph agent：可调用 `web_search` / `fetch_page` 查证公开网页（受控抓取 + SSRF 防护），最终必须调用结构化工具 `SongVerdict` 提交判定；每次运行的模型轮数与工具调用轨迹落 `common.AIReviewTrace`（Django 后台「通用 → AI 审核轨迹」只读可查）；后台调度为固定 2 worker + 进程内有界队列（队列满立即转人工）。保存前自动写快照，`POST /events/song/admin/ai/undo/` 撤销上一次保存（快照不保存明文 Key，撤销不会还原 `api_key`）。`base_url` 必须解析到公网地址（拒绝本机 / 内网 / 保留地址），出站请求不跟随跳转（3xx 报「AI 服务返回跳转，请填写最终服务地址」）。
 
 ### AI 测试 `POST /events/song/admin/ai/test/` / 搜索测试 `…/search-test/` / 模型清单 `…/models/`
 
@@ -272,6 +274,7 @@
 
 - `GET /events/song/admin/review/`：待人工队列。超过 10 分钟仍停在 `ai_pending` 的投稿会在读取时自动转人工（防线程被杀后卡死）。
 - `POST /events/song/admin/review/{pk}/`：`{"action": "approve" | "reject", "note": "…"}`；`note` 可选、≤500 字。通过进入待抽取池；不通过不占播放名额，学生可在限额内修改重投。
+- `POST /events/song/admin/review/{pk}/change/`（v1.12.0，审计页改判）：`{"action": "approve" | "reject", "note": "…", "version": "<submission.updated_at ISO>"}`。`version` 取自审计行的 `review_change.version`，与当前投稿 `updated_at` 不一致时 400「投稿状态已变化，请刷新后再试」。只允许当前状态对应的改判（`lifecycle.review_change_action`）：待播池 / 队列中的已过审投稿 → `reject`（走原队列驳回流程、同年级原位补位），人工审核未通过（非待播阶段兜底驳回）的投稿 → `approve`；其余 400「该投稿当前不能改判」。写审计 `review_changed`（`before` / `after` / `source`）。
 - `POST /events/song/admin/review/{pk}/undo/`：撤销人工审核，回到 `manual_pending`（已排期 / 已播放的不能撤销，先处理播放记录）。
 - `POST /events/song/admin/submissions/{pk}/ai-retry/`：重跑 AI 初审（用于 AI 配置修好后补判）；AI 仍不可用则保持转人工。
 - `GET /events/song/admin/pool/`：状态为 `approved` 的待抽取池。
@@ -303,8 +306,8 @@
 
 ### 投稿检索与审计
 
-- `GET /events/song/admin/submissions/`：查询参数 `status` / `grade`（年级键）/ `klass`（班级名）/ `q`（歌名 / 歌手 / 投稿人姓名 / 用户名）/ `page` / `page_size`（10–100，默认 30）。返回 `{season, total, page, page_size, results}`，每条含学生信息与 `metadata` 快照。
-- `GET /events/song/admin/audit/`：查询参数 `action` / `page` / `page_size`（默认 50）。返回 `{season, total, page, page_size, results}`；动作标签覆盖 AI 初审 / 转人工 / 人工通过 / 驳回 / 复核 / 撤销审核 / 撤回 / 恢复撤回 / 播放 / 撤销播放 / 失效 / 撤销失效 / 额度失效退还 / 撤销失效恢复 / 停跑 / 恢复播放 / 重抽 / 撤销重抽 / 提前生成下周排期 / 学期启停、中止 / 恢复服务与取消归档 / 公告上传 / 配置保存与撤销 / AI 测试 / 联网搜索测试 / AI 重审（含开始 / 停止 / 完成）/ 资料更正 / 退还次数 / 各导出（投稿 / 排期 / 次周）。每行新增 `submission`（该条 `target_type=submission` 的当前投稿快照：`id / title / artist / status / status_label / ai_comment / ai_reasons / review_note`，只读，用于详情弹窗补齐完整 AI 意见与教师审核理由）；审计行本身不更新，快照在读取时按当前投稿填充。
+- `GET /events/song/admin/submissions/`：查询参数 `status` / `grade`（年级键）/ `klass`（班级名）/ `q`（歌名 / 歌手 / 投稿人姓名 / 用户名）/ `page` / `page_size`（10–100，默认 30）。返回 `{season, total, page, page_size, results}`，每条含学生信息与 `metadata` 快照。`status` 另接受 **`manual_approved`**（人工通过：`reviewed_at` 非空且状态在待播池 / 已排期 / 已播放），投稿检索与 Excel 导出共用这一条件。
+- `GET /events/song/admin/audit/`：查询参数 `action` / `page` / `page_size`（默认 50）。返回 `{season, total, page, page_size, results}`（`season=null` 时也带 `page` / `page_size`）；动作标签覆盖 AI 初审 / 转人工 / 人工通过 / 驳回 / 更改人工审核结果（`review_changed`）/ 复核 / 撤销审核 / 撤回 / 恢复撤回 / 播放 / 撤销播放 / 失效 / 撤销失效 / 额度失效退还 / 撤销失效恢复 / 停跑 / 恢复播放 / 重抽 / 撤销重抽 / 改班后补位 / 年级或班级调整后补位 / 提前生成下周排期 / 学期启停、中止 / 恢复服务与取消归档 / 公告上传 / 配置保存与撤销 / AI 测试 / 联网搜索测试 / AI 重审（含开始 / 停止 / 完成）/ 资料更正 / 退还次数 / 各导出（投稿 / 排期 / 次周）。每行含 `song`（歌曲 / 投稿人快照：`id / song_name / student_name / grade / class_name`；审计写入时随事件落 `song_snapshot`，旧记录读当前投稿补齐）、`decision`（如 `通过` / `不通过` / `通过 → 不通过`）、`summary`（来源 / 日期 / 条数 / 补位投稿）与 `review_change`（当前是否可改判：`{id, status_label, version, action}`，`action` 为 `approve` / `reject` 或 `null`）——旧版的 `submission` 字段已移除。
 
 ### 学生名单 `GET /events/song/admin/students/`
 

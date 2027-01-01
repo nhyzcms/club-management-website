@@ -7,7 +7,7 @@
 ## 模块约定
 
 - **挂载位置**：`GET /site-policy/`（`SitePolicyView`）、`GET /version/`（`VersionView`）、`GET /changelog/`（`ChangelogView`）、`GET /changelog/history/`（`ChangelogHistoryView`），均无 app 前缀；`GET /file/{path}`（`re_path` + `django.views.static.serve`，`document_root = BASE_DIR/media/file`）。
-- **策略快照（`common/policy.py`）**：运营旋钮住五张单例领域表（`AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy` 在 `common`，`RiskPolicy` 在 `riskboard`，各 `pk` 恒 1，[ADR-0046](../adr/0046-site-settings-split.md)），调用方一律经 `get_policy()` 读，**不查模型**；快照按缓存键 `common.site_policy` 缓存（`timeout=None`，任一策略表 `save()` 时失效），五张表无行 / DB 不可用时回退到代码内默认值（与字段默认值一致，行为中立）。加旋钮 = 对应领域表的新字段 + 迁移 + 快照字段，不做通用 KV 袋。`UpdaterPolicy` 已随旧更新器删除（2026-11-21，迁移 `common/0023`）。
+- **策略快照（`common/policy.py`）**：运营旋钮住五张单例领域表（`AuthPolicy` / `RateLimitPolicy` / `UploadPolicy` / `ContentPolicy` 在 `common`，`RiskPolicy` 在 `riskboard`，各 `pk` 恒 1，[ADR-0046](../adr/0046-site-settings-split.md)），调用方一律经 `get_policy()` 读，**不查模型**；快照按缓存键 `common.site_policy` 缓存（30 秒 TTL，任一策略表 `save()` 在事务提交后失效；Redis 异常按无缓存处理），五张表无行 / DB 不可用时回退到代码内默认值（与字段默认值一致，行为中立）。加旋钮 = 对应领域表的新字段 + 迁移 + 快照字段，不做通用 KV 袋。`UpdaterPolicy` 已随旧更新器删除（2026-11-21，迁移 `common/0023`）。
 - **版本与发行说明（`common/version.py` / `common/changelog.py`）**：`build_info.json` / `changelog.json` / `changelog_history.json` 由 CI 在 `docker build` 前生成、随镜像分发（都不进仓库）；本地开发没有构建产物时，版本回落到已安装包元数据（`source="pyproject"`），发行说明回落到仓库里的 `CHANGELOG.md`。三个端点都 `AllowAny`、`Cache-Control: no-store`。
 - **认证**：`/site-policy/`、`/version/`、`/changelog/`、`/changelog/history/` 均为 `AllowAny` 且 `authentication_classes = []`——匿名 GET，不碰 session / CSRF；`/file/{path}` 亦无鉴权。
 - **密钥与基础设施**（`SECRET_KEY`、SMTP、Turnstile secret、`FRONTEND_URL`、MEDIA 路径）仍在 `config/settings.py` + `.env`，改完需重启；**secret 永不下发**。

@@ -29,7 +29,9 @@
 | `UPDATE_GITHUB_REPO` | 同上，`install.sh` 拉取仓库，`owner/repo` | 否 | `nhyzcms/club-management-website`（留空也回退到该值） |
 | `DB_ENGINE` 等 `DB_*` | 数据库切换与连接项：`DB_ENGINE=postgresql` 时用 PostgreSQL（`DB_NAME` / `DB_USER` / `DB_PASSWORD` / `DB_HOST` / `DB_PORT`）；`DB_PORT` 可指向 pgbouncer 等连接池 | 否 | 全部留空 = SQLite（缺省）；示例 `DB_ENGINE=postgresql`、`DB_NAME=club` |
 | `REDIS_URL` | 缓存 + Channels 频道层一并切到 Redis；多 worker 的前置条件 | 否 | 留空 = v1 行为（内存通道层、本地缓存、单 worker） |
-| `GUNICORN_WORKERS` | ASGI worker 进程数 | 否 | `1`；**只有配了 `REDIS_URL` 才允许 >1** |
+| `GUNICORN_WORKERS` | ASGI worker 进程数 | 否 | `1`；必须是正整数；**只有配了 `REDIS_URL` 才允许 >1**（`start.sh` 会校验并拒绝启动） |
+| `GUNICORN_GRACEFUL_TIMEOUT` | Gunicorn 优雅退出等待秒数（`--graceful-timeout`） | 否 | `20` |
+| `GUNICORN_MAX_REQUESTS` / `GUNICORN_MAX_REQUESTS_JITTER` | 每个 worker 处理若干请求后重启（`--max-requests` / jitter，防内存膨胀） | 否 | `1000` / `100` |
 | `NOTIFICATIONS_DELIVERY_ASYNC` | 通知外发投递模式：默认异步（进程内队列 + 守护线程；失败退避自动重试）；`=0` 回退旧同步投递 | 否 | 留空 = 异步（默认）。示例 `NOTIFICATIONS_DELIVERY_ASYNC=0` |
 | `RISK_BAN` | 风控封禁总开关（ADR-0053）：默认 `1` 即拦；`0` 应急一键停用（中间件整体跳过，一个请求都不判） | 否 | `1`。线上异常时临时置 `0`，需重建容器生效 |
 | `ADMIN_ALLOWED_IPS` | `/admin/` 的 IP 白名单（issue #382）：逗号分隔；非白名单来源一律 404 | 否 | 空 = 不限制（行为零变化）。示例 `8.153.145.175,10.0.0.8` |
@@ -54,7 +56,8 @@
 | `DJANGO_DB_FILE` | `config/settings.py` | 数据库文件路径覆盖；E2E 经 `scripts/e2e-server.sh` 置为独立库 `run/e2e.sqlite3`（每次重建），缺省 `db.sqlite3` |
 | `SERVICE_NAME` | `scripts/install.sh` | 裸机安装的服务名 / systemd unit 名，默认 `club`；容器部署不需要 |
 | `LOGIN_CHALLENGE` | `config/settings.py` | 陌生设备二次验证开关；`=0` 关闭挑战（设备与登录事件照常记录，应急回滚用）。默认开启；`manage.py test` 下自动关闭 |
-| `IP2REGION_DB` | `config/settings.py` | 离线 IP 库路径；默认 `<项目>/data/ip2region_v4.xdb`。文件缺失 / 损坏 / 依赖缺失时静默降级为只记 IP。2026-12-27 起登录定位**优先走 ipchaxun**（仅在后台「风控系统」配置了 API Key 时生效），失败 / 未配 Key 时回退本库 |
+| `IP2REGION_DB` | `config/settings.py` | 离线 IP 库路径；默认 `<数据根>/data/ip2region_v4.xdb`（未设 `CLUB_DATA_DIR` 时即 `<项目>/data/…`）。文件缺失 / 损坏 / 依赖缺失时静默降级为只记 IP。2026-12-27 起登录定位**优先走 ipchaxun**（仅在后台「风控系统」配置了 API Key 时生效），失败 / 未配 Key 时回退本库 |
+| `CLUB_DOMAIN_MAINTENANCE_SCHEDULED` | `config/settings.py` | 置 `1` 时读接口不再顺带推进活动到期 / 点歌队列补位 / 审核超时回收，交给宿主机 `club-domain-maintenance.timer`（每分钟 `manage.py maintain_domain_state`）。生产 compose 已置 `1`；未设 = 旧行为（读接口惰性推进） |
 | `AMAP_KEY` | `frontend/webpack.config.js`（**构建期**） | 高德地图 JS API key；`AMAP_KEY=… npm run build` 经 `DefinePlugin` 注入。未设置时登录记录页降级为城市文字 |
 | `SITE_ENV` | `config/settings.py` | 环境标识，`production`（缺省）/ `test`；`test` 时前端顶部显示 **TEST 横幅**，并经 `GET /version/` 的 `environment` 字段下发，同时把 CSRF / session / device_token 三个 Cookie 名加上 `test_` 前缀（与同主机名下的生产隔离，issue #415）。不要写进构建期常量——生产与 test 跑同一镜像 |
 | `TEST_BASIC_AUTH_USER` / `TEST_BASIC_AUTH_PASSWORD` | `common/middleware.py: BasicAuthGateMiddleware` | test 环境整站 HTTP Basic 凭据；**两项都配置才启用**，生产不配即 no-op（只配一半也按未启用）。`/healthz/` 豁免。凭据只放服务器 `/opt/club-test/.env` |
@@ -119,7 +122,7 @@ news, reviews, tutorials, recruitment, attachments, legacy, riskboard, rest_fram
 | `django.contrib.messages.middleware.MessageMiddleware` | |
 | `django.middleware.clickjacking.XFrameOptionsMiddleware` | |
 | `accounts.middleware.DeviceTokenMiddleware` | 统一设备令牌（`device_token`，ADR-0047）：请求阶段挂 `request.device_token`、响应阶段种 HttpOnly Cookie；须早于 `MultiDeviceSessionMiddleware`（后者读它） |
-| `accounts.middleware.RiskGuardMiddleware` | 风控封禁（ADR-0053）：在设备令牌之后、多端会话之前；按 R1/R2/R3/R6 命中即封，`/auth/` `/admin/` `/static/` `/media/` 豁免（`/legacy/` 不再豁免，2026-12-21 起照常计分 / 封禁），登录用户不计分（legacy 路径按匿名口径计分、不读 session）。2026-12-25 起同一点位还承载风控评分层的分档处置（challenge → PoW 挑战页 / throttle → 每分钟额度 429 + Retry-After / ban → `r9_score` 封禁台账），各档由后台「风控系统」开关控制、默认全关 |
+| `accounts.middleware.RiskGuardMiddleware` | 风控规则 + 评分分档（ADR-0053）：在设备令牌之后、多端会话之前。2026-12-31 起 R1/R2/R3/R6 等规则类只发评分信号、不再直接封禁；评分 ≥100 的 ban 档由中间件写 `RiskBan`（规则 `score_gate`，1h → 6h → 1d）并 403。`/auth/` `/admin/` `/static/` `/media/` 豁免（`/legacy/` 不再豁免，2026-12-21 起照常计分 / 封禁），登录用户不计分（legacy 路径按匿名口径计分、不读 session）。challenge → PoW 挑战页 / throttle → 每分钟额度 429 + Retry-After；各档由后台「风控系统」开关控制、默认全关 |
 | `accounts.middleware.MultiDeviceSessionMiddleware` | 多端登录（最多 3 台设备，ADR-0028）；内容协商：浏览器导航给 HTML 下线页，SPA/API 给 JSON 契约 |
 | `accounts.middleware.LoginThrottleMiddleware` | 登录失败限流（额度来自站点策略） |
 | `accounts.middleware.ApiLoginRedirectMiddleware` | 只把「Location 指向 `LOGIN_URL`」的 302 改写为 401 JSON `{"error":"未登录。","login_required":true}`；其余重定向保持原样（issue #416） |
@@ -195,7 +198,7 @@ news, reviews, tutorials, recruitment, attachments, legacy, riskboard, rest_fram
 
 ## 三、运行时站点策略（五张领域表）
 
-B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy`（认证策略）/ `RateLimitPolicy`（频控策略）/ `UploadPolicy`（上传策略）/ `ContentPolicy`（内容策略），各自在 Django admin 有独立页面（[ADR-0046](adr/0046-site-settings-split.md)）；2026-12-25 起在 `riskboard` 另有第五张 `RiskPolicy`（后台「风控系统」，含评分与人机校验开关，读路径同走 `get_policy()`）；任一表 `save()` 都会失效缓存键 `common.site_policy`。`UpdaterPolicy` 已于 2026-11-21 随更新器删除（迁移 `common/0023`）。调用方一律经 `common/policy.py::get_policy()` 读同一个快照（字段语义不变），**不查模型**；无行 / DB 不可用时回退代码内默认值。**快照缓存无 TTL**：`get_policy()` 检测到缓存里的字段集与当前 `SitePolicy` 不一致（发版增删字段后）会自动重建，不需要手工清 Redis（2026-12-06 起；此前旧快照会让读新字段的调用方 `AttributeError`）。`GET /site-policy/` 只下发**显式 allowlist 的公开子集** + Turnstile 公开字段（审计 #274：不再是 `asdict` 全量导出，运维参数与各条限流阈值不匿名公开）。
+B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy`（认证策略）/ `RateLimitPolicy`（频控策略）/ `UploadPolicy`（上传策略）/ `ContentPolicy`（内容策略），各自在 Django admin 有独立页面（[ADR-0046](adr/0046-site-settings-split.md)）；2026-12-25 起在 `riskboard` 另有第五张 `RiskPolicy`（后台「风控系统」，含评分与人机校验开关，读路径同走 `get_policy()`）；任一表 `save()` 都会失效缓存键 `common.site_policy`。`UpdaterPolicy` 已于 2026-11-21 随更新器删除（迁移 `common/0023`）。调用方一律经 `common/policy.py::get_policy()` 读同一个快照（字段语义不变），**不查模型**；无行 / DB 不可用时回退代码内默认值。**快照缓存 30 秒 TTL**（2026-12-31 起，`common/policy.py: CACHE_TTL_SECONDS`）：写路径经 `transaction.on_commit` 失效缓存（事务提交后才失效，回滚不会误清）；缓存里字段集与当前 `SitePolicy` 不一致（发版增删字段后）仍会自动重建；Redis 读 / 写异常按无缓存处理（回退查库、不写缓存）。`GET /site-policy/` 只下发**显式 allowlist 的公开子集** + Turnstile 公开字段（审计 #274：不再是 `asdict` 全量导出，运维参数与各条限流阈值不匿名公开）。
 
 | 字段 | 默认值 | 作用 |
 |---|---|---|
@@ -234,7 +237,7 @@ B5 起 `common/models.py` 里是四张 pk 恒为 1 的单例表——`AuthPolicy
 | `risk_challenge_enabled` | `False` | 评分到 challenge 档（60–79）时对浏览器导航返回自研 PoW 挑战页；需先开评分总开关 |
 | `risk_throttle_enabled` | `False` | 评分到 throttle 档（80–99）时开启**每分钟额度限流**：每个 IP 前缀每分钟最多 `risk_throttle_rpm` 次匿名非豁免请求，未超限放行，超出 429 + Retry-After（到下一分钟，≤60s）；豁免 `/auth/` `/admin/` `/static/` `/media/` 与登录用户；需先开评分总开关 |
 | `risk_throttle_rpm` | `60` | throttle 档每分钟允许的匿名非豁免请求数（1–600） |
-| `risk_score_ban_enabled` | `False` | 评分到 ban 档（≥100）时落 `RiskBan`（规则 `r9_score`，阶梯 1h → 6h → 1d）并返回 403（仅匿名）；需先开评分总开关 |
+| `risk_score_ban_enabled` | `False` | 评分到 ban 档（≥100）时写 `RiskBan`（规则 `score_gate`，阶梯 1h → 6h → 1d；按台账 TTL 到期解除，不随小时桶清零解除）并返回 403（仅匿名）；需先开评分总开关 |
 | `challenge_mode` | `"turnstile"` | 8 个人机校验入口的模式：`turnstile`（Cloudflare，默认）/ `pow`（自研 PoW）/ `off`（关闭） |
 | `challenge_difficulty` | `16` | PoW 难度（bit，8–24）：浏览器找 nonce 使 `sha256(salt:nonce)` 前 N bit 为 0；仅 `pow` 模式使用 |
 | `observe_intel_enabled` | `False` | 观察档（30–59 分）IP 情报查询开关：命中时异步向 ipchaxun.com.cn 查一次（归属地 / ASN / 代理分 / hosting / 威胁情报），缓存 24h，在后台「评分状态」页展示；**只读观察，不改分档、不拦截**，失败 fail-open |

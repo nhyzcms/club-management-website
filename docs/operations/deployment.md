@@ -23,12 +23,13 @@ Nginx
 
 关键事实（全部可在仓库中核对）：
 
-- 容器入口是 `scripts/entrypoint.sh`（子命令 `web` / `web-tcp` / `migrate` / `collectstatic` / `check` / `shell`），最终 `exec` 的是 `start.sh` → `gunicorn -k uvicorn.workers.UvicornWorker --workers "${GUNICORN_WORKERS:-1}" --bind unix:/app/run/gunicorn.sock config.asgi:application`。容器以 `network_mode: host` 运行，`.env` 里的 `127.0.0.1:6432` / `127.0.0.1:6379` 不需要改。
+- 容器入口是 `scripts/entrypoint.sh`（子命令 `web` / `web-tcp` / `migrate` / `collectstatic` / `check` / `shell`），最终 `exec` 的是 `start.sh` → `gunicorn -k uvicorn.workers.UvicornWorker --workers "${GUNICORN_WORKERS:-1}" --graceful-timeout "${GUNICORN_GRACEFUL_TIMEOUT:-20}" --max-requests "${GUNICORN_MAX_REQUESTS:-1000}" --max-requests-jitter "${GUNICORN_MAX_REQUESTS_JITTER:-100}" --bind unix:/app/run/gunicorn.sock config.asgi:application`（`start.sh` 校验 `GUNICORN_WORKERS` 必须是正整数，且多 worker 必须配 `REDIS_URL`，否则拒绝启动）。容器以 `network_mode: host` 运行，`.env` 里的 `127.0.0.1:6432` / `127.0.0.1:6379` 不需要改。
 - **worker 缺省为 1**：`CHANNEL_LAYERS` 缺省 `InMemoryChannelLayer`，不能跨进程扇出（[ADR-0015](../adr/0015-channels-without-redis.md)）。配置 `REDIS_URL`（Redis 频道层，[ADR-0021](../adr/0021-postgresql-redis-and-multiworker.md)）后可用 `GUNICORN_WORKERS` 提高；SQLite 怕多写者，生产多 worker 建议同时切 PostgreSQL。
 - WebSocket 两条：`/ws/messaging/`（须登录，推私信 / 通知 / 当前评论区）与 `/ws/exam-board/`（匿名可连，教室看板课表与题目误刊广播，[ADR-0018](../adr/0018-exam-board-batch-and-public-ws.md)）。
 - 前端 `frontend/dist/` 由 Django 的 `TEMPLATES["DIRS"]` 直接渲染，`STATICFILES_DIRS` 收集其静态资源；**没有独立的前端服务**。
 - **没有更新守护进程**。旧的 `scripts/updater.py` / `common/updater.py` 与 `UpdaterPolicy` 表已于 2026-11-21 删除，生产升级只有容器一条路径：「CI 推镜像 → 窗口内重建容器」。容器带 `restart: unless-stopped` 且 Docker 已 `enable`，重启机器后站点自动恢复。
-- 明信片照片清理由独立的 **`club-postcard-gc.timer`**（hourly，`Persistent=true`）驱动 `manage.py postcard_photo_gc`；它与 web 服务生命周期解耦，安装脚本自动创建并启用。
+- 明信片照片清理由独立的 **`club-postcard-gc.timer`**（hourly，`Persistent=true`）驱动 `manage.py postcard_photo_gc`；它与 web 服务生命周期解耦，`install-docker-host.sh` 会安装容器版 `deploy/systemd/club-postcard-gc.{service,timer}` 并启用。
+- 活动 / 点歌维护由 **`club-domain-maintenance.timer`**（每分钟）驱动 `manage.py maintain_domain_state`：推进活动到期状态（开放 / 结算 / 征集收件结束）、点歌队列补位与 AI 超时回收、点歌公告后台提取、全景切片。容器 compose 置 `CLUB_DOMAIN_MAINTENANCE_SCHEDULED=1` 后，读接口不再顺带做这些推进（未设 = 旧行为）。
 
 ### Nginx 两段协议
 
@@ -220,6 +221,8 @@ sudo ./scripts/install-docker-host.sh --yes --deploy-key-file /root/deploy.pub
 
 脚本要求 `/opt/club/.env` 已存在（从旧部署沿用，或按 `.env.example` 填好后 `chmod 640`），并把属主设为 `root:clubdeploy` 供 `deploy.sh` 读取数据库口令。它刻意不动 nginx、PostgreSQL / pgbouncer / Redis（它们留在宿主机），也不删旧的 `/opt/club` 源码树。nginx 继续反代 `/opt/club/run/gunicorn.sock`，不需要改配置。
 
+`install-docker-host.sh` 同时会安装：`club-domain-maintenance.timer`（每分钟 `maintain_domain_state`）、`club-postcard-gc.timer`（每小时 `postcard_photo_gc`）、`club-db-backup.timer`（每日 04:15 Asia/Shanghai 跑 `deploy.sh backup`）与 `/etc/logrotate.d/club-deploy`（`/var/log/club-deploy.log` 每日 / 10M 轮转 7 份）。`deploy.sh` 用 `flock`（`run/deploy.lock`）串行化；`tick` 遇到锁被占用直接退出。
+
 ### 3.1 首次切流
 
 ```bash
@@ -261,14 +264,15 @@ sudo -u clubdeploy /opt/club/scripts/deploy.sh now <记下的 tag>  # 用同一�
 | `UPDATE_GITHUB_TOKEN` / `UPDATE_GITHUB_REPO` | 旧更新器凭据（更新器已删除）；仅 `scripts/install.sh` 的独立安装（拉 Release）沿用 | 可留空；容器部署不读。ghcr 凭据见 §6.5 |
 | `DB_ENGINE` / `DB_NAME` / `DB_USER` / `DB_PASSWORD` / `DB_HOST` / `DB_PORT` | 数据库切换与连接 | 留空 = SQLite；`DB_ENGINE=postgresql` 启用 PostgreSQL；`DB_PORT` 可指向 pgbouncer（transaction pooling；服务端游标与自动 prepared statements 已在 settings 关闭） |
 | `REDIS_URL` | 缓存 + 频道层 | 留空 = v1；配置后可用 `GUNICORN_WORKERS` >1 |
-| `GUNICORN_WORKERS` | ASGI worker 数 | 默认 `1`；**须配 `REDIS_URL`** |
+| `GUNICORN_WORKERS` | ASGI worker 数 | 默认 `1`；须为正整数，**须配 `REDIS_URL`** 才允许 >1（`start.sh` 校验，否则拒绝启动） |
+| `GUNICORN_GRACEFUL_TIMEOUT` / `GUNICORN_MAX_REQUESTS` / `GUNICORN_MAX_REQUESTS_JITTER` | Gunicorn 优雅退出 / 单 worker 请求数上限与抖动 | 默认 `20` / `1000` / `100` |
 | `LOGIN_CHALLENGE` | 陌生设备二次验证开关 | 默认开启；线上异常可置 `0` 应急回滚（设备与登录事件照常记录） |
 | `RISK_BAN` | 风控封禁总开关 | 默认 `1` 即拦；线上异常可置 `0` 应急停用（中间件整体跳过）。改完需重建容器 |
 | `ADMIN_ALLOWED_IPS` | `/admin/` 来源 IP 白名单 | 留空 = 不限制；配置后只允许名单内来源，其余 404（防后台被扫描） |
-| `IP2REGION_DB` | 离线 IP 库路径 | 默认 `<安装目录>/data/ip2region_v4.xdb`；文件缺失时静默降级为只记 IP（2026-12-27 起若后台「风控系统」配了 ipchaxun API Key，定位优先走 ipchaxun，失败才回退本库） |
+| `IP2REGION_DB` | 离线 IP 库路径 | 默认 `<数据根>/data/ip2region_v4.xdb`（未设 `CLUB_DATA_DIR` 时即 `<安装目录>/data/…`）；文件缺失时静默降级为只记 IP（2026-12-27 起若后台「风控系统」配了 ipchaxun API Key，定位优先走 ipchaxun，失败才回退本库） |
 | `SURVEY_UPLOAD_DEVICE_DAILY_BYTES` / `SURVEY_UPLOAD_IP_DAILY_BYTES` | 问卷附件上传的单设备 / 单 IP 日配额 | 默认 20MB / 100MB；与站点策略里的全局每日配额同时生效 |
 
-逐项默认值、派生逻辑与相关测试见[配置参考](../configuration.md)。部署相关的变量由 `deploy/docker-compose.yml` 与 `scripts/deploy.sh` 读取：`CLUB_IMAGE`（要运行的镜像 tag，`deploy.sh` 注入）、`CLUB_DEPLOY_WINDOW_START` / `CLUB_DEPLOY_WINDOW_END` / `CLUB_DEPLOY_TZ`（窗口，默认 `01:00` / `03:00` / `Asia/Shanghai`）、`CLUB_DEPLOY_KEEP_IMAGES`（默认 3）、`CLUB_DEPLOY_KEEP_DUMPS`（默认 5）、`CLUB_DEPLOY_HEALTH_TIMEOUT`（默认 90 秒）。前端构建期还可传 `AMAP_KEY` 注入高德地图 key（`AMAP_KEY=… npm run build`）；未设置时登录记录页降级为城市文字。
+逐项默认值、派生逻辑与相关测试见[配置参考](../configuration.md)。部署相关的变量由 `deploy/docker-compose.yml` 与 `scripts/deploy.sh` 读取：`CLUB_IMAGE`（要运行的镜像 tag，`deploy.sh` 注入）、`CLUB_DEPLOY_WINDOW_START` / `CLUB_DEPLOY_WINDOW_END` / `CLUB_DEPLOY_TZ`（窗口，默认 `01:00` / `03:00` / `Asia/Shanghai`）、`CLUB_DEPLOY_KEEP_IMAGES`（默认 3）、`CLUB_DEPLOY_KEEP_DUMPS`（默认 5）、`CLUB_DEPLOY_HEALTH_TIMEOUT`（默认 90 秒）、`CLUB_DEPLOY_OFFSITE_DIR`（`deploy.sh backup` 的异机备份目录：须是已挂载的挂载点，否则报错并保留本机副本）。前端构建期还可传 `AMAP_KEY` 注入高德地图 key（`AMAP_KEY=… npm run build`）；未设置时登录记录页降级为城市文字。
 
 ## 5. 日常服务管理
 
@@ -334,6 +338,14 @@ sudo docker exec club-app python manage.py songrequest_weekly --skip-snapshot # 
 
 > **v1.11.0 的 `events.0035` 旧排期接管是一次性数据迁移**：应用前暂停点歌写入并备份数据库，先用新版本代码 `docker exec club-app python manage.py songrequest_cutover_check` 盘点待承接排期（仍有效的旧排期、已入队、无有效排期、仅历史）；应用后核对 `legacy_queue_cutover` 审计、待播顺序与学生成功次数。步骤与回滚边界见仓库 `deploy/songrequest-cutover.md`；此后旧「按周切名额」写入口返回 410。
 
+活动与点歌维护（`club-domain-maintenance.timer` 每分钟执行 `manage.py maintain_domain_state`；容器 compose 已设 `CLUB_DOMAIN_MAINTENANCE_SCHEDULED=1`，读接口不再惰性推进）：
+
+```bash
+sudo docker exec club-app python manage.py maintain_domain_state
+```
+
+它推进活动到期状态（开放 / 结算 / 征集收件结束）、点歌队列补位与 AI 超时审核回收、点歌公告后台提取与全景切片。需要排查时可手动执行（幂等）。
+
 账号有效期说明群发（一次性运营动作：给全体启用用户发个性化站内私信 + 「收到新私信」通知；跳过发送者本人 / 已注销 / 停用账号，同一会话 `--dedupe-days` 天内重跑会跳过）：
 
 ```bash
@@ -380,7 +392,7 @@ sudo docker exec club-app python manage.py lift_ban all             # 解除全�
 sudo docker exec club-app python manage.py backfill_observed_ips --dry-run  # 预演：把缓存里的情报回填「IP 情报」表
 ```
 
-`RISK_BAN=0` 是应急总闸（改 `.env` 后需 `deploy.sh now <当前 tag>` 重建容器）；R2（404 洪水）可在「频控策略」里单独关掉，R1/R3/R6 继续生效。2026-12-25 起的风控评分层 / PoW 挑战 / 限流 / 评分封禁（`r9_score`）开关在后台「风控系统」（`RiskPolicy`，DB、即时生效）里配，**默认全关**；限流档（80–99）是**真正的每分钟额度限流**（每个 IP 前缀每分钟最多 `risk_throttle_rpm` 次匿名非豁免请求，默认 60）。`risk_report` 同时输出评分直方图、分位数定阈建议、挑战通过率与情报计数（`intel_query` / `intel_hit` / `intel_fail`）。观察档 IP 情报（ipchaxun）另有开关、API Key、每日上限与高分档概率（`observe_intel_high_band_probability`，默认 50）字段，同在该页配置——**只读观察、不改分档**；未配 Key 时走公开接口（匿名限流 60 次/分），失败 fail-open。`backfill_observed_ips` 幂等回填缓存里现存的情报（已存在的 IP 跳过）。
+`RISK_BAN=0` 是应急总闸（改 `.env` 后需 `deploy.sh now <当前 tag>` 重建容器）；R2（404 洪水）可在「频控策略」里单独关掉，R1/R3/R6 继续生效（2026-12-31 起规则类只记分，封锁来自评分 ≥100 的 `score_gate` 落档）。2026-12-25 起的风控评分层 / PoW 挑战 / 限流 / 评分封禁（`score_gate`）开关在后台「风控系统」（`RiskPolicy`，DB、即时生效）里配，**默认全关**；限流档（80–99）是**真正的每分钟额度限流**（每个 IP 前缀每分钟最多 `risk_throttle_rpm` 次匿名非豁免请求，默认 60）。`risk_report` 同时输出评分直方图、分位数定阈建议、挑战通过率与情报计数（`intel_query` / `intel_hit` / `intel_fail`）。观察档 IP 情报（ipchaxun）另有开关、API Key、每日上限与高分档概率（`observe_intel_high_band_probability`，默认 50）字段，同在该页配置——**只读观察、不改分档**；未配 Key 时走公开接口（匿名限流 60 次/分），失败 fail-open。`backfill_observed_ips` 幂等回填缓存里现存的情报（已存在的 IP 跳过）。
 
 问卷附件回收（审计 #271 起，匿名上传点落 `SurveyUpload` 台账；未被任何作答引用的孤儿文件可清，默认只预演）：
 
@@ -390,7 +402,7 @@ sudo docker exec club-app python manage.py sweep_survey_uploads --apply     # �
 sudo docker exec club-app python manage.py sweep_survey_uploads --days 14   # 放宽保留窗口（默认 7 天）
 ```
 
-明信片照片回收（旧裸机安装会配 `club-postcard-gc.timer`；容器化宿主机没有这条 timer，需要时手动执行或自加 cron）：
+明信片照片回收（`install-docker-host.sh` 会装容器版 `club-postcard-gc.timer`，每小时跑一次；也可手动执行）：
 
 ```bash
 sudo docker exec club-app python manage.py postcard_photo_gc
@@ -441,6 +453,7 @@ tag / Release / Milestone 都不会自动发生——用 `gh workflow run releas
    `backend` / `frontend` / `frontend-test` / `e2e`。`e2e` **只在 PR→`main`
    与 push `main` 真跑**；其余（PR→`develop`、push `develop`、`ci:full` 标签）走 no-op
    （job 仍报 success，避免必需检查停在 skipped）。develop 的集成验证交给预演环境（§6.7）。
+   另有 `codeql.yml` 对 `main` / `develop` 的 push 与 PR 做 CodeQL 静态扫描（python / javascript-typescript，忽略 `frontend/vendor` 与 `static/surveyjs`）。
 2. **Image** — 多阶段构建镜像（含 `rust-builder` 阶段编译 `native/club_native` 原生图像扩展；布局守卫断言 `/app/native` 未泄漏且扩展可加载），跑冒烟（布局守卫 / `migrate` / `/site-policy/` 返回 JSON /
    SPA 入口含 `id="root"`），推 `ghcr.io/nhyzcms/club-management-website:sha-<sha>` 与 `:latest`。
 3. **Deploy** — 通过 SSH 执行 `deploy.sh stage sha-<sha>`，**只拉镜像并登记，不切换**。`ensure_image` 对单次 pull 限时 20 分钟、最多重试 3 次（退避 15s → 30s）——GHCR 的层走 `pkg-containers.githubusercontent.com`，国内链路会中途断流，一次失败不代表镜像坏了；镜像已在本地时直接跳过网络。
@@ -455,15 +468,20 @@ tag / Release / Milestone 都不会自动发生——用 `gh workflow run releas
 ```
 窗口（默认 [01:00, 03:00) Asia/Shanghai，由 .env 的
       CLUB_DEPLOY_WINDOW_START / CLUB_DEPLOY_WINDOW_END / CLUB_DEPLOY_TZ 控制）
-  ① pg_dump 直连 5432 → backups/db/club-<时间戳>.sql.gz（保留 5 份）
+  ① pg_dump 直连 5432 → backups/db/club-<时间戳>.sql.gz（保留 5 份；另硬链一份
+     backups/db/pre-<tag>.sql.gz，本次切换成功前保留、失败时留作恢复点）
   ② migrate
   ③ collectstatic → /opt/club/staticfiles（nginx 直出）
   ④ docker compose up -d --no-deps --force-recreate app
-  ⑤ 健康检查（最多 90 秒）；失败自动回滚到上一个 tag
+  ⑤ 健康检查（最多 90 秒）：容器 healthy + 运行镜像与目标一致 + 镜像 commit 匹配 tag
+     + 经 unix socket 请求 /healthz/ 得 200 {"status":"ok"}；失败自动回滚到上一个 tag
+     （回滚也要过同样的健康检查；回滚失败记 run/failed-release 待人工处理）
 ```
 
 **为什么「登记」与「切换」分开**：镜像 300–500 MB，不必卡在窗口里拉；窗口内只剩重建容器
 （5–15 秒）。上课时段合并 `main` 不会立刻重启线上。
+
+apply 一开始就把目标记进 `run/failed-release`（`deploy.sh status` 的「未完成」行）并从待发布队列移除——中途被杀的尝试不会被定时器反复重试，需人工确认状态后重新 `stage`。切换成功后清掉该记录；回滚失败则留档待人工处理。成功后还会跑 `prune-static.py` 清理旧静态产物。
 
 ### 6.2 手动操作
 
@@ -479,8 +497,12 @@ sudo -u clubdeploy /opt/club/scripts/deploy.sh stage sha-<sha>
 
 # 回滚到上一版（读 run/applied-release 的「上一版本」）
 sudo -u clubdeploy /opt/club/scripts/deploy.sh rollback
+
+# 独立数据库备份（每日 04:15 由 club-db-backup.timer 调；也可手动）
+sudo -u clubdeploy /opt/club/scripts/deploy.sh backup
 ```
 
+`stage` / `apply` / `now` / `rollback` / `backup` 用 `run/deploy.lock`（flock）串行化；`tick` 遇锁被占用直接退出。
 `stage` / `apply` / `now` / `rollback` 都支持 `--dry-run`（只打印将执行什么）；
 `apply` 支持 `--force`（忽略「已经是这个 tag」的跳过判断）。
 **不要对 `deploy.sh` 用 `--dry-run` 当作真实预演**：它虽然不执行 migrate / 重建容器，但会照样写
@@ -506,7 +528,9 @@ sudo -u clubdeploy /opt/club/scripts/deploy.sh now sha-<旧sha>   # 指定任意
 （`CLUB_DEPLOY_KEEP_DUMPS`，默认 5）。超出后在每次 `apply` 时自动裁剪。
 
 回滚**只换镜像，不还原数据库**。`apply` 失败时的自动回滚也不还原——迁移一旦写成，
-旧镜像可能读不懂新 schema，这种情况应该从 `backups/db/` 手工恢复（见 §7）。
+旧镜像可能读不懂新 schema，这种情况应该从 `backups/db/` 恢复（见 §7）。
+
+`deploy.sh rollback --restore-db=<备份文件>` 才会顺带恢复数据库（仅 PostgreSQL）：要求目标库是只使用 `public` schema 的项目专用库；脚本先把当前库 `pg_dump` 到 `backups/db/pre-restore-*.sql.gz`，再在同一事务里清空 `public` schema 并导入快照；导入失败事务回滚并尝试拉起原容器。
 
 ### 6.5 ghcr 凭据
 
@@ -593,7 +617,7 @@ sudo -u clubdeploy /opt/club-test/scripts/deploy.sh down           # 停栈，�
 | 私有媒体 | `<数据根>/private_media/` | 身份证明（`IdentityProof`），**不在** `MEDIA_ROOT` 内，由鉴权视图服务 |
 | 离线 IP 库 | `<安装目录>/data/ip2region_v4.xdb`（或 `IP2REGION_DB` 指向） | 约 11 MB，**不入 git**；换机时需单独放回。缺失时登录事件只记 IP、不解析城市（配了 ipchaxun API Key 时仍可在线定位，失败自动回退） |
 | App 分发 | `<数据根>/app-update/` | App 更新产物（manifest.json / latest.apk），nginx `/app-update/` 只读服务 |
-| DB 快照 | `<安装目录>/backups/db/club-<时间戳>.sql.gz` | `deploy.sh apply` 在 `migrate` 前自动 `pg_dump`（PostgreSQL；直连 5432，不走 pgbouncer 6432），保留 5 份。SQLite 部署不自动备份，需手工 `.backup` |
+| DB 快照 | `<安装目录>/backups/db/club-<时间戳>.sql.gz`（部署）与 `daily-<时间戳>.sql.gz`（每日） | `deploy.sh apply` 在 `migrate` 前自动 `pg_dump`（PostgreSQL；直连 5432，不走 pgbouncer 6432），保留 5 份（`CLUB_DEPLOY_KEEP_DUMPS`）；`club-db-backup.timer` 每日 04:15 Asia/Shanghai 跑 `deploy.sh backup`，本机 `daily-*` 保留 14 份，设 `CLUB_DEPLOY_OFFSITE_DIR` 时可同时写异机挂载点（挂载点缺失则报错并保留本机副本）。SQLite 部署不自动备份，需手工 `.backup` |
 
 > 数据根（`<数据根>`）：缺省 = 安装目录本身；启用统一数据根后为 `<安装目录>/data`（见[统一数据根](data-root.md)）。
 >
@@ -637,6 +661,8 @@ sudo docker start club-app
 > 容器内进程以 root 运行，文件属主保持 root 即可；裸机部署仍为服务用户 `club`。
 
 **数据库（PostgreSQL）**：
+
+推荐走脚本（事务化，见 §6.4）：`sudo -u clubdeploy /opt/club/scripts/deploy.sh rollback --restore-db=backups/db/<文件>.sql.gz`。手工方式（先停应用并自行备份当前库）：
 
 ```bash
 sudo docker stop club-app

@@ -107,14 +107,14 @@
 
 **认证**：已认证（`IsVerified`）；**权限**：—（所有登录且已认证的用户可建任务）
 
-**请求体**（`title` 必填；`assignee_id` 设了就建为 `in_progress`，否则 `pending`；`tag_ids` / `collaborator_ids` 为 id 数组；`comment_thread_status` 为 `open` / `muted` / `closed`，创建时顺带设评论区状态，无协管权限 → 403）
+**请求体**（`title` 必填；`assignee_id` 设了就建为 `in_progress`，否则 `pending`——**创建时指定负责人需要 `tasks.assign_task`**，否则 400「缺少指派任务权限。」；`tag_ids` / `collaborator_ids` 为 id 数组；`comment_thread_status` 为 `open` / `muted` / `closed`，创建时顺带设评论区状态，无协管权限 → 403）
 
 | 名称 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | title | string | 是 | 标题，≤200 字 |
 | description | string | 否 | 描述，可为空 |
 | priority | string | 否 | 默认 `medium` |
-| assignee_id | int \| null | 否 | 负责人用户 id |
+| assignee_id | int \| null | 否 | 负责人用户 id（创建时指定需 `tasks.assign_task`） |
 | tag_ids | int[] | 否 | 标签 id 列表 |
 | collaborator_ids | int[] | 否 | 协作者用户 id 列表 |
 | comment_thread_status | string | 否 | 创建时顺带设评论区状态 |
@@ -125,7 +125,7 @@
 
 | 状态码 | 场景 |
 |---|---|
-| 400 | 字段校验失败（如 `title` 缺失、`tag_ids` 含不存在的标签）|
+| 400 | 字段校验失败（如 `title` 缺失、`tag_ids` 含不存在的标签）；带 `assignee_id` 但无 `tasks.assign_task` → `缺少指派任务权限。` |
 | 403 | 未认证（`IsVerified`）或试图设置无权限的 `comment_thread_status` |
 
 ### 任务详情
@@ -187,7 +187,7 @@
 
 **认证**：已认证；**权限**：任务须为 `pending`，且查看者是创建者或持 `tasks.manage_tasks`（进入认领 / 进行后对所有人锁定，含管理权限者）
 
-**请求体**：同创建（`title` / `description` / `priority` / `assignee_id` / `tag_ids` / `collaborator_ids` / `comment_thread_status`）；`tag_ids`、`collaborator_ids` 为**整体替换**，传空数组即清空。`creator` / `status` / `completed_at` / `reject_reason` / `created_at` / `updated_at` 只读。
+**请求体**：同创建（`title` / `description` / `priority` / `tag_ids` / `collaborator_ids` / `comment_thread_status`）；`tag_ids`、`collaborator_ids` 为**整体替换**，传空数组即清空。`creator` / `status` / `completed_at` / `reject_reason` / `created_at` / `updated_at` 只读。**`assignee_id` 不能经编辑修改**（400「请使用指派操作修改负责人。」）——改 / 清负责人请走 `POST /tasks/tasks/{id}/assign/`。
 
 **响应 `200 OK`**：任务详情。
 
