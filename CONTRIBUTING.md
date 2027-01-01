@@ -218,7 +218,9 @@ Test Env 仅从 `develop` 运行。自动部署开关不变，手动运行请在
 
 配置前先把 GitHub Environment `test-smoke` 的部署分支限制为 `develop`，
 再把测试站 Basic 凭据设为该环境的 `TEST_BASIC_AUTH_USER` 和 `TEST_BASIC_AUTH_PASSWORD`。
-不要改用仓库级密钥，不要在 Issue 或日志中粘贴凭据。未配置时报告 BLOCKED。
+不要改用仓库级密钥，不要在 Issue 或日志中粘贴凭据。未配置时只验证匿名探活与 Basic 闸门，
+受保护的业务检查标记 BLOCKED。构建清单只含提交、版本、构建时间和镜像摘要，按本次运行和尝试编号隔离。
+重跑请在 Actions 选择重新运行所有任务，避免使用旧部署的清单。
 验收异常只告警，不回滚、不阻断部署。查看任务摘要及保留 14 天的 `test-acceptance-*` 报告。
 需要停用时移除独立验收任务，原部署探活不变。
 
