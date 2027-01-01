@@ -192,6 +192,7 @@ cd frontend && npx playwright test        # 浏览器 E2E（首次需装 chromiu
 .venv/bin/python scripts/dynamic_test.py --suite frontend --module theme
 .venv/bin/python scripts/dynamic_test.py --suite e2e --browser chromium --module home
 .venv/bin/python scripts/dynamic_test.py --suite quick --issue 728
+.venv/bin/python scripts/dynamic_test.py --suite release --issue 728
 .venv/bin/python scripts/dynamic_test.py --suite smoke --browser chromium --issue 730
 .venv/bin/python scripts/dynamic_test.py --suite full
 ```
@@ -200,6 +201,9 @@ cd frontend && npx playwright test        # 浏览器 E2E（首次需装 chromiu
 - `smoke` 构建一次，在本机空白 SQLite 库完成迁移后检查存活、版本、策略、首页和入口资源。
   需要安装所选 Playwright 浏览器。浏览器检查导航与登录弹窗，拦截写请求，不提交表单。
   HTTP 失败时浏览器标记 BLOCKED。不接受远端地址、凭据或模块筛选。
+- `release` 仅做发布前回归，固定 SQLite 与 PostgreSQL 17 双库、三个浏览器，
+  共用一次前端单测与构建。不打标签、不发布、不部署。需要本机 Docker。
+  `post-deploy` 仅由下方受信部署任务运行，复用报告格式，隔离入口不能指定站点或传凭据。
 - `quick` 跑版本、主题和首页，`full` 跑完整回归。E2E 前自动构建，默认 Chromium，
   `full` 默认三内核。可用 `--browser chromium|firefox|webkit|all` 指定。
 - 仅在开发工作树运行。子进程使用临时 SQLite 和媒体目录，禁用 Django 的 dotenv 加载，
@@ -232,14 +236,18 @@ Test Env 仅从 `develop` 运行。自动部署开关不变，手动运行请在
 
 | 输入 | 选择方式 |
 | --- | --- |
-| suite | 默认 `quick`。也可选 `smoke`、`full`、`backend`、`frontend`、`e2e` |
-| database | 默认 `sqlite`。包含后端或 E2E 的套件可选 `postgres` 或 `both`。纯前端套件保留默认值 |
+| suite | 默认 `quick`。也可选 `smoke`、`full`、`backend`、`frontend`、`e2e`、`release` |
+| database | 默认 `auto`，release 选择双库，其他套件选择 SQLite。后端或 E2E 可指定 `postgres` 或 `both` |
 | module | 仅单套件可填。例如 backend 填 `common.tests.test_dynamic_workflow`，frontend 填 `theme`，e2e 填 `home` |
 | browser | 默认 `auto` 沿用 CLI 规则。backend 和 frontend 保留 auto，包含 E2E 时可指定单内核或 all |
 | issue | 可选正整数（例如 `728`），仅写入报告，不发评论 |
 
 在运行摘要核对提交、套件和各项结果。下载 `dynamic-tests-<运行编号>-<尝试次数>`
-可获得 JSON 与 Markdown（保留 30 天）。只归档汇总，原始日志、Trace、截图和登录态不打包。
+可获得 JSON 与 Markdown（保留 30 天）。`complete` 标明结果是否完整，`first_failure`
+记录首个失败或异常步骤，`executed_browsers` 只计有实际业务用例结果的浏览器。
+测试进程非零退出时另存 `diagnostics-*`（7 天）。仅保留退出码、可用的 Playwright 操作
+类别序列和 12×8 分区明暗图，不能回放。原始 Trace、截图、请求和登录态不打包。
+工作流被强制终止时可能来不及上传报告，缺失报告不能算作通过。
 参数或依赖准备失败时检查失败步骤，未执行的选中项会显示 BLOCKED。强制取消或 runner
 失联时可能没有完整报告。手动任务不构建 Rust 原生扩展，相关专项检查仍以常规 backend CI 为准。
 

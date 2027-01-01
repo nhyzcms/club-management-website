@@ -12,7 +12,7 @@ def selection():
     argv = ["--suite=" + os.environ["TEST_SUITE"]]
     for name in ("browser", "module", "issue", "database"):
         value = os.environ.get("TEST_" + name.upper(), "").strip()
-        if value and not (name == "browser" and value == "auto"):
+        if value and not (name in ("browser", "database") and value == "auto"):
             argv.append(f"--{name}={value}")
     return runner.options(argv)
 
@@ -38,8 +38,8 @@ def prepare(directory, run_id):
 
 def summarize(directory):
     report = json.loads((directory / "report.json").read_text(encoding="utf-8"))
-    if report["status"] == "BLOCKED":
-        cancelled = os.environ["RUN_STATUS"] == "cancelled"
+    cancelled = os.environ["RUN_STATUS"] == "cancelled"
+    if report["status"] == "BLOCKED" or cancelled:
         report["status"] = "CANCELLED" if cancelled else "ERROR"
         report["reason"] = "工作流取消，结果不完整" if cancelled else "环境准备或执行中断，请检查失败步骤"
         runner.save(directory, report)
