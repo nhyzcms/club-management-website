@@ -1,0 +1,12 @@
+[Unit]
+Description=Prune old club container images
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/club/scripts/prune-images.sh
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=30min
