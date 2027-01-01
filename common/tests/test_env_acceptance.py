@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import yaml
 
@@ -14,43 +15,57 @@ class TestDeploymentAcceptance(unittest.TestCase):
         self.env = {
             "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REF": "refs/heads/develop",
             "APPLY_OUTCOME": "success", "BROWSER_SETUP": "success",
-            "EXPECTED_REVISION": "a" * 40, "EXPECTED_VERSION": "1.2.3-dev.4.g1234567",
-            "EXPECTED_BUILD_TIME": "2027-01-01T00:00:00Z", "EXPECTED_DIGEST": "sha256:" + "a" * 64,
             "TEST_BASIC_AUTH_USER": "synthetic", "TEST_BASIC_AUTH_PASSWORD": "private-value",
         }
+        self.manifest = dict(commit="a" * 40, version="1.2.3-dev.4.g1234567",
+                             built_at="2027-01-01T00:00:00Z", digest="sha256:" + "a" * 64)
         self.http = self.enterContext(patch.object(smoke, "check_http"))
         self.browser = self.enterContext(patch.object(smoke, "check_browser"))
 
-    def test_stage_only_failed_apply_untrusted_or_missing_credentials(self):
+    @patch.object(smoke, "fetch")
+    def test_stage_only_failed_apply_untrusted_or_missing_credentials(self, fetch):
+        fetch.side_effect = [("application/json", b'{"status":"ok"}'), HTTPError("", 401, "", {}, None)]
         for changes in ({"APPLY_OUTCOME": "skipped"}, {"APPLY_OUTCOME": "failure"},
                         {"GITHUB_REF": "refs/heads/feature/x"}, {"TEST_BASIC_AUTH_PASSWORD": ""}):
-            report = acceptance.observe(self.env | changes)
+            report = acceptance.observe(self.env | changes, self.manifest)
             self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(report["results"][0]["status"], "PASSED")
         self.http.assert_not_called()
         self.browser.assert_not_called()
 
+    @patch.object(smoke, "fetch")
+    def test_open_gate_is_a_failure(self, fetch):
+        fetch.side_effect = [("application/json", b'{"status":"ok"}'), ("application/json", b'{}')]
+        report = acceptance.observe(self.env | {"TEST_BASIC_AUTH_USER": ""}, self.manifest)
+        self.assertEqual(report["status"], "FAILED")
+        self.assertEqual(report["results"][1]["status"], "BLOCKED")
+        self.browser.assert_not_called()
+
     def test_missing_identity(self):
-        for key in ("EXPECTED_DIGEST", "EXPECTED_REVISION", "EXPECTED_BUILD_TIME", "EXPECTED_VERSION"):
-            self.assertEqual(acceptance.observe(self.env | {key: ""})["status"], "ERROR")
+        for key in self.manifest:
+            report = acceptance.observe(self.env, self.manifest | {key: ""})
+            self.assertEqual(report["status"], "ERROR")
+            self.assertIn("构建清单", report["results"][0]["reason"])
         self.http.assert_not_called()
 
     def test_matches_applied_image(self):
-        report = acceptance.observe(self.env)
+        report = acceptance.observe(self.env, self.manifest)
         self.assertEqual(report["status"], "PASSED")
         self.http.assert_called_once_with(acceptance.ORIGIN, "synthetic:private-value",
-                                          ("a" * 40, self.env["EXPECTED_VERSION"], self.env["EXPECTED_BUILD_TIME"]))
+                                          ("a" * 40, self.manifest["version"], self.manifest["built_at"]))
         self.browser.assert_called_once_with(acceptance.ORIGIN, "chromium", "synthetic:private-value")
         self.assertNotIn("private-value", json.dumps(report))
 
     def test_wrong_version_blocks_browser(self):
         self.http.side_effect = smoke.Failed("版本不符")
-        report = acceptance.observe(self.env)
+        report = acceptance.observe(self.env, self.manifest)
         self.assertEqual(report["status"], "FAILED")
         self.assertEqual(report["results"][1]["status"], "BLOCKED")
         self.browser.assert_not_called()
 
     def test_setup_failed_still_checks_http(self):
-        report = acceptance.observe(self.env | {"BROWSER_SETUP": "failure"})
+        report = acceptance.observe(self.env | {"BROWSER_SETUP": "failure"}, self.manifest)
         self.assertEqual(report["status"], "ERROR")
         self.http.assert_called_once()
         self.browser.assert_not_called()
@@ -59,6 +74,8 @@ class TestDeploymentAcceptance(unittest.TestCase):
         self.browser.side_effect = TimeoutError("private-value")
         with tempfile.TemporaryDirectory() as tmp:
             summary = Path(tmp) / "summary"
+            (Path(tmp) / "manifest").mkdir()
+            (Path(tmp) / "manifest/applied.json").write_text(json.dumps(self.manifest))
             with patch.dict("os.environ", self.env | {"RUNNER_TEMP": tmp, "GITHUB_STEP_SUMMARY": str(summary)}):
                 self.assertEqual(acceptance.main(), 1)
             directory = Path(tmp) / "test-acceptance"
@@ -78,7 +95,11 @@ class TestDeploymentAcceptance(unittest.TestCase):
         self.assertIn("refs/heads/develop", job["if"])
         self.assertIn("outputs.apply == 'success'", job["if"])
         self.assertEqual(job["continue-on-error"], "true")
-        self.assertEqual(deploy["outputs"]["revision"], "${{ steps.merge.outputs.full_sha }}")
+        self.assertEqual(set(deploy["outputs"]), {"apply"})
+        upload = next(s for s in deploy["steps"] if s.get("name") == "Share applied build")
+        download = next(s for s in job["steps"] if s.get("name") == "Load applied build")
+        self.assertEqual(upload["with"]["name"], download["with"]["name"])
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/applied.json")
         self.assertEqual(deploy["outputs"]["apply"], "${{ steps.apply.outcome }}")
         self.assertNotIn("TEST_SSH", str(job))
         self.assertNotIn("TEST_BASIC", str(deploy))
