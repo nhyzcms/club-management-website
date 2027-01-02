@@ -26,7 +26,12 @@ die() { printf '[%s] ❌ %s\n' "$(date '+%F %T')" "$*" >&2; exit 1; }
 
 compose() { docker compose -f "$COMPOSE" "$@"; }
 
-health() { curl -fsS --max-time 3 "$HEALTH_URL" >/dev/null 2>&1; }
+health() {
+  # curl -f 仍接受 302。仅接受本站 /healthz/ 返回的 200 和单字段 JSON。
+  local response pattern='^[[:space:]]*\{[[:space:]]*"status"[[:space:]]*:[[:space:]]*"ok"[[:space:]]*\}[[:space:]]*$'
+  response="$(curl -fsS --max-time 3 --max-filesize 4096 -w '\n%{http_code}' "$HEALTH_URL" 2>/dev/null)" || return 1
+  [[ ${response##*$'\n'} == 200 && ${response%$'\n'*} =~ $pattern ]]
+}
 
 wait_health() {
   local waited=0
@@ -124,7 +129,7 @@ cmd_status() {
   echo "=== 容器 ==="
   compose ps || true
   echo "=== 探活 ==="
-  if health; then echo "  $HEALTH_URL → 200"; else echo "  $HEALTH_URL → 不可达"; fi
+  if health; then echo "  $HEALTH_URL → 200"; else die "$HEALTH_URL → 探活失败"; fi
 }
 
 cmd_logs() { compose logs -f --tail 100 web; }
