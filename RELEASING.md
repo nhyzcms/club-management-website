@@ -50,12 +50,18 @@ Workflow 会算出版本号、改 `pyproject.toml` 的 `version`、往 `CHANGELO
 
 ### 4. 合入后自动完成剩下的事
 
-`main` 上 `pyproject.toml` 的版本一变，Release workflow 立刻：
+当 `main` 上的版本变化时，Release 会等待同一提交的完整 CI 和运行时包。CI 只生成
+`release-tarball`，不创建 Release。工作流会核对最新的 main push 或手动 CI 中的关键步骤，
+缺失、失败、取消或等待超过 90 分钟都不会放行。确认通过后执行以下步骤。
 
 1. 打 annotated tag `vX.Y.Z`
 2. 建 GitHub Release（正文是上一个 `v*` tag 到本次之间的分类变更记录）
-3. 给容器镜像补一个可读 tag `ghcr.io/nhyzcms/club-management-website:vX.Y.Z`
+3. 校验并上传该次 CI 的运行时包和校验文件，上传调试包，给容器镜像补一个可读 tag `ghcr.io/nhyzcms/club-management-website:vX.Y.Z`
 4. 关闭 `vX.Y.Z` 这个 Milestone，并开出下一个 MINOR 的 Milestone
+
+包上传或镜像版本标签失败时发布任务失败，已创建的 tag 和 Release 会保留。重跑会复用
+同一提交的 tag 并补传产物。里程碑更新失败会单独告警。若 main 的 push 事件缺失，
+先在 main 补跑 CI 和 Image，再在 main 手动运行 Release（`finish=1`）。
 
 生产切换仍按容器部署那套走（`deploy/README.md`）：Deploy workflow 只登记，
 窗口内由服务器上的 timer 切换。

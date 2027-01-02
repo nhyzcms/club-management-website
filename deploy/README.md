@@ -19,11 +19,11 @@ push main ──► CI（backend/frontend/frontend-test/e2e）
                  │
                  ▼
             Image workflow
-            多阶段构建 → 冒烟测试 → 推 ghcr.io:sha-<sha> + :latest
+            多阶段构建 → 冒烟测试 → 核对同一 SHA 的 main CI → 推 ghcr.io:sha-<sha> + :latest
                  │
                  ▼
             Deploy workflow
-            SSH 执行 `stage sha-<sha>`（只登记，不切换）
+            自动和手动登记均复核目标 SHA 的 main CI，再由 SSH 执行 `stage sha-<sha>`（只登记，不切换）
                  │
                  ▼
             生产机 club-deploy.timer（每 5 分钟）

@@ -94,7 +94,9 @@ class TestDeploymentAcceptance(unittest.TestCase):
         self.assertEqual(job["environment"], "test-smoke")
         self.assertIn("refs/heads/develop", job["if"])
         self.assertIn("outputs.apply == 'success'", job["if"])
-        self.assertEqual(job["continue-on-error"], "true")
+        self.assertNotIn("continue-on-error", job)
+        for step in job["steps"] + deploy["steps"]:
+            self.assertNotIn("continue-on-error", step)
         self.assertEqual(set(deploy["outputs"]), {"apply"})
         upload = next(s for s in deploy["steps"] if s.get("name") == "Share applied build")
         download = next(s for s in job["steps"] if s.get("name") == "Load applied build")

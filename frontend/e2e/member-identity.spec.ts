@@ -11,9 +11,11 @@ import { test, expect } from "@playwright/test";
  * frontend/e2e/.member-qr.json = { code, sig, barcode, name }（「谢二」，第 9 届·信息）。
  * barcode 是工牌条形码内容（6 位唯一键 + 6 位短签名），供查询入口用例直读。
  */
-const qr = JSON.parse(
-  readFileSync(join(process.cwd(), "e2e", ".member-qr.json"), "utf-8"),
-) as { code: string; sig: string; barcode: string; name: string };
+// --list 只发现用例，尚未启动测试服务器或生成夹具。
+let qr: { code: string; sig: string; barcode: string; name: string };
+test.beforeAll(() => {
+  qr = JSON.parse(readFileSync(join(process.cwd(), "e2e", ".member-qr.json"), "utf-8"));
+});
 
 test.use({ storageState: { cookies: [], origins: [] } });
 

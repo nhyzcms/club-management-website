@@ -31,6 +31,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -38,8 +39,8 @@ jobs:
     name: deploy
     runs-on: ubuntu-24.04
     # 拉镜像实测：首次 472 MB 约 7 分钟，增量层在拥塞时可达 12 分钟以上。
-    # 15 分钟离边界太近，给到 30 分钟（stage 只是拉包 + 登记，不切换）。
-    timeout-minutes: 30
+    # 手动 stage 最多等待 CI 90 分钟，另预留 30 分钟拉包和登记。
+    timeout-minutes: 120
     # workflow_run 触发时，只有镜像构建成功才继续
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     steps:
@@ -62,13 +63,27 @@ jobs:
           fi
 
           if [ "$action" = "stage" ]; then
+            [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::仅 main 可登记发布"; exit 1; }
             [ -n "$sha" ] || { echo "::error::stage 需要 sha"; exit 1; }
             [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha 形态不对：$sha"; exit 1; }
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
             echo "command=stage sha-$sha" >> "$GITHUB_OUTPUT"
             echo "描述：登记 sha-${sha:0:7} 为待发布（窗口内自动切换）" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "command=$action" >> "$GITHUB_OUTPUT"
           fi
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: steps.target.outputs.sha != ''
+        with:
+          persist-credentials: false
+
+      - name: Verify main CI before staging
+        if: steps.target.outputs.sha != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ steps.target.outputs.sha }}
+        run: python3 scripts/require_main_ci.py "$TARGET_SHA"
 
       - name: Check secrets
         env:

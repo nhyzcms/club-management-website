@@ -38,6 +38,7 @@ on:
       - "pyproject.toml"
 
 permissions:
+  actions: read
   contents: write
   issues: write
   pull-requests: write
@@ -152,14 +153,20 @@ jobs:
   # ── 2. main 上版本变了 → 打 tag + 建 Release（串在所有闸门之后）────────
   tag:
     name: tag
-    if: github.event_name == 'push' || inputs.finish == '1'
+    if: (github.event_name == 'push' || inputs.finish == '1') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 135
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           fetch-depth: 0
           fetch-tags: true
+
+      - name: Verify main CI
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/require_main_ci.py "$GITHUB_SHA"
 
       - name: Read versions
         id: v
@@ -177,7 +184,12 @@ jobs:
           echo "new=$NEW" >> "$GITHUB_OUTPUT"
           echo "latest=${LATEST:-}" >> "$GITHUB_OUTPUT"
 
-          if [ "$NEW" = "$LATEST" ]; then
+          if git rev-parse --verify --quiet "refs/tags/v${NEW}" >/dev/null; then
+            if [ "$(git rev-list -n1 "v${NEW}")" = "$GITHUB_SHA" ]; then
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            [ "$NEW" = "$LATEST" ] || { echo "::error::版本标签冲突"; exit 1; }
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "版本未变化（已是 v${NEW}），跳过打 tag"
           else
@@ -197,8 +209,14 @@ jobs:
 
           git config user.name  "Echo"
           git config user.email "echo@hermes.local"
-          git tag -a "$TAG" -m "Release ${TAG}"
-          git push origin "$TAG"
+          if git rev-parse --verify --quiet "refs/tags/$TAG" >/dev/null; then
+            if gh release view "$TAG" >/dev/null 2>&1; then exit 0; fi
+            PREV=$(git tag --list 'v[0-9]*' | grep -vxF "$TAG" | sort -V | tail -1 || true)
+            PREV=${PREV#v}
+          else
+            git tag -a "$TAG" -m "Release ${TAG}"
+            git push origin "$TAG"
+          fi
 
           # 变更记录：上一个 v* tag 到本次 tag
           if [ -n "$PREV" ]; then
@@ -223,13 +241,29 @@ jobs:
             --title "$TAG" \
             --notes-file /tmp/release-body.md
 
+      - name: Publish verified runtime package
+        id: runtime
+        if: steps.v.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ steps.ci.outputs.run_id }}
+          VERSION: ${{ steps.v.outputs.new }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/runtime"
+          cd "$RUNNER_TEMP/runtime"
+          gh run download "$CI_RUN" --repo "$GITHUB_REPOSITORY" --name release-tarball
+          archive="club-${GITHUB_SHA}.tar.gz"
+          sha256sum -c "$archive.sha256"
+          gh release upload "v$VERSION" "$archive" "$archive.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+
       # ── 调试包：源码 + test 环境编排，挂到同一个 Release ────────────────
       # 为什么是 Release 资产而不是 Actions artifact：artifact 默认 90 天过期
       # 且需要登录下载；调试包是给「想在自己机器上复现这个版本」的人用的，
       # 应该和版本一起长期存在。
       - name: Upload debug package
         if: steps.v.outputs.skip != 'true'
-        continue-on-error: true
+        id: debug
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.v.outputs.new }}
@@ -244,7 +278,7 @@ jobs:
       # ── 镜像也打版本 tag，回滚时是人可读的名字而不是一串 sha ──────────
       - name: Tag container image with version
         if: steps.v.outputs.skip != 'true'
-        continue-on-error: true
+        id: image
         env:
           VERSION: ${{ steps.v.outputs.new }}
         run: |
@@ -252,18 +286,16 @@ jobs:
           IMAGE=ghcr.io/nhyzcms/club-management-website
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
-          # Image workflow 与本 job 都在 main 上并行跑，谁先完成不确定。
-          # 等它最多 4 分钟；等不到就跳过（版本 tag 只是给人看的，不影响部署，
-          # 部署用的是 sha-<sha>）。
+          # 镜像也会等待完整 CI，允许构建和推送稍晚完成。
           ok=0
-          for i in $(seq 1 12); do
+          for i in $(seq 1 90); do
             if docker pull "${IMAGE}:sha-${GITHUB_SHA}"; then ok=1; break; fi
-            echo "镜像 sha-${GITHUB_SHA} 还没就绪，20s 后重试（$i/12）"
+            echo "镜像 sha-${GITHUB_SHA} 还没就绪，20s 后重试（$i/90）"
             sleep 20
           done
           if [ "$ok" != "1" ]; then
-            echo "::warning::镜像版本 tag 跳过：sha-${GITHUB_SHA} 尚未推送到 ghcr"
-            exit 0
+            echo "::error::镜像版本 tag 失败：sha-${GITHUB_SHA} 尚未推送到 ghcr"
+            exit 1
           fi
 
           docker tag "${IMAGE}:sha-${GITHUB_SHA}" "${IMAGE}:v${VERSION}"
@@ -271,12 +303,16 @@ jobs:
 
       # ── Milestone：关掉本版，开下一版 ─────────────────────────────────
       - name: Update milestones
+        id: milestones
         if: steps.v.outputs.skip != 'true'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.v.outputs.new }}
         run: python3 scripts/update_milestones.py "$VERSION"
+
+      - if: steps.milestones.outcome == 'failure'
+        run: echo "::warning::里程碑更新失败，请手动核对"
 
       - name: Summary
         if: always()
@@ -287,13 +323,17 @@ jobs:
             echo "- 版本: \`v${{ steps.v.outputs.new }}\`"
             echo "- 上一个: \`v${{ steps.v.outputs.latest }}\`"
             echo "- 跳过: \`${{ steps.v.outputs.skip }}\`"
-            echo "- 调试包: \`club-${{ steps.v.outputs.new }}-debug.tar.gz\`（失败时为 continue-on-error，看该步骤日志）"
+            echo "- 运行时包: ${{ steps.runtime.outcome }}"
+            echo "- 调试包: ${{ steps.debug.outcome }}"
+            echo "- 镜像版本标签: ${{ steps.image.outcome }}"
+            echo "- 里程碑: ${{ steps.milestones.outcome }}"
             echo "- 状态: \`${{ job.status }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # ── 3. 回流：main → develop（Git Flow 强制项，忘了就会「同一个 bug 修两次」）──
   back-merge:
     name: back-merge
+    needs: tag
     if: (github.event_name == 'push' || inputs.finish == '1') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10

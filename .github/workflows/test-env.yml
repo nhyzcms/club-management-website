@@ -95,7 +95,7 @@ jobs:
           set -euo pipefail
           bash scripts/gen-build-info.sh build_info.json
           python3 -c "import json;print(json.dumps(json.load(open('build_info.json')),ensure_ascii=False))"
-          python3 scripts/gen_changelog.py --output changelog.json || true
+          python3 scripts/gen_changelog.py --output changelog.json
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -164,7 +164,6 @@ jobs:
       # 只取公开的版本字段与镜像摘要，不传递完整构建上下文或环境。
       - name: Record applied build
         id: manifest
-        continue-on-error: true
         env:
           DIGEST: ${{ steps.image.outputs.digest }}
         run: |
@@ -173,7 +172,6 @@ jobs:
             build_info.json > "$RUNNER_TEMP/applied.json"
       - name: Share applied build
         if: steps.manifest.outcome == 'success'
-        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: applied-${{ github.run_id }}-${{ github.run_attempt }}
@@ -206,7 +204,6 @@ jobs:
     environment: test-smoke
     runs-on: ubuntu-24.04
     timeout-minutes: 12
-    continue-on-error: true
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -247,4 +244,4 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - if: failure()
-        run: echo "::warning::测试环境验收或报告归档异常，请查看任务摘要。"
+        run: echo "::error::测试环境验收或报告归档异常，请查看任务摘要。"
